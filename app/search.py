@@ -18,7 +18,7 @@ from typing import Callable
 from . import prompts
 from .config import Config
 from .db import NAO_ENCONTRADO, ProjectStore, norm_ref, today
-from .catalogo import Catalogo
+from .catalogo import PENAL_OUTRA_MARCA, Catalogo, chave_marca
 from .extrator import as_written, candidate, page_candidates, rank_candidates, simplify_query
 from .fontes import fonte_para
 from .llm import Engine, Image, LLMError
@@ -215,6 +215,7 @@ class Searcher:
                 hits = self._catalog_hits(fonte, cat, termos, self.cfg.web.paginas_por_site + 2)
                 if not hits:
                     res.avisos.append(f"{site.domain}: nenhum produto do catálogo tem estas palavras.")
+            marcas_pedidas = cat.marcas_em(termos) if cat is not None else []
             if hits:
                 self.progress(f"A ler {len(hits)} páginas de produto de {site.domain}")
             with ThreadPoolExecutor(PAGINAS_EM_PARALELO) as ex:
@@ -241,6 +242,11 @@ class Searcher:
                 else:
                     continue
                 score = 2.0 if e_codigo else h["score"]
+                if prod and prod.marca and not h.get("marca"):
+                    cat.aprender_marca(h["url"], prod.marca)  # da próxima vez já se sabe a marca
+                if marcas_pedidas and marca and chave_marca(marca) not in marcas_pedidas and not e_codigo:
+                    score *= PENAL_OUTRA_MARCA  # pediu outra marca: fica como alternativa
+                    nota += f", marca {marca} (diferente da pedida)"
                 cands.append(candidate(termos, quantidade, as_written(ref, nome), marca or None, site.domain,
                                        nome, link, datasheet, preco, score, nota=nota))
         if sites_web:

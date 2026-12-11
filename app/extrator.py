@@ -45,8 +45,9 @@ def simplify_query(text: str) -> str:
     for pat, unit in _UNITS:
         t = re.sub(rf"(?i)\b(\d+(?:[.,]\d+)?)\s*(?:{pat})\b", rf"\g<1>{unit}", t)
     t = re.sub(r"(?i)(\d+(?:[.,]\d+)?)\s*(?:polegadas?|pol\.?|\")", r'\1"', t)
+    t = re.sub(r"(?i)\btipo\s+(AC|A|F|B|S|G)\b", r"tipo-\1", t)  # "tipo A" de um diferencial conta: não sai
     words = [w for w in t.split() if w.lower() not in _STOP]
-    return " ".join(words) or text.strip()
+    return " ".join(words).replace("tipo-", "tipo ") or text.strip()
 
 
 def manufacturer_ref(page: Page) -> str | None:

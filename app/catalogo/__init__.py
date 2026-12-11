@@ -27,7 +27,18 @@ from ..embeddings import normalize_text
 
 CATALOGOS_DIR = DATA_DIR / "catalogos"
 MAX_IDADE_DIAS = 7
-VERSAO_TERMOS = "3"  # muda quando a forma de partir os nomes em termos muda: obriga a refazer o índice
+VERSAO_TERMOS = "4"  # muda quando a forma de partir os nomes em termos muda: obriga a refazer o índice
+
+# marcas do ramo (além das que as listagens mostram): se o pedido nomeia uma, as outras marcas descem
+MARCAS_COMUNS = frozenset((
+    "abb", "schneider", "hager", "legrand", "siemens", "efapel", "nexans", "prysmian", "omron", "phoenix",
+    "finder", "weidmuller", "sick", "festo", "smc", "parker", "camozzi", "norgren", "eaton", "ifm", "pepperl",
+    "chint", "gewiss", "simon", "jung", "niessen", "wago", "ledvance", "philips", "osram", "lovato", "socomec",
+    "fluke", "rittal", "obo", "unex", "aiscan", "solera", "bticino", "delta", "danfoss", "mitsubishi",
+    "mean", "top",  # Mean Well, Top Cable
+))
+PENAL_OUTRA_MARCA = 0.35        # marca conhecida e diferente da pedida
+PESO_MARCA_DESCONHECIDA = 0.9   # ainda não se sabe a marca: não se castiga, mas fica abaixo das certas
 
 # estado de cada produto no índice
 DESCONHECIDO, EXISTE, INEXISTENTE = 0, 1, -1
@@ -52,6 +63,8 @@ SINONIMOS: dict[str, tuple[str, ...]] = {
     "branco": ("br", "bco"),
     "preto": ("pr", "pto"),
     "cinzento": ("cinz", "cz"),
+    # corrente contínua / alternada: as lojas portuguesas escrevem "24Vcc" e "230Vca"
+    "dc": ("cc",), "cc": ("dc",), "ac": ("ca",), "ca": ("ac",),
 }
 _UNIT = r"(?:mm2|mm|cm|kva|kv|kw|ka|ma|va|v|w|a|p|m|pol|bar|hz|na|nf|no|nc)"
 _JUNTA = re.compile(rf"(\d+(?:[.,]\d+)?)\s+({_UNIT})\b")
@@ -60,7 +73,9 @@ _CONDUTOR = re.compile(r"\b(\d{1,2})\s*([xg])\s*(\d{1,3})(?:[.,](\d{1,2}))?(?:\s
 _KV = re.compile(r"\b0[.,]?6\s*/\s*1\s*kv\b")             # "0,6/1kV" -> "061kv" (como no endereço)
 _TOKEN = re.compile(rf"\d{{1,2}}[xg]\d+\b|\d+(?:[.,]\d+)?{_UNIT}?\b|[a-z]+\d[a-z0-9]*|[a-z]{{2,}}")
 _CURVA = re.compile(r"\bcurva\s+([a-dkz])\b")          # "curva c" -> "curvac" (a letra conta)
-_TENSAO = re.compile(r"(\d)\s*v\s*(dc|cc|ac|ca)\b")   # "24 vdc" -> "24v dc"
+_TIPO = re.compile(r"\btipo\s+(ac|a|f|b|s|g)\b")         # diferencial "tipo a" -> "tipoa" (a letra conta)
+_CLASSE = re.compile(r"(curva|tipo)(ac|[a-dfgksz])$")
+_TENSAO = re.compile(r"(\d)\s*v\s*(dc|cc|ac|ca)\b")   # "24 vdc", "24vcc" -> "24v dc", "24v cc"
 _DECIMAL = re.compile(rf"(\d+)\.(\d+)({_UNIT})?")
 # designações de cabo: "H07V-K", "h05vv f", "RV-K", "RZ1-K" -> um termo só ("h07vk"): a letra final conta
 _CABO_HAR = re.compile(r"\b([a-z]\d{2}[a-z]{1,4})[\s-]([a-z])\b")
@@ -74,6 +89,7 @@ def tokens(texto: str) -> list[str]:
     t = _KV.sub("061kv", t)
     t = _CONDUTOR.sub(lambda m: f"{m[1]}{m[2]}{m[3]}{m[4] or ''}", t)
     t = _CURVA.sub(r"curva\1", t)
+    t = _TIPO.sub(r"tipo\1", t)
     t = _TENSAO.sub(r"\1v \2", t)
     t = _JUNTA.sub(r"\1\2", t)
     out = []
@@ -108,8 +124,9 @@ def _variantes_sem_virgula(tok: str) -> tuple[str, ...]:
 
 
 def _tem(prod_toks: set[str], variantes) -> bool:
-    return any(v in prod_toks or any(p.startswith(v) for p in prod_toks if len(v) >= 4 and not v[0].isdigit())
-               for v in variantes)
+    return any(v in prod_toks or (len(v) >= 4 and not v[0].isdigit() and not _CLASSE.fullmatch(v)
+                                  and any(p.startswith(v) for p in prod_toks))
+               for v in variantes)  # "tipoa" não é o início de "tipoac": as classes comparam-se inteiras
 
 
 def pontuar(pedido_toks: list[str], prod_toks: set[str], so_endereco: bool = True) -> float:
@@ -130,13 +147,20 @@ def pontuar(pedido_toks: list[str], prod_toks: set[str], so_endereco: bool = Tru
             ganho += peso * PESO_SEM_VIRGULA
         elif _unidade(t) and _unidade(t) in unidades_prod:
             penal *= 0.5  # pediu 40a e o produto diz 25a: provavelmente não é este
-        elif t.startswith("curva") and any(p.startswith("curva") for p in prod_toks):
-            penal *= 0.5  # pediu curva C e o produto é curva D
+        elif _CLASSE.fullmatch(t) and any(_CLASSE.fullmatch(p) and p.startswith(_CLASSE.fullmatch(t)[1])
+                                          for p in prod_toks):
+            penal *= 0.5  # pediu curva C e o produto é curva D; tipo A e o produto é tipo AC
     return ganho / total * penal
 
 
 def ref_norm(ref: str | None) -> str:
     return re.sub(r"[^0-9a-z]", "", (ref or "").lower())
+
+
+def chave_marca(marca: str | None) -> str:
+    """"Schneider Electric" -> "schneider", "Phoenix Contact" -> "phoenix" (o 1.º termo identifica a marca)."""
+    t = tokens(marca or "")
+    return t[0] if t else ""
 
 
 def termos_de(nome: str, nome_curto: str = "", marca: str = "", categoria: str = "", referencia: str = "") -> str:
@@ -157,6 +181,7 @@ class Catalogo:
         pasta = pasta or CATALOGOS_DIR
         pasta.mkdir(parents=True, exist_ok=True)
         self.path = pasta / (re.sub(r"[^a-z0-9.\-]", "_", dominio.lower()) + ".db")
+        self._marcas: set[str] | None = None  # marcas conhecidas (cache)
         self.conn = sqlite3.connect(self.path, check_same_thread=False)
         self.conn.row_factory = sqlite3.Row
         self._lock = threading.Lock()
@@ -228,6 +253,7 @@ class Catalogo:
                 progress(f"Catálogo {self.dominio}: {len(linhas)} produtos lidos…")
         if not linhas:
             raise RuntimeError(f"O catálogo de {self.dominio} veio vazio; mantive o anterior.")
+        self._marcas = None
         for url, a in antigos.items():  # vistos nas listagens mas que a lista completa não traz
             if url not in vistos and a["estado"] == EXISTE:
                 linhas.append((url, a["nome"], a["codigo_loja"], a["categoria"], a["marca"],
@@ -260,6 +286,7 @@ class Catalogo:
     def guardar_listagem(self, cat: str, pagina: int, entradas: list, tem_mais: bool) -> int:
         """Guarda uma página da listagem de uma categoria. Na última página, os produtos da categoria que não
         apareceram em nenhuma página desta passagem ficam marcados como inexistentes."""
+        self._marcas = None  # pode haver marcas novas
         agora = time.time()
         n = 0
         with self._lock, self.conn:
@@ -308,6 +335,18 @@ class Catalogo:
             (nome, marca, categoria, ref, ref_norm(ref), termos, r["cat"] or cat, EXISTE, agora, r["rowid"]))
         return 1
 
+    def aprender_marca(self, url: str, marca: str) -> None:
+        """Marca lida na página do produto, para produtos que só se conheciam pelo endereço."""
+        if not marca:
+            return
+        with self._lock, self.conn:
+            self.conn.execute("UPDATE produtos SET marca=? WHERE url=? AND (marca IS NULL OR marca='')", (marca, url))
+        self._marcas = None
+
+    def marcas_em(self, texto: str) -> list[str]:
+        """Marcas nomeadas no texto ("contactor 9A Schneider" -> ["schneider"])."""
+        return [t for t in tokens(texto) if t in self.marcas()]
+
     def marcar_inexistente(self, url: str) -> None:
         """A página do produto já não existe (ex: HTTP 404): deixa de aparecer nas pesquisas."""
         with self._lock, self.conn:
@@ -320,10 +359,19 @@ class Catalogo:
                 "marca": r["marca"], "referencia": r["referencia"], "cat": r["cat"], "estado": r["estado"],
                 "score": round(score, 3)}
 
+    def marcas(self) -> set[str]:
+        if self._marcas is None:
+            with self._lock:
+                vistas = {chave_marca(r[0]) for r in self.conn.execute(
+                    "SELECT DISTINCT marca FROM produtos WHERE marca IS NOT NULL AND marca != ''")}
+            self._marcas = (vistas | MARCAS_COMUNS) - {""}
+        return self._marcas
+
     def pesquisar(self, texto: str, limite: int = 20, candidatos: int = 3000) -> list[dict]:
         pt = tokens(texto)
         if not pt:
             return []
+        marcas_pedidas = self.marcas_em(texto)
         termos = list(dict.fromkeys(v for t in pt for v in _variantes(t) + _variantes_sem_virgula(t)))
         consulta = " OR ".join(f'"{v}"' + ("*" if len(v) >= 4 and not v[0].isdigit() else "") for v in termos)
         with self._lock:
@@ -334,7 +382,17 @@ class Catalogo:
                 (consulta, candidatos)).fetchall()
         out = []
         for r in rows:
-            sc = pontuar(pt, set(r["termos"].split()), so_endereco=r["estado"] != EXISTE)
+            prod = set(r["termos"].split())
+            sc = pontuar(pt, prod, so_endereco=r["estado"] != EXISTE)
+            if marcas_pedidas and not r["marca"] and not any(m in prod for m in marcas_pedidas):
+                # marca ainda desconhecida (nome tirado do endereço): neutro, conta só o resto do pedido,
+                # um pouco abaixo dos que são de certeza da marca pedida
+                resto = [t for t in pt if t not in marcas_pedidas]
+                sc = pontuar(resto, prod, so_endereco=r["estado"] != EXISTE) * PESO_MARCA_DESCONHECIDA
+            elif sc > 0 and marcas_pedidas:
+                da_marca = set(tokens(r["marca"])) if r["marca"] else prod
+                if not any(m in da_marca for m in marcas_pedidas):
+                    sc *= PENAL_OUTRA_MARCA  # pediu Schneider e o produto é de outra marca
             if sc > 0:
                 d = self._linha(r, sc)
                 d["_b"] = r["b"]

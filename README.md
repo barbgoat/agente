@@ -12,7 +12,11 @@ python -m venv .venv
 .venv\Scripts\python main.py
 ```
 
-Primeira utilização: **Definições**
+A janela abre maximizada, a ocupar o ecrã todo (também pelo atalho do ambiente de trabalho). **F11** passa a
+ecrã inteiro, sem barra de título nem barra de tarefas, e volta. Em ecrãs baixos (portátil) nada fica
+esmagado: o painel da pesquisa guiada desliza.
+
+Primeira utilização: menu **Definições** (em cima, à esquerda, ou `Ctrl+,`)
 1. **Motores de IA**: escolha o motor padrão e cole a chave de cada motor (fica encriptada com a conta do
    Windows, em `data\chave_*.bin`; a app nunca volta a mostrar a chave, só "guardada").
    - *Claude*: crie a chave em <https://platform.claude.com/keys/api-keys> (Claude Console). É uma conta
@@ -20,6 +24,13 @@ Primeira utilização: **Definições**
      mostrada uma vez, quando é criada.
    - *Compatível OpenAI*: OpenRouter, Together, Groq (chave da conta de cada serviço) ou um Ollama remoto
      (`http://SERVIDOR:11434/v1`, sem chave).
+   - *Google Gemini (gratuito)*: escolha a predefinição "Google Gemini (gratuito)", que preenche o endereço e
+     o modelo (`gemini-3.8-flash`, lê também fotos) com o modelo de reserva `gemini-3.5-flash-lite`, usado
+     sozinho quando o principal está sobrecarregado (erro 503, comum no plano gratuito). Crie a chave em <https://aistudio.google.com/apikey>
+     (conta Google, sem cartão), cole-a em "Chave da API", Guardar e Testar ligação. No plano gratuito há
+     limite de pedidos por minuto, e a Google pode usar o texto enviado para melhorar os seus produtos
+     (vai o pedido, o texto das páginas lidas nas lojas e até 5 referências parecidas já guardadas nos
+     projetos; nunca o resto dos projetos, as chaves ou ficheiros).
    - Use **Testar ligação** para confirmar.
    - Sem nenhuma chave, a app pesquisa na base local e nos sites e lê a referência tal como a loja a
      escreve ("Ref. fabricante", dados schema.org), sem interpretar o pedido. Com chave, os resultados são
@@ -56,8 +67,11 @@ datasheet · página de origem · confiança (exato / provável / alternativa / 
 | | |
 |---|---|
 | Projetos | "Caixas" à esquerda, cada uma com o seu chat e a sua base `data\projetos\<id>\projeto.db` |
-| Motor | Seletor sempre visível na barra superior. Fallback opcional para o outro motor, com aviso no chat |
-| Comparação | Marque *Modo comparação*: os dois motores correm lado a lado, com tempo e custo. O registo e a taxa de acerto ficam no separador **Comparações** |
+| Pesquisa guiada | Caixa **Pesquisa guiada** (ligada por omissão): marque o **Tipo** (Elétrico, Automação, Pneumático / mecânico), escolha o **Material** e marque **Medidas**, **Requisitos** e **Marca** (cada material tem as suas). Várias opções no mesmo grupo dão várias pesquisas (até 12 de uma vez); o texto a pesquisar aparece antes de carregar em Pesquisar. A caixa de texto continua: serve para detalhes e quantidade (`10 x`). Sem material escolhido, as marcas marcadas juntam-se ao texto escrito. Com uma marca pedida, os produtos de outras marcas descem para alternativa |
+| Menus e atalhos | Barra no topo, à esquerda, como no VS Code: **Ficheiro** (projetos, importar orçamento, exportar), **Pesquisa** (nova pesquisa, foto, opções), **Resultados** (guardar, rejeitar, pedidos de preço), **Ver** (separadores, lista de projetos, ecrã inteiro), **Definições** (motores, sites, rede local, motor a usar) e **Ajuda**. Atalhos: `Ctrl+N` novo projeto, `Ctrl+O` importar orçamento, `Ctrl+E` exportar, `Ctrl+F` nova pesquisa, `Ctrl+G` pesquisa guiada, `Ctrl+S` guardar marcadas, `Ctrl+1` a `Ctrl+4` separadores, `Ctrl+B` lista de projetos, `F11` ecrã inteiro, `Ctrl+,` Definições, `F1` lista de atalhos. `Alt` abre os menus pelo teclado |
+| Ecrã | Abre maximizada; `F11` ecrã inteiro. Quando falta altura, o painel guiado desliza (nunca esmaga as linhas) e mostra logo o material escolhido; ao carregar em Pesquisar, os resultados ganham altura. A barra entre a pesquisa e os resultados arrasta-se |
+| Motor | Seletor sempre visível na barra superior (e em **Definições > Motor a usar**). Fallback opcional para o outro motor, com aviso no chat |
+| Comparação | Marque **Comparar os dois motores**: correm lado a lado, com tempo e custo. O registo e a taxa de acerto ficam no separador **Comparações** |
 | Validação | Checkbox por linha → **Gravar marcadas**. **Rejeitar selecionadas** (ou botão direito) impede que voltem a ser sugeridas |
 | orçamento.txt | Uma linha por material. Quantidade opcional: `10 x tubo 12 mm`, `disjuntor 16A ; 4`, `tubo - 3 un` |
 | Fotos | Último recurso: só fica ativo depois de uma pesquisa falhar e se o motor tiver visão. A descrição da foto volta à pesquisa normal |
@@ -81,7 +95,8 @@ Cada parte é um módulo independente; a pesquisa só os coordena.
 | `app/llm/` | Motores (Claude, compatível OpenAI). |
 | `app/search.py` | Coordena: base local → catálogo/site → (motor) → resultados. |
 | `app/db.py`, `sync.py`, `export.py`, `emails.py`, `orcamento.py` | Projetos, rede local, exportação, rascunhos, orçamento.txt. |
-| `app/ui/` | Interface. |
+| `app/familias.py` | Pesquisa guiada: tipos, materiais e as suas medidas, requisitos e marcas (só dados; para juntar um material novo basta acrescentar aqui). |
+| `app/ui/` | Interface (`main_window.py`: janela, menus e atalhos; `pesquisa_guiada.py`: o painel das caixas de seleção e a área que desliza). |
 
 Sonepar: o catálogo vem do mapa do site público (cerca de 124 mil produtos, ~15 s na 1.ª vez). O mapa abrevia os nomes
 e ainda lista produtos que já não existem; por isso, em cada pesquisa, a app lê também as listagens das categorias
@@ -97,8 +112,10 @@ scripts\correr_testes.bat ui         # só os que têm "ui" no nome
 scripts\correr_testes.bat -x         # para no primeiro erro (aceita opções do pytest)
 ```
 
-89 testes em `scripts\testes`: um ficheiro por fase (`test_fase1…6_*.py`), avisos e motores, robustez (`test_robustez.py`), catálogo e fontes (`test_catalogo_fontes.py`)
-(`test_avisos_motor.py`) e a interface (`test_ui.py`).
+122 testes em `scripts\testes`: um ficheiro por fase (`test_fase1…6_*.py`), avisos e motores
+(`test_avisos_motor.py`), robustez (`test_robustez.py`), catálogo e fontes (`test_catalogo_fontes.py`), pesquisa
+guiada (`test_pesquisa_guiada.py`), janela (`test_janela.py`: abre maximizada, F11, menus, nada esmagado em ecrãs
+de portátil) e a interface (`test_ui.py`).
 Usam sites e motores simulados, por isso não gastam créditos nem precisam de rede.
 
 ## Sites testados

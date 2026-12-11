@@ -3,10 +3,12 @@ from __future__ import annotations
 
 import copy
 
-from PySide6.QtGui import QColor
+from PySide6.QtCore import Qt
+from PySide6.QtGui import QColor, QGuiApplication
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QFormLayout,
-                               QGroupBox, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMessageBox, QPushButton,
-                               QSpinBox, QTableWidget, QTableWidgetItem, QTabWidget, QVBoxLayout, QWidget)
+                               QApplication, QFrame, QGroupBox, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMessageBox,
+                               QPushButton, QScrollArea, QSpinBox, QTableWidget, QTableWidgetItem, QTabWidget,
+                               QVBoxLayout, QWidget)
 
 from ..config import MOTORES, Config, Site, normalize_domain
 from ..llm import LLMError, make_provider
@@ -20,6 +22,18 @@ OPENAI_PRESETS = {
     "Together": "https://api.together.xyz/v1",
     "Groq": "https://api.groq.com/openai/v1",
     "Ollama remoto": "http://SERVIDOR:11434/v1",
+    "Google Gemini (gratuito)": "https://generativelanguage.googleapis.com/v1beta/openai/",
+}
+# o que cada predefinição preenche além do URL (as outras só mudam nome e URL)
+OPENAI_PRESET_EXTRA = {
+    "Google Gemini (gratuito)": {
+        "nome": "Google Gemini", "modelo": "gemini-3.8-flash", "modelo_reserva": "gemini-3.5-flash-lite",
+        "modelo_visao": "", "visao": True,
+        "json_schema": True, "precos": (0.0, 0.0),
+        "dica": "Chave gratuita em aistudio.google.com/apikey (conta Google, sem cartão). "
+                "No plano gratuito há limite de pedidos por minuto e a Google pode usar o texto "
+                "das pesquisas para melhorar os seus produtos.",
+    },
 }
 
 
@@ -61,16 +75,31 @@ class KeyField(QWidget):
         self.refresh()
 
 
+def _rolavel(w: QWidget) -> QScrollArea:
+    """Envolve uma página numa área com barra de deslocamento vertical."""
+    sa = QScrollArea()
+    sa.setObjectName("Rolavel")
+    sa.setWidgetResizable(True)
+    sa.setFrameShape(QFrame.NoFrame)
+    sa.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+    sa.setStyleSheet("#Rolavel, #Rolavel > QWidget > QWidget { background: transparent; }")
+    sa.setWidget(w)
+    return sa
+
+
+PAGINAS = ("Motores", "Sites permitidos", "Rede local")
+
+
 class SettingsDialog(QDialog):
-    def __init__(self, cfg: Config, parent=None):
+    def __init__(self, cfg: Config, parent=None, aba: int = 0):
         super().__init__(parent)
         self.setWindowTitle("Definições")
-        self.resize(760, 560)
         self.cfg = copy.deepcopy(cfg)
-        tabs = QTabWidget()
-        tabs.addTab(self._engines_tab(), "Motores")
-        tabs.addTab(self._sites_tab(), "Sites permitidos")
-        tabs.addTab(self._sync_tab(), "Rede local")
+        self.tabs = tabs = QTabWidget()
+        # cada página desliza (roda do rato, barra à direita, Page Up/Down): nunca fica maior que o ecrã
+        for construir, nome in zip((self._engines_tab, self._sites_tab, self._sync_tab), PAGINAS):
+            tabs.addTab(_rolavel(construir()), nome)
+        tabs.setCurrentIndex(aba)  # os menus da janela abrem logo a página pedida
         bb = QDialogButtonBox(QDialogButtonBox.Save | QDialogButtonBox.Cancel)
         bb.button(QDialogButtonBox.Save).setText("Guardar")
         bb.button(QDialogButtonBox.Save).setObjectName("Primary")
@@ -80,6 +109,8 @@ class SettingsDialog(QDialog):
         lay = QVBoxLayout(self)
         lay.addWidget(tabs)
         lay.addWidget(bb)
+        ecra = (parent.screen() if parent is not None else QGuiApplication.primaryScreen()).availableGeometry()
+        self.resize(min(800, ecra.width() - 40), min(720, int(ecra.height() * 0.9)))
 
     # ------------------------------------------------------------------ motores
     def _engines_tab(self) -> QWidget:
@@ -115,7 +146,7 @@ class SettingsDialog(QDialog):
         f1.addRow("", b)
         lay.addWidget(g1)
 
-        g2 = QGroupBox("API compatível com OpenAI (OpenRouter, Together, Groq, Ollama remoto…)")
+        g2 = QGroupBox("API compatível com OpenAI (Gemini, OpenRouter, Together, Groq, Ollama remoto…)")
         f2 = QFormLayout(g2)
         self.o_preset = QComboBox()
         self.o_preset.addItems(["(personalizado)"] + list(OPENAI_PRESETS))
@@ -123,6 +154,8 @@ class SettingsDialog(QDialog):
         self.o_name = QLineEdit(self.cfg.openai.nome)
         self.o_url = QLineEdit(self.cfg.openai.base_url)
         self.o_model = QLineEdit(self.cfg.openai.modelo)
+        self.o_reserva = QLineEdit(self.cfg.openai.modelo_reserva)
+        self.o_reserva.setPlaceholderText("opcional: usado quando o modelo principal está sobrecarregado")
         self.o_vmodel = QLineEdit(self.cfg.openai.modelo_visao)
         self.o_vmodel.setPlaceholderText("opcional: modelo com visão, para fotos")
         self.o_vision = QCheckBox("O modelo principal aceita imagens")
@@ -130,10 +163,15 @@ class SettingsDialog(QDialog):
         self.o_schema = QCheckBox("Endpoint suporta JSON schema (senão usa modo JSON simples)")
         self.o_schema.setChecked(self.cfg.openai.json_schema)
         self.o_pin, self.o_pout = self._price(self.cfg.openai.preco_input_mtok), self._price(self.cfg.openai.preco_output_mtok)
+        self.o_dica = QLabel("")
+        self.o_dica.setWordWrap(True)
+        self.o_dica.setVisible(False)
         f2.addRow("Predefinição:", self.o_preset)
+        f2.addRow("", self.o_dica)
         f2.addRow("Nome:", self.o_name)
         f2.addRow("URL base:", self.o_url)
         f2.addRow("Modelo:", self.o_model)
+        f2.addRow("Modelo de reserva:", self.o_reserva)
         f2.addRow("Modelo de visão:", self.o_vmodel)
         f2.addRow("", self.o_vision)
         f2.addRow("", self.o_schema)
@@ -164,9 +202,20 @@ class SettingsDialog(QDialog):
         return w
 
     def _preset(self, name: str) -> None:
+        extra = OPENAI_PRESET_EXTRA.get(name, {})
+        self.o_dica.setText(extra.get("dica", ""))
+        self.o_dica.setVisible(bool(extra.get("dica")))
         if name in OPENAI_PRESETS:
-            self.o_name.setText(name)
+            self.o_name.setText(extra.get("nome", name))
             self.o_url.setText(OPENAI_PRESETS[name])
+        if extra:
+            self.o_model.setText(extra["modelo"])
+            self.o_reserva.setText(extra.get("modelo_reserva", ""))
+            self.o_vmodel.setText(extra["modelo_visao"])
+            self.o_vision.setChecked(extra["visao"])
+            self.o_schema.setChecked(extra["json_schema"])
+            self.o_pin.setValue(extra["precos"][0])
+            self.o_pout.setValue(extra["precos"][1])
 
     def _collect(self) -> None:
         c = self.cfg
@@ -177,6 +226,7 @@ class SettingsDialog(QDialog):
         c.claude.preco_input_mtok, c.claude.preco_output_mtok = self.c_pin.value(), self.c_pout.value()
         o = c.openai
         o.nome, o.base_url, o.modelo = self.o_name.text().strip(), self.o_url.text().strip(), self.o_model.text().strip()
+        o.modelo_reserva = self.o_reserva.text().strip()
         o.modelo_visao, o.visao, o.json_schema = self.o_vmodel.text().strip(), self.o_vision.isChecked(), self.o_schema.isChecked()
         o.preco_input_mtok, o.preco_output_mtok = self.o_pin.value(), self.o_pout.value()
         sites = []
@@ -194,14 +244,18 @@ class SettingsDialog(QDialog):
     def _test(self, motor: str) -> None:
         self._collect()
         p = make_provider(self.cfg, motor)
+        QApplication.setOverrideCursor(Qt.WaitCursor)  # pode demorar (se o serviço estiver cheio, tenta de novo)
         try:
             r = p.complete_json("Responde só com JSON.", 'Devolve {"ok": true}.',
                                 {"type": "object", "properties": {"ok": {"type": "boolean"}}, "required": ["ok"]},
                                 max_tokens=2000)
-            custo = f", custo {r.custo_usd:.5f} USD" if r.custo_usd else ""
-            QMessageBox.information(self, "Teste", f"{p.nome} respondeu em {r.tempo_s:.1f} s ({r.modelo}{custo}).")
         except LLMError as e:
+            QApplication.restoreOverrideCursor()
             QMessageBox.warning(self, "Teste", f"Falhou: {e}")
+            return
+        QApplication.restoreOverrideCursor()
+        custo = f", custo {r.custo_usd:.5f} USD" if r.custo_usd else ""
+        QMessageBox.information(self, "Teste", f"{p.nome} respondeu em {r.tempo_s:.1f} s ({r.modelo}{custo}).")
 
     # ------------------------------------------------------------------ sites
     def _sites_tab(self) -> QWidget:

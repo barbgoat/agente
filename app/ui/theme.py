@@ -47,6 +47,7 @@ _PATHS = {
     "link": '<path d="M15 3h6v6M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h3"/>',
     "chevron": '<path d="m6 9 6 6 6-6"/>',
     "chevron-up": '<path d="m18 15-6-6-6 6"/>',
+    "chevron-right": '<path d="m9 18 6-6-6-6"/>',
 }
 
 
@@ -89,13 +90,19 @@ def stylesheet() -> str:
     chevron = _asset("chevron", _svg("chevron", MUTED))
     chevron_up = _asset("chevron-up", _svg("chevron-up", MUTED))
     check = _asset("check", _svg("check", "#ffffff", 3))
+    check_menu = _asset("check-menu", _svg("check", ACCENT, 3))
+    chevron_right = _asset("chevron-right", _svg("chevron-right", MUTED))
     return f"""
 * {{ font-family: "Segoe UI Variable Text", "Segoe UI", sans-serif; font-size: 10pt; }}
 QMainWindow, QDialog {{ background: {BG}; }}
 QWidget {{ color: {TEXT}; }}
 QToolTip {{ background: {SURFACE_2}; color: {TEXT}; border: 1px solid {BORDER}; padding: 6px; border-radius: 6px; }}
 
-/* barra superior */
+/* cabeçalho: logótipo e menus à esquerda (como no VS Code), motor à direita */
+QMenuBar {{ background: transparent; padding: 0; spacing: 2px; }}
+QMenuBar::item {{ background: transparent; color: #c3ceda; padding: 6px 10px; border-radius: 6px; }}
+QMenuBar::item:selected {{ background: {SURFACE_2}; color: {TEXT}; }}
+QMenuBar::item:pressed {{ background: {ACCENT_SOFT}; color: {TEXT}; }}
 #TopBar {{ background: {SURFACE}; border-bottom: 1px solid {BORDER}; }}
 #Brand {{ font-size: 14pt; font-weight: 700; }}
 #BrandAccent {{ font-size: 14pt; font-weight: 700; color: {ACCENT}; }}
@@ -117,6 +124,7 @@ QToolTip {{ background: {SURFACE_2}; color: {TEXT}; border: 1px solid {BORDER}; 
 #Card {{ background: {SURFACE}; border: 1px solid {BORDER}; border-radius: 12px; }}
 #CardTitle {{ font-weight: 600; font-size: 11pt; }}
 #Hint {{ color: {MUTED}; }}
+#Secao {{ color: {TEXT}; font-weight: 600; }}
 #EmptyTitle {{ font-size: 16pt; font-weight: 600; }}
 
 /* botões */
@@ -129,6 +137,9 @@ QPushButton#Primary:hover {{ background: {ACCENT_HOVER}; border-color: {ACCENT_H
 QPushButton#Primary:disabled {{ background: #17324d; border-color: #17324d; color: #6d8aa6; }}
 QPushButton#Danger:hover {{ border-color: {DANGER}; color: {DANGER}; }}
 QPushButton#Ghost {{ background: transparent; border: none; padding: 6px 8px; color: {MUTED}; }}
+QPushButton#Chip {{ border-radius: 14px; padding: 5px 14px; color: {MUTED}; }}
+QPushButton#Chip:hover {{ color: {TEXT}; }}
+QPushButton#Chip:checked {{ background: {ACCENT_SOFT}; border-color: {ACCENT}; color: {TEXT}; font-weight: 600; }}
 QPushButton#Ghost:hover {{ color: {TEXT}; background: {SURFACE_2}; }}
 
 /* campos */
@@ -179,10 +190,10 @@ QListWidget::item {{ padding: 8px; }}
 QListWidget::item:selected {{ background: {ACCENT_SOFT}; color: {TEXT}; }}
 
 /* barras de deslocamento */
-QScrollBar:vertical {{ background: transparent; width: 10px; margin: 2px; }}
-QScrollBar:horizontal {{ background: transparent; height: 10px; margin: 2px; }}
-QScrollBar::handle {{ background: #2a3646; border-radius: 4px; min-height: 30px; min-width: 30px; }}
-QScrollBar::handle:hover {{ background: #3a4a60; }}
+QScrollBar:vertical {{ background: #111923; width: 12px; margin: 2px; border-radius: 5px; }}
+QScrollBar:horizontal {{ background: #111923; height: 12px; margin: 2px; border-radius: 5px; }}
+QScrollBar::handle {{ background: #3d4e66; border-radius: 5px; min-height: 36px; min-width: 36px; }}
+QScrollBar::handle:hover {{ background: #5a7090; }}
 QScrollBar::add-line, QScrollBar::sub-line {{ width: 0; height: 0; }}
 QScrollBar::add-page, QScrollBar::sub-page {{ background: transparent; }}
 
@@ -193,8 +204,13 @@ QGroupBox {{ border: 1px solid {BORDER}; border-radius: 10px; margin-top: 14px; 
     background: {SURFACE}; }}
 QGroupBox::title {{ subcontrol-origin: margin; left: 12px; padding: 0 6px; color: {TEXT}; font-weight: 600; }}
 QMenu {{ background: {SURFACE_2}; border: 1px solid {BORDER}; border-radius: 8px; padding: 4px; }}
-QMenu::item {{ padding: 6px 18px 6px 10px; border-radius: 6px; }}
+QMenu::item {{ padding: 6px 28px 6px 28px; border-radius: 6px; }}
 QMenu::item:selected {{ background: {ACCENT_SOFT}; }}
+QMenu::item:disabled {{ color: #4a5566; }}
+QMenu::separator {{ height: 1px; background: {BORDER}; margin: 4px 8px; }}
+QMenu::indicator {{ width: 14px; height: 14px; left: 8px; }}
+QMenu::indicator:checked {{ image: url("{check_menu}"); }}
+QMenu::right-arrow {{ image: url("{chevron_right}"); width: 12px; height: 12px; right: 8px; }}
 QStatusBar {{ background: {SURFACE}; color: {MUTED}; border-top: 1px solid {BORDER}; padding-left: 10px; }}
 QStatusBar::item {{ border: none; }}
 QMessageBox, QInputDialog {{ background: {SURFACE}; }}

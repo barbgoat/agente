@@ -142,3 +142,50 @@ def test_search_without_engine_uses_local_db_and_sites(win, monkeypatch):
     wait(v)
     assert v.t_main.rows[-1]["referencia"] == "não encontrado"
     assert not v.btn_photo.isEnabled() and "motor com chave" in v.btn_photo.toolTip()
+
+
+def test_gemini_preset_fills_free_model(qapp):
+    from app.config import Config
+    from app.ui.settings_dialog import SettingsDialog
+    d = SettingsDialog(Config())
+    d.o_preset.setCurrentText("Google Gemini (gratuito)")
+    assert d.o_url.text().startswith("https://generativelanguage.googleapis.com/")
+    assert d.o_model.text() == "gemini-3.8-flash" and d.o_vision.isChecked()
+    assert d.o_reserva.text() == "gemini-3.5-flash-lite"
+    assert d.o_pin.value() == 0 and d.o_pout.value() == 0
+    assert "aistudio.google.com/apikey" in d.o_dica.text() and not d.o_dica.isHidden()
+    d.o_preset.setCurrentText("Groq")  # as outras predefinições não mexem no modelo
+    assert d.o_model.text() == "gemini-3.8-flash" and d.o_dica.isHidden()
+    d.deleteLater()
+
+
+def test_settings_pages_scroll_and_fit_screen(qapp):
+    from PySide6.QtGui import QGuiApplication
+    from PySide6.QtWidgets import QScrollArea, QTabWidget
+    from app.config import Config
+    from app.ui.settings_dialog import SettingsDialog
+    d = SettingsDialog(Config())
+    tabs = d.findChild(QTabWidget)
+    assert all(isinstance(tabs.widget(i), QScrollArea) for i in range(tabs.count()))
+    assert d.height() <= QGuiApplication.primaryScreen().availableGeometry().height()
+    d.deleteLater()
+
+
+def test_guided_search_sends_composed_items(win, monkeypatch):
+    v = win.views[win.plist.currentItem().data(Qt.UserRole)]
+    enviados = []
+    monkeypatch.setattr(v, "search", lambda itens: enviados.append(itens))
+    assert v.chk_guiada.isChecked() and v.guiado.isVisibleTo(v)
+    v.guiado.escolher_familia("Disjuntor")
+    v.guiado.caixa("Corrente", "16A").setChecked(True)
+    v.guiado.caixa("Corrente", "20A").setChecked(True)
+    assert v.btn_send.text().strip() == "Pesquisar (2)"
+    v.input.setText("10 x Hager")
+    v.send()
+    assert enviados == [[{"descricao": "disjuntor 16A Hager", "quantidade": 10.0},
+                         {"descricao": "disjuntor 20A Hager", "quantidade": 10.0}]]
+    v.chk_guiada.setChecked(False)  # desligada: volta ao texto livre
+    assert not v.guiado.isVisibleTo(v) and v.btn_send.text().strip() == "Pesquisar"
+    v.input.setText("tomada schuko")
+    v.send()
+    assert enviados[-1] == [{"descricao": "tomada schuko", "quantidade": None}]

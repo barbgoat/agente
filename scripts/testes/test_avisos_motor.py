@@ -154,3 +154,87 @@ def test_one_word_request_is_never_probable(store, project):
     r = s.search_without_engine("tubo")
     assert r.resultados and all(x["confianca"] == "alternativa" for x in r.resultados)
     s.web.close()
+
+
+# ---------------------------------------------------------------- Google Gemini (endpoint compatível com OpenAI)
+GEMINI = "https://generativelanguage.googleapis.com/v1beta/openai/"
+
+
+def test_gemini_needs_key_and_wrong_key_message():
+    cfg = OpenAIConfig(nome="Google Gemini", base_url=GEMINI, modelo="gemini-3.8-flash")
+    assert OpenAICompatProvider(cfg, None).falta() == "falta a chave da API"
+    erro = httpx.Response(400, json={"error": {"status": "INVALID_ARGUMENT", "message": "API key not valid.",
+                                               "details": [{"reason": "API_KEY_INVALID"}]}})
+    p = OpenAICompatProvider(cfg, "AIza-errada", transport=httpx.MockTransport(lambda r: erro))
+    with pytest.raises(LLMError, match="chave da API inválida"):
+        p.complete_json("s", "u", {})
+    limite = OpenAICompatProvider(cfg, "k", transport=httpx.MockTransport(lambda r: httpx.Response(429)))
+    with pytest.raises(LLMError, match="espere um minuto"):
+        limite.complete_json("s", "u", {})
+
+
+def test_overloaded_service_retries_then_clear_message(monkeypatch):
+    import app.llm.openai_compat as oc
+    monkeypatch.setattr(oc, "ESPERAS_S", (0.0, 0.0))
+    monkeypatch.setattr(oc, "_CHEIO", {})
+    corpo = '[{"error": {"code": 503, "message": "This model is currently experiencing high demand.", ' \
+            '"status": "UNAVAILABLE"}}]'
+    pedidos = []
+
+    def sempre_503(r):
+        pedidos.append(r)
+        return httpx.Response(503, text=corpo)
+    cfg = OpenAIConfig(nome="Google Gemini", base_url=GEMINI, modelo="gemini-3.8-flash")
+    with pytest.raises(LLMError, match="sobrecarregado.*A chave está certa.*Modelo de reserva") as e:
+        OpenAICompatProvider(cfg, "k", transport=httpx.MockTransport(sempre_503)).complete_json("s", "u", {})
+    assert len(pedidos) == 3 and "{" not in str(e.value)  # tentou 3 vezes; sem texto técnico
+
+    respostas = [httpx.Response(503, text=corpo),
+                 httpx.Response(200, json={"choices": [{"message": {"content": '{"ok": true}'}}]})]
+    p = OpenAICompatProvider(cfg, "k", transport=httpx.MockTransport(lambda r: respostas.pop(0)))
+    assert p.complete_json("s", "u", {}).data == {"ok": True}  # à 2.ª tentativa passou
+
+
+def test_other_errors_show_only_the_message():
+    cfg = OpenAIConfig(nome="X", base_url="http://10.0.0.5:11434/v1", modelo="m")
+    p = OpenAICompatProvider(cfg, "k", transport=httpx.MockTransport(
+        lambda r: httpx.Response(404, json={"error": {"message": "model not found"}})))
+    with pytest.raises(LLMError, match=r"^X: erro 404: model not found$"):
+        p.complete_json("s", "u", {})
+
+
+def test_reserve_model_used_when_main_is_overloaded(monkeypatch):
+    import json as _json
+
+    import app.llm.openai_compat as oc
+    monkeypatch.setattr(oc, "ESPERAS_S", (0.0, 0.0))
+    monkeypatch.setattr(oc, "ESPERAS_COM_RESERVA_S", (0.0,))
+    monkeypatch.setattr(oc, "_CHEIO", {})
+    modelos = []
+
+    def servidor(r):
+        m = _json.loads(r.content)["model"]
+        modelos.append(m)
+        if m == "gemini-3.8-flash":
+            return httpx.Response(503, json={"error": {"message": "high demand"}})
+        return httpx.Response(200, json={"model": m, "choices": [{"message": {"content": '{"ok": true}'}}]})
+    cfg = OpenAIConfig(nome="Google Gemini", base_url=GEMINI, modelo="gemini-3.8-flash",
+                       modelo_reserva="gemini-3.5-flash-lite")
+    p = OpenAICompatProvider(cfg, "k", transport=httpx.MockTransport(servidor))
+    r = p.complete_json("s", "u", {})
+    assert r.data == {"ok": True} and r.modelo == "gemini-3.5-flash-lite"
+    assert modelos == ["gemini-3.8-flash", "gemini-3.8-flash", "gemini-3.5-flash-lite"]  # 1 nova tentativa só
+    modelos.clear()
+    p.complete_json("s", "u", {})  # logo a seguir: o principal esteve cheio, vai direto à reserva
+    assert modelos == ["gemini-3.5-flash-lite"]
+
+
+def test_both_models_overloaded_message(monkeypatch):
+    import app.llm.openai_compat as oc
+    monkeypatch.setattr(oc, "ESPERAS_S", (0.0, 0.0))
+    monkeypatch.setattr(oc, "ESPERAS_COM_RESERVA_S", (0.0,))
+    monkeypatch.setattr(oc, "_CHEIO", {})
+    cfg = OpenAIConfig(nome="Google Gemini", base_url=GEMINI, modelo="a", modelo_reserva="b")
+    p = OpenAICompatProvider(cfg, "k", transport=httpx.MockTransport(lambda r: httpx.Response(503)))
+    with pytest.raises(LLMError, match="os modelos a e b estão sobrecarregados"):
+        p.complete_json("s", "u", {})

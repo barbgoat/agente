@@ -30,7 +30,7 @@ def main() -> int:
     cfg = Config.load()
     store = ProjectStore()
     w = MainWindow(cfg, store)
-    w.show()
+    w.abrir()  # maximizada, a ocupar o ecrã todo (F11: ecrã inteiro sem barras)
     return app.exec()
 
 

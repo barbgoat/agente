@@ -40,6 +40,7 @@ class OpenAIConfig:
     modelo: str = "qwen/qwen-2.5-72b-instruct"
     visao: bool = False                 # o modelo aceita imagens?
     modelo_visao: str = ""              # opcional: outro modelo só para fotos
+    modelo_reserva: str = ""            # opcional: usado quando o principal está sobrecarregado (erro 503)
     json_schema: bool = True            # endpoint suporta response_format json_schema?
     preco_input_mtok: float = 0.0
     preco_output_mtok: float = 0.0

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import html
 import mimetypes
+import re
 import time
 from pathlib import Path
 
@@ -17,20 +18,58 @@ from .. import emails, orcamento
 from ..config import Config
 from ..db import NAO_ENCONTRADO, Project, ProjectStore
 from ..export import export
+from ..familias import MAX_PESQUISAS
 from ..llm import Engine, Image, LLMError
 from ..postprocess import not_found
 from ..search import ItemResult, Searcher
 from ..validacao import reject, validate
 from ..web import WebSearcher
+from .pesquisa_guiada import AreaGuiada, PainelGuiado
 from .results_table import ResultsTable
 from .theme import ACCENT, ACCENT_HOVER, DANGER, MUTED, TEXT, WARN, icon
 from .worker import Worker
 
 EXPORT_FILTER = "Excel (*.xlsx);;CSV (*.csv);;PDF (*.pdf)"
+ABAS = ("Pesquisa", "Base de dados", "Pedidos a fornecedores", "Comparações")
 
 
 def _fmt_cost(c) -> str:
     return "n/d" if c is None else f"{c:.4f} USD"
+
+
+class _DivisorPesquisa(QSplitter):
+    """Pesquisa em cima, resultados em baixo. Da primeira vez que aparece, dá ao cartão de cima a altura de que
+    precisa, sem deixar os resultados com menos de MIN_RESULTADOS px. Depois fica como o utilizador o deixar
+    (a barra entre os dois arrasta-se) e nenhum dos cartões pode ser fechado por engano."""
+
+    MIN_RESULTADOS = 220
+    FRACAO_RESULTADOS = 0.45  # ao pesquisar, os resultados ficam com pelo menos esta parte da altura
+
+    def __init__(self):
+        super().__init__(Qt.Vertical)
+        self.setChildrenCollapsible(False)
+        self._repartido = False
+
+    def focar_resultados(self) -> None:
+        """Ao pesquisar: os resultados ganham altura, primeiro à custa do histórico e depois do painel guiado
+        (que desliza e mostra o material escolhido). Em ecrãs grandes o painel continua inteiro."""
+        if self.count() != 2:
+            return
+        cima, baixo = self.sizes()
+        h = cima + baixo
+        alvo = int(h * self.FRACAO_RESULTADOS)
+        if baixo < alvo:
+            cima = max(h - alvo, self.widget(0).minimumSizeHint().height())
+            self.setSizes([cima, h - cima])
+
+    def resizeEvent(self, e) -> None:
+        super().resizeEvent(e)
+        if not self._repartido and self.isVisible() and self.count() == 2:
+            self._repartido = True
+            h = self.height() - self.handleWidth()
+            cima = min(self.widget(0).sizeHint().height(), h - self.MIN_RESULTADOS)
+            cima = max(cima, h // 2)
+            self.setSizes([cima, h - cima])
 
 
 def _card() -> QFrame:
@@ -63,10 +102,9 @@ class ProjectView(QWidget):
         tabs = QTabWidget()
         tabs.setDocumentMode(True)
         tabs.tabBar().setDrawBase(False)
-        tabs.addTab(self._build_search_tab(), icon("search", MUTED), "Pesquisa")
-        tabs.addTab(self._build_db_tab(), icon("folder", MUTED), "Base de dados")
-        tabs.addTab(self._build_requests_tab(), icon("mail", MUTED), "Pedidos a fornecedores")
-        tabs.addTab(self._build_comp_tab(), icon("eye", MUTED), "Comparações")
+        for construir, ico, nome in zip((self._build_search_tab, self._build_db_tab, self._build_requests_tab,
+                                         self._build_comp_tab), ("search", "folder", "mail", "eye"), ABAS):
+            tabs.addTab(construir(), icon(ico, MUTED), nome)
         tabs.currentChanged.connect(self._tab_changed)
         self.tabs = tabs
         lay = QVBoxLayout(self)
@@ -83,13 +121,26 @@ class ProjectView(QWidget):
     # ================================================================== Pesquisa
     def _build_search_tab(self) -> QWidget:
         w = QWidget()
-        split = QSplitter(Qt.Vertical)
+        self.divisor = split = _DivisorPesquisa()
 
         # ---- cartão de pesquisa
         chat = _card()
         cl = chat.layout()
+        # título e opções na mesma linha (poupa altura: com a janela maximizada cabe o painel guiado inteiro)
         title = QHBoxLayout()
+        title.setSpacing(20)
         title.addWidget(QLabel("Pesquisar material", objectName="CardTitle"))
+        title.addSpacing(8)
+        self.chk_guiada = QCheckBox("Pesquisa guiada")
+        self.chk_guiada.setToolTip("Escolher o tipo de material e marcar as características, sem ter de saber "
+                                   "o que escrever (Ctrl+G)")
+        self.chk_guiada.setChecked(True)
+        self.chk_compare = QCheckBox("Comparar os dois motores")
+        self.chk_compare.setToolTip("Mostra lado a lado os resultados dos dois motores, com tempo e custo")
+        self.chk_web = QCheckBox("Procurar sempre nos sites")
+        self.chk_web.setToolTip("Procurar nos sites mesmo que a referência já exista na base local")
+        for c in (self.chk_guiada, self.chk_compare, self.chk_web):
+            title.addWidget(c)
         title.addStretch()
         self.status = QLabel("", objectName="Hint")
         title.addWidget(self.status)
@@ -117,18 +168,18 @@ class ProjectView(QWidget):
         for b in (self.btn_send, self.btn_file, self.btn_photo):
             row.addWidget(b)
         cl.addLayout(row)
-        opts = QHBoxLayout()
-        opts.setSpacing(20)
-        self.chk_compare = QCheckBox("Comparar os dois motores lado a lado")
-        self.chk_web = QCheckBox("Procurar nos sites mesmo que já exista na base local")
-        opts.addWidget(self.chk_compare)
-        opts.addWidget(self.chk_web)
-        opts.addStretch()
-        cl.addLayout(opts)
+        # pesquisa guiada: tipo de material + características em caixas de seleção
+        self.guiado = PainelGuiado()
+        self.guiado.alterado.connect(self._guiado_mudou)
+        self.input.textChanged.connect(self._guiado_mudou)
+        self.guiado_area = AreaGuiada(self.guiado)  # desliza quando falta altura (nunca esmaga as linhas)
+        cl.addWidget(self.guiado_area)
+        self.chk_guiada.toggled.connect(self._guiada_ligada)
         self.chat = QTextBrowser()
         self.chat.setOpenExternalLinks(True)
         self.chat.document().setDocumentMargin(2)
         self.chat.document().setDefaultStyleSheet(f"p {{ margin: 0; }} .t {{ color: {MUTED}; }}")
+        self.chat.setMinimumHeight(48)  # o histórico cede altura ao painel guiado, mas nunca desaparece
         cl.addWidget(self.chat, 1)
         split.addWidget(chat)
 
@@ -159,15 +210,14 @@ class ProjectView(QWidget):
         b_clear.clicked.connect(self.clear_results)
         b_exp = QPushButton(" Exportar")
         b_exp.setIcon(icon("download"))
-        b_exp.clicked.connect(lambda: self._export(self.t_main.visible_rows() + (
-            self.t_cmp.visible_rows() if self.t_cmp.isVisible() else []), "resultados"))
+        b_exp.clicked.connect(self.export_results)
         for b in (b_val, b_rej, b_clear):
             bar.addWidget(b)
         bar.addStretch()
         bar.addWidget(b_exp)
         rl.addLayout(bar)
         split.addWidget(res)
-        split.setSizes([400, 440])
+        split.setSizes([560, 380])  # até aparecer; depois _DivisorPesquisa reparte pela altura real
 
         lay = QVBoxLayout(w)
         lay.setContentsMargins(12, 12, 12, 12)
@@ -235,9 +285,57 @@ class ProjectView(QWidget):
             self._web.close()
             self._web = None
 
+    # ------------------------------------------------------------------ pesquisa guiada
+    def _extra(self) -> tuple[str, float | None]:
+        """Texto escrito (sem a quantidade) e quantidade, ex: "10 x Hager" -> ("Hager", 10)."""
+        texto = self.input.text().strip()
+        m = re.fullmatch(r"(\d+(?:[.,]\d+)?)\s*(?:x|un|unid|uds|pcs|m)?\.?", texto, re.I)
+        if m:  # só a quantidade, ex: "10 x"
+            return "", float(m.group(1).replace(",", "."))
+        it = orcamento.parse_line(texto)
+        return (it["descricao"], it["quantidade"]) if it else ("", None)
+
+    def _guiado_ativo(self) -> bool:
+        return self.chk_guiada.isChecked() and self.guiado.tem_escolhas(self._extra()[0])
+
+    def _guiada_ligada(self, on: bool) -> None:
+        self.guiado_area.setVisible(on)
+        self._guiado_mudou()
+
+    def _guiado_mudou(self, *_a) -> None:
+        extra = self._extra()[0]
+        self.guiado.atualizar_resumo(extra)
+        if self._guiado_ativo():
+            n = self.guiado.n_pesquisas(extra)
+            self.btn_send.setText(f" Pesquisar ({n})" if n > 1 else " Pesquisar")
+            self.input.setPlaceholderText("Opcional: mais detalhes ou quantidade, ex: 10 x Hager"
+                                          if self.guiado.familia_atual() else
+                                          "Descreva o material, ex: tubo pneumático 1/2 polegada")
+        else:
+            self.btn_send.setText(" Pesquisar")
+            self.input.setPlaceholderText("Descreva o material, ex: tubo pneumático 1/2 polegada")
+
+    def _itens_guiados(self) -> list[dict] | None:
+        """Pesquisas compostas pelas caixas marcadas (+ texto e quantidade escritos). None se forem demais."""
+        extra, qtd = self._extra()
+        if self.guiado.n_pesquisas(extra) > MAX_PESQUISAS:
+            return None
+        return [{"descricao": q, "quantidade": qtd} for q in self.guiado.pesquisas(extra)]
+
     # ------------------------------------------------------------------ pesquisa
     def send(self) -> None:
         text = self.input.text().strip()
+        if self._guiado_ativo() and "\n" not in text:
+            itens = self._itens_guiados()
+            if itens is None:
+                self.say(f"Marcou opções a mais ({self.guiado.n_pesquisas(self._extra()[0])} pesquisas). "
+                         f"O máximo de uma vez é "
+                         f"{MAX_PESQUISAS}: desmarque algumas.", "aviso")
+                return
+            self.input.clear()
+            self.say("\n".join(i["descricao"] for i in itens), "user")
+            self.search(itens)
+            return
         if not text:
             return
         self.input.clear()
@@ -262,7 +360,8 @@ class ProjectView(QWidget):
         engine = self.main.current_engine()
         engines = self.main.all_engines() if compare else None
         if compare and len(engines) < 2:
-            self.say("Modo comparação precisa dos dois motores configurados (Definições).", "aviso")
+            self.say("Para comparar, os dois motores têm de estar configurados (menu Definições > Motores).",
+                     "aviso")
             return
         if not compare and engine is None and not getattr(self, "_avisou_sem_motor", False):
             # a base local e as páginas das lojas funcionam sem chaves; avisa uma vez por sessão
@@ -277,6 +376,7 @@ class ProjectView(QWidget):
             self.t_cmp.header.setText(engines[1].primary.nome)
         else:
             self.t_main.header.setText("Resultados")
+        self.divisor.focar_resultados()  # os resultados vão chegar: dar-lhes altura
 
         def job(wk: Worker):
             s = self._searcher(wk)
@@ -447,6 +547,23 @@ class ProjectView(QWidget):
         self.t_main.clear()
         self.t_cmp.clear()
 
+    # ------------------------------------------------------------------ ações dos menus da janela
+    def ocupado(self) -> bool:
+        return bool(self.worker and self.worker.isRunning())
+
+    def focar_pesquisa(self) -> None:
+        self.tabs.setCurrentIndex(0)
+        self.input.setFocus()
+        self.input.selectAll()
+
+    def export_results(self) -> None:
+        # isHidden e não isVisible: o menu pode exportar com outro separador à frente
+        self._export(self.t_main.visible_rows() + ([] if self.t_cmp.isHidden() else self.t_cmp.visible_rows()),
+                     "resultados")
+
+    def export_db(self) -> None:
+        self._export(self._db_rows, "referências validadas")
+
     def _export(self, rows: list[dict], nome: str) -> None:
         if not rows:
             QMessageBox.information(self, "Exportar", "Não há linhas para exportar.")
@@ -481,7 +598,7 @@ class ProjectView(QWidget):
         b_del = _btn("Apagar selecionadas", "trash", "Danger")
         b_del.clicked.connect(self._delete_refs)
         b_exp = _btn("Exportar", "download")
-        b_exp.clicked.connect(lambda: self._export(self._db_rows, "referências validadas"))
+        b_exp.clicked.connect(self.export_db)
         top.addWidget(b_del)
         top.addWidget(b_exp)
         lay.addLayout(top)
