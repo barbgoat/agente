@@ -5,7 +5,7 @@
       "search_url": "https://loja.sonepar.pt/pesquisa/?q={q}"
     }
   ],
-  "motor_padrao": "claude",
+  "motor_padrao": "openai",
   "fallback": true,
   "openai": {
     "nome": "Google Gemini",
