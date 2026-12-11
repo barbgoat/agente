@@ -1,0 +1,395 @@
+"""Pipeline de pesquisa (igual para todos os motores):
+
+1. base de dados local (FTS5 + embeddings) - sempre primeiro, sem IA;
+2. motor de IA gera termos de pesquisa;
+3. a app pesquisa nos sites permitidos e lê as páginas de produto;
+4. motor de IA escolhe as referências, citando a fonte;
+5. validação anti-invenção (postprocess).
+"""
+from __future__ import annotations
+
+import threading
+import time
+import uuid
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, field
+from typing import Callable
+
+from . import prompts
+from .config import Config
+from .db import NAO_ENCONTRADO, ProjectStore, norm_ref, today
+from .catalogo import Catalogo
+from .extrator import as_written, candidate, page_candidates, rank_candidates, simplify_query
+from .fontes import fonte_para
+from .llm import Engine, Image, LLMError
+from .postprocess import EXTRACTION_SCHEMA, PHOTO_SCHEMA, QUERIES_SCHEMA, not_found, postprocess
+from .web import Page, WebSearcher, code_norm, looks_like_code, terms
+
+Progress = Callable[[str], None]
+MAX_CONSULTAS = 5  # pedido original + até 4 termos gerados (incl. códigos prováveis, a confirmar no site)
+ORCAMENTO_LISTAGENS_S = 8.0  # tempo máximo, por pesquisa, a completar o índice com as listagens do site
+CATEGORIAS_POR_PESQUISA = 3
+PAGINAS_EM_PARALELO = 3
+
+
+def _seguro(fn, *a):
+    """Uma página que falha não estraga as outras."""
+    try:
+        return fn(*a)
+    except Exception:
+        return None
+
+
+_CATALOGOS: dict[str, Catalogo] = {}  # um índice aberto por domínio, partilhado
+_CAT_LOCK = threading.Lock()
+
+
+@dataclass
+class ItemResult:
+    pedido: str
+    quantidade: float | None
+    resultados: list[dict] = field(default_factory=list)
+    motor: str | None = None
+    modelo: str | None = None
+    tempo_llm_s: float = 0.0
+    tempo_total_s: float = 0.0
+    custo_usd: float | None = None
+    consultas: list[str] = field(default_factory=list)
+    n_paginas: int = 0
+    resumo: str = ""
+    avisos: list[str] = field(default_factory=list)
+    erro: str | None = None
+    comparacao_id: str | None = None
+
+    @property
+    def encontrado(self) -> bool:
+        return any(r["referencia"] != NAO_ENCONTRADO for r in self.resultados)
+
+
+class Searcher:
+    def __init__(self, cfg: Config, store: ProjectStore, project_id: str, web: WebSearcher | None = None,
+                 progress: Progress | None = None):
+        self.cfg = cfg
+        self.store = store
+        self.pid = project_id
+        self.db = store.db(project_id)
+        self.web = web or WebSearcher(cfg)
+        self.progress = progress or (lambda m: None)
+
+    # ------------------------------------------------------------------ local
+    def local_candidates(self, pedido: str) -> list[dict]:
+        rej = self.db.rejected_set()
+        return [r for r in self.store.search_all(pedido, limit=8) if norm_ref(r["referencia"]) not in rej]
+
+    def _local_results(self, pedido: str, qty, hits: list[dict]) -> list[dict]:
+        out = []
+        for i, h in enumerate(hits[: 1 + self.cfg.max_alternativas]):
+            out.append({
+                "pedido": pedido, "quantidade": qty, "referencia": h["referencia"], "marca": h.get("marca"),
+                "fornecedor": h.get("fornecedor"), "descricao": h.get("descricao"), "preco": h.get("preco"),
+                "data": h.get("data") if h.get("preco") else None, "datasheet": h.get("datasheet"),
+                "link": h.get("link"), "confianca": ("exato" if h["score"] >= 1.0 else "provável") if i == 0
+                else "alternativa", "duvida": f"Da base local (projeto {h.get('projeto')}, semelhança {h['score']:.0%}).",
+                "origem": "local", "verificado": True, "motor": None,
+            })
+        return out
+
+
+    # ------------------------------------------------------------------ catálogos dos sites
+    def _catalogo(self, fonte, res: "ItemResult"):
+        """Índice local do site (se o módulo do site o suportar). Constrói/atualiza quando preciso."""
+        if not fonte.tem_catalogo:
+            return None
+        with _CAT_LOCK:
+            cat = _CATALOGOS.get(fonte.dominio)
+            if cat is None:
+                cat = _CATALOGOS[fonte.dominio] = Catalogo(fonte.dominio)
+            if cat.precisa_atualizar():
+                self.progress(f"A preparar o catálogo de {fonte.dominio} (na 1.ª vez e uma vez por semana)…")
+                try:
+                    cat.atualizar(fonte, progress=self.progress)
+                except Exception as e:
+                    if not cat.total():
+                        res.avisos.append(f"{fonte.dominio}: não consegui ler o catálogo ({type(e).__name__}); "
+                                          "usei a pesquisa do site.")
+                        return None
+                    res.avisos.append(f"{fonte.dominio}: não consegui atualizar o catálogo; usei o anterior.")
+        return cat
+
+    def _completar(self, fonte, cat: Catalogo, hits: list[dict]) -> bool:
+        """Lê as listagens das categorias dos melhores candidatos (nome completo, marca e referência do
+        fabricante), dentro de um tempo limite. O que ficar por ler continua na próxima pesquisa."""
+        cats = []
+        for h in hits:
+            c = h.get("cat") or fonte.categoria_de(h["url"])
+            if c and c not in cats:
+                cats.append(c)
+        fim = time.monotonic() + ORCAMENTO_LISTAGENS_S
+        mudou = False
+        with ThreadPoolExecutor(PAGINAS_EM_PARALELO) as ex:
+            for c in cats[:CATEGORIAS_POR_PESQUISA]:
+                nome = next((h.get("categoria") for h in hits if h.get("cat") == c and h.get("categoria")), c)
+                while time.monotonic() < fim:
+                    pag = cat.proxima_pagina(c)
+                    if pag is None:
+                        break
+                    self.progress(f"A completar o catálogo de {fonte.dominio} ({nome}, página {pag})…")
+                    paginas = list(range(pag, pag + PAGINAS_EM_PARALELO))
+                    futuros = [ex.submit(fonte.listar_categoria, c, n) for n in paginas]
+                    acabou = False
+                    for n, f in zip(paginas, futuros):
+                        try:
+                            entradas, tem_mais = f.result()
+                        except Exception:  # o site falhou: fica para a próxima pesquisa
+                            acabou = True
+                            break
+                        cat.guardar_listagem(c, n, entradas, tem_mais)
+                        mudou = True
+                        if not tem_mais:
+                            acabou = True
+                            break
+                    if acabou and cat.proxima_pagina(c) is not None:
+                        break  # falha: não insiste nesta categoria nesta pesquisa
+        return mudou
+
+    def _catalog_hits(self, fonte, cat: Catalogo, termos: str, limite: int) -> list[dict]:
+        """Melhores produtos do índice; antes, completa o índice nas categorias deles (se a fonte souber)."""
+        hits = cat.pesquisar(termos, limite=max(limite, 10))
+        if hits and fonte.tem_listagens:
+            try:
+                if self._completar(fonte, cat, hits):
+                    hits = cat.pesquisar(termos, limite=max(limite, 10))
+            except Exception:  # o índice continua a servir tal como estava
+                pass
+        return hits[:limite]
+
+    def _catalog_pages(self, pedido: str, res: "ItemResult", ja: list[str]) -> list[Page]:
+        """Páginas dos melhores produtos do catálogo de cada site (fontes extra para o motor)."""
+        termos = simplify_query(pedido)
+        if looks_like_code(termos):
+            return []
+        out = []
+        for site in self.cfg.sites:
+            cat = self._catalogo(fonte_para(site, self.web), res)
+            if cat is None:
+                continue
+            for h in self._catalog_hits(fonte_para(site, self.web), cat, termos, self.cfg.web.paginas_por_site):
+                if h["url"] in ja:
+                    continue
+                self.progress(f"A ler {h['url']}")
+                p = self.web.fetch_page(h["url"])
+                if not p.erro:
+                    out.append(p)
+                elif p.erro in ("HTTP 404", "HTTP 410"):
+                    cat.marcar_inexistente(h["url"])
+        return out
+
+    # ------------------------------------------------------------------ uma pesquisa
+    def search_without_engine(self, pedido: str, quantidade: float | None = None,
+                              force_web: bool = False) -> ItemResult:
+        """Sem motor configurado: base local e depois os sites, lendo as referências tal como as lojas as
+        escrevem nas páginas de produto ("Ref. fabricante", schema.org). Não adivinha nada."""
+        t0 = time.perf_counter()
+        res = ItemResult(pedido=pedido, quantidade=quantidade, motor=None, modelo="")
+        self.progress(f"Base local: {pedido}")
+        strong = [h for h in self.local_candidates(pedido) if h["score"] >= self.cfg.limiar_local]
+        if strong and not force_web:
+            res.resultados = self._local_results(pedido, quantidade, strong)
+            res.resumo = "Encontrado na base de dados local."
+            res.tempo_total_s = round(time.perf_counter() - t0, 2)
+            return res
+        termos = simplify_query(pedido)  # "disjuntor de um polo de 16 amperes" -> "disjuntor 1P 16A"
+        res.consultas = [termos]
+        cands, sites_web, n_pag = [], [], 0
+        e_codigo = looks_like_code(termos)
+        for site in self.cfg.sites:
+            fonte = fonte_para(site, self.web)
+            cat = self._catalogo(fonte, res)
+            if e_codigo:  # códigos: o índice só ajuda se já conhecer esta referência; a loja pesquisa na mesma
+                sites_web.append(site)
+                hits = cat.por_referencia(termos) if cat is not None else []
+            elif cat is None:
+                sites_web.append(site)
+                continue
+            else:
+                hits = self._catalog_hits(fonte, cat, termos, self.cfg.web.paginas_por_site + 2)
+                if not hits:
+                    res.avisos.append(f"{site.domain}: nenhum produto do catálogo tem estas palavras.")
+            if hits:
+                self.progress(f"A ler {len(hits)} páginas de produto de {site.domain}")
+            with ThreadPoolExecutor(PAGINAS_EM_PARALELO) as ex:
+                prods = list(ex.map(lambda h: _seguro(fonte.ler_produto, h["url"]), hits))
+            for h, prod in zip(hits, prods):
+                n_pag += 1
+                if prod is not None and prod.inexistente:
+                    cat.marcar_inexistente(h["url"])  # já não existe na loja: não volta a aparecer
+                    continue
+                nota = f"encontrado no catálogo de {site.domain}"
+                if prod and prod.referencia:
+                    nome, ref, marca, link = prod.nome or h["nome"], prod.referencia, prod.marca, prod.url
+                    lista = h.get("referencia") or ""
+                    if len(code_norm(lista)) > len(code_norm(ref)) and code_norm(lista).startswith(code_norm(ref)):
+                        ref = lista  # a página cortou a referência (ex: numa vírgula); a listagem tem-na toda
+                    datasheet, preco = prod.datasheet, prod.preco
+                    if prod.ref_da_ficha:
+                        nota += ", referência lida na ficha técnica"
+                elif h.get("referencia"):  # a página não abriu ou não mostra: vale a listagem da loja
+                    nome, ref, marca, link = h["nome"], h["referencia"], h.get("marca"), h["url"]
+                    datasheet = prod.datasheet if prod else None
+                    preco = prod.preco if prod else None
+                    nota += ", referência da listagem da loja"
+                else:
+                    continue
+                score = 2.0 if e_codigo else h["score"]
+                cands.append(candidate(termos, quantidade, as_written(ref, nome), marca or None, site.domain,
+                                       nome, link, datasheet, preco, score, nota=nota))
+        if sites_web:
+            pages = self.web.search(res.consultas, progress=self.progress, pedido=termos, sites=sites_web)
+            n_pag += len(pages)
+            res.avisos += [a for a in self.web.avisos if a not in res.avisos]
+            cands += page_candidates(pages, termos, quantidade)
+        res.n_paginas = n_pag
+        res.resultados = rank_candidates(cands, termos, self.cfg.max_alternativas, self.db.rejected_set())
+        for r in res.resultados:
+            r["pedido"] = pedido
+        if not res.resultados:
+            motivo = ("As páginas encontradas não mostram a referência do fabricante." if n_pag else
+                      "Sem resultados nos sites permitidos.")
+            res.resultados = [not_found(pedido, quantidade, motivo, None)]
+        res.tempo_total_s = round(time.perf_counter() - t0, 2)
+        return res
+
+    def search_item(self, engine: Engine, pedido: str, quantidade: float | None = None,
+                    force_web: bool = False) -> ItemResult:
+        t0 = time.perf_counter()
+        res = ItemResult(pedido=pedido, quantidade=quantidade, motor=engine.motor, modelo=engine.primary.modelo)
+        self.progress(f"Base local: {pedido}")
+        hits = self.local_candidates(pedido)
+        strong = [h for h in hits if h["score"] >= self.cfg.limiar_local]
+        if strong and not force_web:
+            res.resultados = self._local_results(pedido, quantidade, strong)
+            res.motor = None
+            res.resumo = "Encontrado na base de dados local."
+            res.tempo_total_s = round(time.perf_counter() - t0, 2)
+            return res
+
+        costs: list[float] = []
+
+        def call(system: str, user: str, schema: dict, image: Image | None = None):
+            r = engine.complete_json(system, user, schema, image=image)
+            res.tempo_llm_s += r.tempo_s
+            res.modelo, res.motor = r.modelo, r.motor
+            if r.custo_usd is not None:
+                costs.append(r.custo_usd)
+            if r.aviso:
+                res.avisos.append(r.aviso)
+            return r.data
+
+        # termos de pesquisa
+        consultas = [pedido]
+        try:
+            self.progress("A preparar termos de pesquisa…")
+            data = call(prompts.system(), prompts.render("consultas", pedido=pedido), QUERIES_SCHEMA)
+            for q in data.get("consultas", []):
+                q = " ".join(str(q).split())[:80]
+                if q and q.lower() not in [c.lower() for c in consultas]:
+                    consultas.append(q)
+        except LLMError as e:
+            res.avisos.append(f"Termos de pesquisa: {e}")
+        res.consultas = consultas[:MAX_CONSULTAS]
+
+        pages = self.web.search(res.consultas, progress=self.progress, pedido=pedido)
+        pages += self._catalog_pages(pedido, res, [p.url for p in pages])
+        res.n_paginas = len(pages)
+        res.avisos += [a for a in self.web.avisos if a not in res.avisos]
+        sources = self._build_sources(hits, pages, pedido)
+        if not sources:
+            res.resultados = [not_found(pedido, quantidade, "Sem resultados nos sites permitidos.", engine.motor)]
+            res.tempo_total_s = round(time.perf_counter() - t0, 2)
+            res.custo_usd = round(sum(costs), 6) if costs else None
+            return res
+
+        try:
+            self.progress("A analisar resultados…")
+            user = prompts.render(
+                "extracao", pedido=pedido, quantidade=quantidade if quantidade is not None else "não indicada",
+                data=today(), fontes="\n\n".join(f"[{i}] {s['bloco']}" for i, s in enumerate(sources, 1)))
+            data = call(prompts.system(), user, EXTRACTION_SCHEMA)
+            res.resumo = str(data.get("resumo") or "")[:300]
+            res.resultados = postprocess(
+                data.get("resultados", []), pedido=pedido, quantidade=quantidade, sources=sources,
+                allowed=self.cfg.allowed_domains, rejected=self.db.rejected_set(),
+                max_alt=self.cfg.max_alternativas, motor=res.motor)
+        except LLMError as e:
+            res.erro = str(e)
+            res.resultados = [not_found(pedido, quantidade, f"Erro do motor: {e}", engine.motor)]
+        res.custo_usd = round(sum(costs), 6) if costs else None
+        res.tempo_total_s = round(time.perf_counter() - t0, 2)
+        return res
+
+    def _build_sources(self, hits: list[dict], pages: list[Page], pedido: str = "") -> list[dict]:
+        sources = []
+        for h in hits[:5]:
+            texto = " ".join(str(h.get(k) or "") for k in ("referencia", "marca", "descricao", "fornecedor", "preco"))
+            sources.append({"tipo": "local", "url": h.get("link"), "fornecedor": h.get("fornecedor"),
+                            "texto": texto, "pdfs": [h["datasheet"]] if h.get("datasheet") else [], "ref": h,
+                            "bloco": f"[LOCAL] Referência: {h['referencia']} | Marca: {h.get('marca')} | "
+                                     f"Descrição: {h.get('descricao')} | Fornecedor: {h.get('fornecedor')} | "
+                                     f"Preço: {h.get('preco')} | Link: {h.get('link')}"})
+        qt = terms(pedido)
+        for p in pages:
+            bloco = p.as_source(qt)
+            sources.append({"tipo": "web", "url": p.url, "fornecedor": p.domain, "pdfs": p.pdfs,
+                            "texto": bloco, "ref": None, "bloco": bloco})
+        return sources
+
+    # ------------------------------------------------------------------ várias linhas (orçamento)
+    def search_items(self, engine: Engine, itens: list[dict], force_web: bool = False,
+                     on_item: Callable[[ItemResult], None] | None = None) -> list[ItemResult]:
+        out = []
+        for i, it in enumerate(itens, 1):
+            self.progress(f"[{i}/{len(itens)}] {it['descricao']}")
+            r = self.search_item(engine, it["descricao"], it.get("quantidade"), force_web)
+            out.append(r)
+            if on_item:
+                on_item(r)
+        return out
+
+    # ------------------------------------------------------------------ comparação
+    def compare_item(self, engines: list[Engine], pedido: str, quantidade: float | None = None) -> list[ItemResult]:
+        """Mesma pesquisa em cada motor (sem fallback). As páginas web ficam em cache, por isso
+        o tempo de resposta comparado é o tempo do motor de IA (tempo_llm_s)."""
+        grupo = str(uuid.uuid4())
+        out = []
+        for eng in engines:
+            eng = Engine(eng.primary, None, False)
+            self.progress(f"Comparação: {eng.primary.nome}")
+            r = self.search_item(eng, pedido, quantidade, force_web=True)
+            r.comparacao_id = self.db.save_comparison(grupo, pedido, eng.primary.motor, r.modelo or "",
+                                                      r.tempo_llm_s, r.custo_usd, r.resultados, r.erro)
+            for x in r.resultados:
+                x["comparacao_id"] = r.comparacao_id
+            out.append(r)
+        return out
+
+    # ------------------------------------------------------------------ foto (último recurso)
+    def describe_photo(self, engine: Engine, image: Image, contexto: str = "") -> tuple[dict, list[str]]:
+        if not engine.supports_vision():
+            raise LLMError("O motor selecionado não suporta imagens.")
+        self.progress("A analisar a foto…")
+        r = engine.complete_json(prompts.system(), prompts.render("foto", contexto=contexto or "(nenhum)"),
+                                 PHOTO_SCHEMA, image=image)
+        avisos = [r.aviso] if r.aviso else []
+        return r.data, avisos
+
+    def search_photo(self, engine: Engine, image: Image, contexto: str = "",
+                     quantidade: float | None = None) -> tuple[dict, ItemResult]:
+        desc, avisos = self.describe_photo(engine, image, contexto)
+        partes = [desc.get("descricao_pesquisa") or desc.get("tipo") or contexto]
+        for c in desc.get("codigos") or []:
+            if c and c not in partes[0]:
+                partes.append(c)
+        pedido = " ".join(p for p in partes if p).strip()[:200] or contexto
+        res = self.search_item(engine, pedido, quantidade, force_web=False)
+        res.avisos = avisos + res.avisos
+        return desc, res

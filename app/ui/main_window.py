@@ -1,0 +1,329 @@
+"""Janela principal: caixas de projeto + seletor de motor sempre visível."""
+from __future__ import annotations
+
+from PySide6.QtCore import QSize, Qt, QTimer, Signal
+from PySide6.QtGui import QPixmap
+from PySide6.QtWidgets import (QComboBox, QHBoxLayout, QInputDialog, QLabel, QListWidget, QListWidgetItem,
+                               QMainWindow, QMessageBox, QPushButton, QSizePolicy, QSplitter, QStackedWidget,
+                               QVBoxLayout, QWidget)
+
+from ..config import MOTORES, Config
+from ..db import ProjectStore
+from ..icon import ICON_PNG
+from ..llm import Engine, make_provider, outro_motor
+from .project_view import ProjectView
+from .settings_dialog import SettingsDialog
+from .theme import ACCENT, MUTED, icon
+
+NAME_ROLE = Qt.UserRole + 1
+
+
+class MainWindow(QMainWindow):
+    sync_event = Signal(str)
+
+    def __init__(self, cfg: Config, store: ProjectStore):
+        super().__init__()
+        self.cfg = cfg
+        self.store = store
+        self.views: dict[str, ProjectView] = {}
+        self.sync = None
+        self.setWindowTitle("ArticLab · Pesquisa de Referências")
+        self.resize(1440, 880)
+
+        # ---- barra superior: marca + motor + definições
+        top = QWidget(objectName="TopBar")
+        tl = QHBoxLayout(top)
+        tl.setContentsMargins(16, 10, 16, 10)
+        tl.setSpacing(10)
+        logo = QLabel()
+        if ICON_PNG.exists():
+            logo.setPixmap(QPixmap(str(ICON_PNG)).scaled(36, 36, Qt.KeepAspectRatio, Qt.SmoothTransformation))
+        tl.addWidget(logo)
+        brand = QVBoxLayout()
+        brand.setSpacing(0)
+        name = QHBoxLayout()
+        name.setSpacing(0)
+        name.addWidget(QLabel("Artic", objectName="Brand"))
+        name.addWidget(QLabel("Lab", objectName="BrandAccent"))
+        name.addStretch()
+        brand.addLayout(name)
+        brand.addWidget(QLabel("Material elétrico e pneumático", objectName="BrandSub"))
+        tl.addLayout(brand)
+        tl.addStretch()
+        tl.addWidget(QLabel("Motor", objectName="FieldLabel"))
+        self.engine_box = QComboBox()
+        self.engine_box.setMinimumWidth(170)
+        self.engine_box.currentIndexChanged.connect(self._engine_changed)
+        tl.addWidget(self.engine_box)
+        self.engine_status = QLabel(objectName="Pill")
+        self.engine_vision = QLabel(objectName="Pill")
+        self.engine_fallback = QLabel(objectName="Pill")
+        for w in (self.engine_status, self.engine_vision, self.engine_fallback):
+            tl.addWidget(w, 0, Qt.AlignVCenter)
+        tl.addSpacing(8)
+        self.sync_label = QLabel("", objectName="Pill")
+        tl.addWidget(self.sync_label, 0, Qt.AlignVCenter)
+        b_set = QPushButton(" Definições")
+        b_set.setIcon(icon("settings"))
+        b_set.clicked.connect(self.open_settings)
+        tl.addWidget(b_set)
+        self._fill_engines()
+
+        # ---- barra lateral: projetos
+        left = QWidget(objectName="Sidebar")
+        ll = QVBoxLayout(left)
+        ll.setContentsMargins(12, 16, 12, 12)
+        ll.setSpacing(8)
+        head = QHBoxLayout()
+        head.addWidget(QLabel("PROJETOS", objectName="SectionTitle"))
+        head.addStretch()
+        ll.addLayout(head)
+        self.plist = QListWidget()
+        self.plist.setIconSize(QSize(18, 18))
+        self.plist.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.plist.setTextElideMode(Qt.ElideRight)
+        self.plist.currentItemChanged.connect(self._select_project)
+        self.plist.itemDoubleClicked.connect(lambda _: self.rename_project())
+        ll.addWidget(self.plist)
+        b_new = QPushButton(" Novo projeto", objectName="Primary")
+        b_new.setIcon(icon("plus", "#ffffff"))
+        b_new.clicked.connect(self.new_project)
+        ll.addWidget(b_new)
+        row = QHBoxLayout()
+        b_ren = QPushButton(" Renomear", objectName="Ghost")
+        b_ren.setIcon(icon("pencil", MUTED))
+        b_ren.clicked.connect(self.rename_project)
+        b_del = QPushButton(" Apagar", objectName="Ghost")
+        b_del.setIcon(icon("trash", MUTED))
+        b_del.clicked.connect(self.delete_project)
+        row.addWidget(b_ren)
+        row.addWidget(b_del)
+        ll.addLayout(row)
+
+        # ---- conteúdo
+        self.stack = QStackedWidget()
+        self.empty = QWidget()
+        el = QVBoxLayout(self.empty)
+        el.addStretch()
+        big = QLabel()
+        if ICON_PNG.exists():
+            big.setPixmap(QPixmap(str(ICON_PNG)).scaled(120, 120, Qt.KeepAspectRatio, Qt.SmoothTransformation))
+        big.setAlignment(Qt.AlignCenter)
+        el.addWidget(big)
+        t = QLabel("Sem projetos ainda", objectName="EmptyTitle")
+        t.setAlignment(Qt.AlignCenter)
+        el.addWidget(t)
+        s = QLabel("Crie um projeto na barra lateral para começar a pesquisar referências.", objectName="Hint")
+        s.setAlignment(Qt.AlignCenter)
+        el.addWidget(s)
+        el.addStretch()
+        self.stack.addWidget(self.empty)
+        split = QSplitter()
+        split.setHandleWidth(1)
+        split.addWidget(left)
+        split.addWidget(self.stack)
+        split.setSizes([250, 1190])
+        split.setStretchFactor(1, 1)
+
+        central = QWidget()
+        cl = QVBoxLayout(central)
+        cl.setContentsMargins(0, 0, 0, 0)
+        cl.setSpacing(0)
+        top.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
+        cl.addWidget(top)
+        cl.addWidget(split, 1)
+        self.setCentralWidget(central)
+        self.statusBar().showMessage("Pronto.")
+        self.sync_event.connect(self._on_sync_event)
+        self.reload_projects()
+        self.start_sync()
+
+    # ------------------------------------------------------------------ motores
+    def engine_name(self, motor: str | None) -> str:
+        if motor == "openai":
+            return self.cfg.openai.nome or "Compatível OpenAI"
+        if motor == "claude":
+            return "Claude"
+        return "base local" if motor is None else str(motor)
+
+    def _fill_engines(self) -> None:
+        self.engine_box.blockSignals(True)
+        cur = self.engine_box.currentData() or self.cfg.motor_padrao
+        self.engine_box.clear()
+        for i, m in enumerate(MOTORES):
+            p = make_provider(self.cfg, m)
+            self.engine_box.addItem(self.engine_name(m), m)
+            self.engine_box.setItemData(i, f"Modelo: {p.modelo}", Qt.ToolTipRole)
+        self.engine_box.setCurrentIndex(MOTORES.index(cur))
+        self.engine_box.blockSignals(False)
+        self._engine_changed()
+
+    @staticmethod
+    def _pill(lbl: QLabel, text: str, kind: str = "Pill", tip: str = "") -> None:
+        lbl.setText(text)
+        lbl.setToolTip(tip)
+        lbl.setObjectName(kind)
+        lbl.style().unpolish(lbl)
+        lbl.style().polish(lbl)
+        lbl.setVisible(bool(text))
+
+    def _engine_changed(self, *_):
+        m = self.engine_box.currentData()
+        p = make_provider(self.cfg, m) if m else None
+        if p is not None:
+            self.engine_box.setToolTip(f"Modelo: {p.modelo}")
+            if p.configured():
+                self._pill(self.engine_status, "Pronto", "PillOk", f"Modelo: {p.modelo}")
+            else:
+                falta = p.falta() or "não configurado"
+                self._pill(self.engine_status, falta[0].upper() + falta[1:], "PillWarn",
+                           "Abra as Definições para completar a configuração deste motor.")
+            self._pill(self.engine_vision, "Lê fotos" if p.supports_vision() else "Sem fotos", "Pill",
+                       "Este motor consegue identificar material a partir de uma foto." if p.supports_vision()
+                       else "Este motor não aceita fotos.")
+            alt = self.engine_name(outro_motor(m)) if self.cfg.fallback else ""
+            self._pill(self.engine_fallback, f"Reserva: {alt}" if alt else "", "Pill",
+                       "Usado automaticamente se o motor principal falhar.")
+        for v in self.views.values():
+            v.update_photo_button()
+
+    def current_engine(self) -> Engine | None:
+        m = self.engine_box.currentData()
+        prim = make_provider(self.cfg, m)
+        sec = make_provider(self.cfg, outro_motor(m))
+        if not prim.configured() and not (self.cfg.fallback and sec.configured()):
+            return None
+        return Engine(prim, sec, self.cfg.fallback)
+
+    def all_engines(self) -> list[Engine]:
+        out = []
+        for m in MOTORES:
+            p = make_provider(self.cfg, m)
+            if p.configured():
+                out.append(Engine(p))
+        return out
+
+    def missing_engines(self) -> str:
+        """O que falta a cada motor, ex: "Claude: falta a chave da API · OpenRouter: falta a chave da API"."""
+        partes = []
+        for m in MOTORES:
+            p = make_provider(self.cfg, m)
+            if not p.configured():
+                partes.append(f"{self.engine_name(m)}: {p.falta() or 'não configurado'}")
+        return " · ".join(partes)
+
+    def set_busy(self, on: bool) -> None:
+        self.engine_box.setEnabled(not on)
+        self.plist.setEnabled(not on)
+        self.statusBar().showMessage("A pesquisar…" if on else "Pronto.")
+
+    # ------------------------------------------------------------------ projetos
+    def reload_projects(self, select: str | None = None) -> None:
+        cur = select or (self.plist.currentItem().data(Qt.UserRole) if self.plist.currentItem() else None)
+        self.plist.blockSignals(True)
+        self.plist.clear()
+        for p in self.store.list():
+            it = QListWidgetItem(icon("folder", ACCENT), p.nome)
+            it.setData(Qt.UserRole, p.id)
+            it.setData(NAME_ROLE, p.nome)
+            self.plist.addItem(it)
+            if p.id == cur:
+                self.plist.setCurrentItem(it)
+        self.plist.blockSignals(False)
+        if self.plist.currentItem() is None and self.plist.count():
+            self.plist.setCurrentRow(0)
+        self._select_project(self.plist.currentItem(), None)
+
+    def _select_project(self, cur, _prev) -> None:
+        if cur is None:
+            self.stack.setCurrentWidget(self.empty)
+            return
+        pid = cur.data(Qt.UserRole)
+        if pid not in self.views:
+            p = next(p for p in self.store.list() if p.id == pid)
+            self.views[pid] = ProjectView(p, self.store, self)
+            self.stack.addWidget(self.views[pid])
+        self.stack.setCurrentWidget(self.views[pid])
+
+    def new_project(self) -> None:
+        nome, ok = QInputDialog.getText(self, "Novo projeto", "Nome do projeto:")
+        if ok and nome.strip():
+            p = self.store.create(nome.strip())
+            self.reload_projects(p.id)
+
+    def rename_project(self) -> None:
+        it = self.plist.currentItem()
+        if not it:
+            return
+        pid = it.data(Qt.UserRole)
+        nome, ok = QInputDialog.getText(self, "Renomear", "Novo nome:", text=it.data(NAME_ROLE))
+        if ok and nome.strip():
+            self.store.db(pid).set_project(pid, nome.strip())
+            if pid in self.views:
+                self.views[pid].project.nome = nome.strip()
+            self.reload_projects(pid)
+
+    def delete_project(self) -> None:
+        it = self.plist.currentItem()
+        if not it:
+            return
+        if QMessageBox.question(self, "Apagar projeto",
+                                f"Apagar o projeto {it.data(NAME_ROLE)} e a sua base de dados neste PC?") != QMessageBox.Yes:
+            return
+        pid = it.data(Qt.UserRole)
+        v = self.views.pop(pid, None)
+        if v:
+            v.close_web()
+            self.stack.removeWidget(v)
+            v.deleteLater()
+        self.store.delete(pid)
+        self.reload_projects()
+
+    # ------------------------------------------------------------------ definições
+    def open_settings(self) -> None:
+        dlg = SettingsDialog(self.cfg, self)
+        if dlg.exec():
+            self.cfg = dlg.cfg
+            self.cfg.save()
+            self._fill_engines()
+            self.restart_sync()
+
+    # ------------------------------------------------------------------ sincronização P2P
+    def start_sync(self) -> None:
+        if not self.cfg.sync.enabled or not self.cfg.sync.token:
+            self._pill(self.sync_label, "Rede local desligada", "Pill",
+                       "Ative nas Definições para partilhar projetos com outros PCs.")
+            return
+        from ..sync import SyncService
+        try:
+            self.sync = SyncService(self.store, self.cfg.sync, on_event=self.sync_event.emit)
+            self.sync.start()
+        except (OSError, ValueError) as e:
+            self.sync = None
+            self._pill(self.sync_label, "Rede local com erro", "PillWarn", str(e))
+
+    def restart_sync(self) -> None:
+        if self.sync:
+            self.sync.stop()
+            self.sync = None
+        self.start_sync()
+
+    def _on_sync_event(self, msg: str) -> None:
+        n = len(self.sync.peers) if self.sync else 0
+        self._pill(self.sync_label, f"Rede local: {n} PC(s)", "PillOk", msg)
+        if msg.startswith("Recebidas"):
+            existing = {self.plist.item(i).data(Qt.UserRole) for i in range(self.plist.count())}
+            if {p.id for p in self.store.list()} != existing:
+                self.reload_projects()
+            for v in self.views.values():
+                QTimer.singleShot(0, v.refresh_all)
+
+    def closeEvent(self, e) -> None:
+        if self.sync:
+            self.sync.stop()
+        for v in self.views.values():
+            if v.worker and v.worker.isRunning():
+                v.worker.wait(3000)
+            v.close_web()
+        self.store.close_all()
+        super().closeEvent(e)

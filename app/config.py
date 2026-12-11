@@ -1,0 +1,117 @@
+"""Configuração da aplicação (config.json na raiz do projeto)."""
+from __future__ import annotations
+
+import json
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+CONFIG_PATH = ROOT / "config.json"
+DATA_DIR = ROOT / "data"
+PROJECTS_DIR = DATA_DIR / "projetos"
+PROMPTS_DIR = ROOT / "prompts"
+
+MOTORES = ("claude", "openai")
+NOMES_MOTOR = {"claude": "Claude", "openai": "Compatível OpenAI"}
+
+
+def normalize_domain(d: str) -> str:
+    d = (d or "").strip().lower()
+    for prefix in ("https://", "http://"):
+        if d.startswith(prefix):
+            d = d[len(prefix):]
+    d = d.split("/")[0].split(":")[0].split("?")[0]
+    if d.startswith("www."):
+        d = d[4:]
+    return d
+
+
+@dataclass
+class Site:
+    domain: str
+    search_url: str = ""   # ex: https://www.fornecedor1.pt/pesquisa?q={q} ; vazio = detetar
+
+
+@dataclass
+class OpenAIConfig:
+    """Qualquer API compatível com OpenAI (/chat/completions): OpenRouter, Together, Groq, Ollama remoto..."""
+    nome: str = "OpenRouter"
+    base_url: str = "https://openrouter.ai/api/v1"
+    modelo: str = "qwen/qwen-2.5-72b-instruct"
+    visao: bool = False                 # o modelo aceita imagens?
+    modelo_visao: str = ""              # opcional: outro modelo só para fotos
+    json_schema: bool = True            # endpoint suporta response_format json_schema?
+    preco_input_mtok: float = 0.0
+    preco_output_mtok: float = 0.0
+
+
+@dataclass
+class ClaudeConfig:
+    modelo: str = "claude-opus-5-5"
+    effort: str = "low"
+    visao: bool = True
+    preco_input_mtok: float = 4.0
+    preco_output_mtok: float = 20.0
+
+
+@dataclass
+class WebConfig:
+    paginas_por_site: int = 4
+    timeout_s: float = 15
+    respeitar_robots: bool = True
+
+
+@dataclass
+class SyncConfig:
+    enabled: bool = False
+    port: int = 47800
+    token: str = ""
+    interval_s: int = 60
+
+
+@dataclass
+class Config:
+    sites: list[Site] = field(default_factory=list)
+    motor_padrao: str = "claude"
+    fallback: bool = True
+    openai: OpenAIConfig = field(default_factory=OpenAIConfig)
+    claude: ClaudeConfig = field(default_factory=ClaudeConfig)
+    web: WebConfig = field(default_factory=WebConfig)
+    max_alternativas: int = 3
+    limiar_local: float = 0.75
+    sync: SyncConfig = field(default_factory=SyncConfig)
+
+    @property
+    def allowed_domains(self) -> list[str]:
+        return [s.domain for s in self.sites]
+
+    @staticmethod
+    def load(path: Path = CONFIG_PATH) -> "Config":
+        raw = json.loads(path.read_text(encoding="utf-8")) if Path(path).exists() else {}
+
+        def sub(cls, key):
+            d = raw.get(key) or {}
+            return cls(**{k: v for k, v in d.items() if k in cls.__dataclass_fields__})
+
+        sites = []
+        for s in raw.get("sites", []):
+            if isinstance(s, str):
+                s = {"domain": s}
+            dom = normalize_domain(s.get("domain", ""))
+            if dom and dom not in [x.domain for x in sites]:
+                sites.append(Site(dom, (s.get("search_url") or "").strip()))
+        cfg = Config(
+            sites=sites,
+            motor_padrao=raw.get("motor_padrao") if raw.get("motor_padrao") in MOTORES else "claude",
+            fallback=bool(raw.get("fallback", True)),
+            openai=sub(OpenAIConfig, "openai"),
+            claude=sub(ClaudeConfig, "claude"),
+            web=sub(WebConfig, "web"),
+            max_alternativas=int(raw.get("max_alternativas", 3)),
+            limiar_local=float(raw.get("limiar_local", 0.75)),
+            sync=sub(SyncConfig, "sync"),
+        )
+        return cfg
+
+    def save(self, path: Path = CONFIG_PATH) -> None:
+        Path(path).write_text(json.dumps(asdict(self), indent=2, ensure_ascii=False), encoding="utf-8")

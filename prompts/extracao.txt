@@ -1,0 +1,17 @@
+Material pedido: {pedido}
+Quantidade: {quantidade}
+Data da consulta: {data}
+
+Fontes disponíveis (só podes usar estas; [LOCAL] = referência já validada na base de dados):
+{fontes}
+
+Tarefa: escolhe as referências destas fontes que correspondem ao material pedido.
+- "fonte" = número da fonte onde leste o código (ex: 3).
+- referencia = código do fabricante tal como escrito na fonte. Códigos internos da loja (ex: "Código Sonepar",
+  "Ref. Sonepar", "Código loja", SKU interno) NÃO são referências de fabricante: não os uses como referencia.
+- Listas de resultados de pesquisa: só servem se o item corresponder claramente ao pedido.
+- Preferir fontes [LOCAL] quando correspondem ao pedido.
+- Se nenhuma fonte serve: um único resultado com referencia "não encontrado", confianca "não encontrado", fonte 0 e a dúvida.
+- Máximo: 1 resultado exato/provável e até 3 alternativas.
+Responde só com JSON:
+{{"resultados": [{{"referencia": "...", "marca": "...", "descricao": "...", "preco": null, "datasheet": null, "fonte": 1, "confianca": "exato", "duvida": null}}], "resumo": "uma frase"}}

@@ -1,0 +1,12 @@
+Material pedido: {pedido}
+
+Gera até 4 termos para a caixa de pesquisa de lojas online de material elétrico/pneumático.
+Atenção: muitas lojas procuram por QUALQUER palavra e não ordenam por relevância, por isso:
+- prefere termos curtos e muito específicos (1 a 3 palavras);
+- o mais eficaz é o código do fabricante: se conheceres códigos de fabricante prováveis para este material
+  (ex: para "disjuntor 1P 16A curva C": "5SY4116-7" Siemens, "A9F74116" Schneider), inclui até 2 como termos.
+  Estes códigos servem apenas para pesquisar: só serão aceites se a loja os mostrar;
+- se o pedido já tiver um código ou marca, usa-o tal como está num dos termos;
+- se houver medidas em polegadas, inclui o equivalente métrico comum (ex: 1/2" -> 12 mm), e vice-versa;
+- podes usar a designação técnica habitual nas lojas (ex: "DISJ 1P 16A", "tubo PU 12x8").
+Responde só com JSON: {{"consultas": ["...", "..."]}}

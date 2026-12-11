@@ -1,0 +1,17 @@
+.venv/
+data/
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# chaves, bases de dados e ficheiros locais (nunca no repositório)
+*.bin
+*.db
+*.db-journal
+*.db-wal
+.env
+.env.*
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/

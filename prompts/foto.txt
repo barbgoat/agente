@@ -1,0 +1,11 @@
+A imagem mostra um material elétrico ou pneumático.
+Contexto do utilizador: {contexto}
+
+Descreve o que vês, sem adivinhar:
+- tipo: tipo de material (ex: "tubo pneumático", "disjuntor", "contactor")
+- marca: marca visível, ou null
+- codigos: lista de códigos/referências escritos de forma legível na imagem (copiar exatamente; não completar caracteres ilegíveis)
+- caracteristicas: medidas, calibres, tensões ou outras características visíveis
+- descricao_pesquisa: uma linha curta para pesquisar este material numa loja (tipo + marca + código + medida principal)
+Responde só com JSON:
+{{"tipo": "...", "marca": null, "codigos": [], "caracteristicas": "...", "descricao_pesquisa": "..."}}

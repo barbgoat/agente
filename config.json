@@ -1,0 +1,40 @@
+{
+  "sites": [
+    {
+      "domain": "loja.sonepar.pt",
+      "search_url": "https://loja.sonepar.pt/pesquisa/?q={q}"
+    }
+  ],
+  "motor_padrao": "claude",
+  "fallback": true,
+  "openai": {
+    "nome": "OpenRouter",
+    "base_url": "https://openrouter.ai/api/v1",
+    "modelo": "qwen/qwen-2.5-72b-instruct",
+    "visao": false,
+    "modelo_visao": "qwen/qwen2.5-vl-72b-instruct",
+    "json_schema": true,
+    "preco_input_mtok": 0.0,
+    "preco_output_mtok": 0.0
+  },
+  "claude": {
+    "modelo": "claude-opus-5-5",
+    "effort": "low",
+    "visao": true,
+    "preco_input_mtok": 4.0,
+    "preco_output_mtok": 20.0
+  },
+  "web": {
+    "paginas_por_site": 4,
+    "timeout_s": 15,
+    "respeitar_robots": true
+  },
+  "max_alternativas": 3,
+  "limiar_local": 0.75,
+  "sync": {
+    "enabled": false,
+    "port": 47800,
+    "token": "",
+    "interval_s": 60
+  }
+}

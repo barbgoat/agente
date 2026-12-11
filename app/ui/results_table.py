@@ -1,0 +1,206 @@
+"""Tabela de resultados com checkbox por linha, filtros e cores por estado."""
+from __future__ import annotations
+
+from PySide6.QtCore import Qt, Signal
+from PySide6.QtGui import QAction, QColor, QDesktopServices, QGuiApplication
+from PySide6.QtCore import QUrl
+from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMenu,
+                               QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
+
+from ..db import NAO_ENCONTRADO
+from ..validacao import can_validate
+from .theme import ACCENT_HOVER, DANGER, MUTED, OK, VIOLET, WARN, icon
+
+# ordem fixa do output
+COLS = [
+    ("", None), ("Referência", "referencia"), ("Marca", "marca"), ("Fornecedor", "fornecedor"),
+    ("Descrição", "descricao"), ("Preço", "preco"), ("Datasheet", "datasheet"), ("Página", "link"),
+    ("Confiança", "confianca"), ("Qtd.", "quantidade"), ("Material pedido", "pedido"), ("Motor", "motor"),
+    ("Dúvida", "duvida"),
+]
+CONF_COLORS = {"exato": OK, "provável": WARN, "alternativa": VIOLET, NAO_ENCONTRADO: DANGER}
+STATE_BG = {"validado": QColor("#12301d"), "rejeitado": QColor("#3a1a1d")}
+
+
+class ResultsTable(QWidget):
+    selection_changed = Signal()
+
+    def __init__(self, titulo: str = "", parent=None):
+        super().__init__(parent)
+        self.rows: list[dict] = []
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(8)
+        self.header = QLabel(titulo, objectName="CardTitle")
+        lay.addWidget(self.header)
+
+        filt = QHBoxLayout()
+        self.f_text = QLineEdit(placeholderText="Filtrar por referência, marca, descrição ou fornecedor")
+        self.f_text.addAction(icon("search", MUTED), QLineEdit.LeadingPosition)
+        self.f_conf = QComboBox()
+        self.f_conf.addItems(["Todas as confianças", "exato", "provável", "alternativa", NAO_ENCONTRADO])
+        self.f_state = QComboBox()
+        self.f_state.addItems(["Todos os estados", "Por validar", "Validados", "Rejeitados"])
+        for w in (self.f_text, self.f_conf, self.f_state):
+            filt.addWidget(w)
+        self.f_text.textChanged.connect(self.apply_filter)
+        self.f_conf.currentIndexChanged.connect(self.apply_filter)
+        self.f_state.currentIndexChanged.connect(self.apply_filter)
+        lay.addLayout(filt)
+
+        self.table = QTableWidget(0, len(COLS))
+        self.table.setHorizontalHeaderLabels([c[0] for c in COLS])
+        self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
+        self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self.table.setAlternatingRowColors(True)
+        self.table.setShowGrid(False)
+        self.table.setWordWrap(False)
+        self.table.verticalHeader().setVisible(False)
+        self.table.verticalHeader().setDefaultSectionSize(36)
+        h = self.table.horizontalHeader()
+        h.setSectionResizeMode(QHeaderView.Interactive)
+        h.setStretchLastSection(True)
+        h.setDefaultAlignment(Qt.AlignLeft | Qt.AlignVCenter)
+        for i, w in enumerate([40, 150, 95, 130, 240, 120, 90, 90, 115, 50, 180, 90]):
+            self.table.setColumnWidth(i, w)
+        self.table.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.table.customContextMenuRequested.connect(self._menu)
+        self.table.cellDoubleClicked.connect(self._open_cell)
+        self.table.itemSelectionChanged.connect(self.selection_changed)
+        lay.addWidget(self.table)
+        self.on_validate = None   # callbacks definidos pela vista do projeto
+        self.on_reject = None
+        self.engine_name = None   # motor -> nome legível (ex: "openai" -> "OpenRouter")
+
+    # ------------------------------------------------------------------ dados
+    def clear(self) -> None:
+        self.rows = []
+        self.table.setRowCount(0)
+
+    def add_results(self, results: list[dict]) -> None:
+        for r in results:
+            r.setdefault("_estado", None)
+            self.rows.append(r)
+            self._add_row(r)
+        self.apply_filter()
+
+    def _add_row(self, r: dict) -> None:
+        i = self.table.rowCount()
+        self.table.insertRow(i)
+        chk = QTableWidgetItem()
+        if can_validate(r):
+            chk.setFlags(Qt.ItemIsUserCheckable | Qt.ItemIsEnabled | Qt.ItemIsSelectable)
+            chk.setCheckState(Qt.Unchecked)
+        else:
+            chk.setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable)
+        self.table.setItem(i, 0, chk)
+        for c, (_, key) in enumerate(COLS[1:], 1):
+            v = r.get(key)
+            if key == "preco" and v:
+                v = f"{v} ({r.get('data') or ''})".replace(" ()", "")
+            elif key in ("link", "datasheet") and v:
+                v = "Abrir"
+            elif key == "quantidade" and v is not None:
+                v = f"{v:g}"
+            elif key == "motor" and r.get("origem") == "local":
+                v = "base local"
+            elif key == "motor" and v and self.engine_name:
+                v = self.engine_name(v)
+            item = QTableWidgetItem("" if v is None else str(v))
+            if key in ("link", "datasheet") and r.get(key):
+                item.setToolTip(r[key])
+                item.setIcon(icon("link", ACCENT_HOVER))
+                item.setForeground(QColor(ACCENT_HOVER))
+            if key == "confianca":
+                item.setForeground(QColor(CONF_COLORS.get(r.get("confianca"), MUTED)))
+            if key in ("descricao", "duvida", "pedido") and v:
+                item.setToolTip(str(v))
+            if key == "referencia":
+                f = item.font()
+                f.setBold(True)
+                item.setFont(f)
+                if r.get("verificado") is False:
+                    item.setForeground(QColor(WARN))
+                    item.setToolTip("Código não confirmado nas fontes consultadas")
+                elif r.get("referencia") == NAO_ENCONTRADO:
+                    item.setForeground(QColor(MUTED))
+            self.table.setItem(i, c, item)
+        self._paint(i)
+
+    def _paint(self, i: int) -> None:
+        r = self.rows[i]
+        bg = STATE_BG.get(r.get("_estado"))
+        for c in range(self.table.columnCount()):
+            it = self.table.item(i, c)
+            if it:
+                it.setBackground(bg if bg else QColor(0, 0, 0, 0))
+        chk = self.table.item(i, 0)
+        if r.get("_estado") and chk:
+            chk.setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable)
+            chk.setData(Qt.CheckStateRole, None)
+            ok = r["_estado"] == "validado"
+            chk.setIcon(icon("check", OK) if ok else icon("x", DANGER))
+            chk.setToolTip("Guardada na base de dados" if ok else "Rejeitada")
+
+    def mark(self, r: dict, estado: str) -> None:
+        r["_estado"] = estado
+        self._paint(self.rows.index(r))
+        self.apply_filter()
+
+    def checked(self) -> list[dict]:
+        return [r for i, r in enumerate(self.rows)
+                if not r.get("_estado") and self.table.item(i, 0).checkState() == Qt.Checked]
+
+    def selected(self) -> list[dict]:
+        idx = sorted({i.row() for i in self.table.selectedIndexes()})
+        return [self.rows[i] for i in idx]
+
+    def visible_rows(self) -> list[dict]:
+        return [r for i, r in enumerate(self.rows) if not self.table.isRowHidden(i)]
+
+    # ------------------------------------------------------------------ filtros
+    def apply_filter(self) -> None:
+        text = self.f_text.text().strip().lower()
+        conf = self.f_conf.currentText() if self.f_conf.currentIndex() > 0 else None
+        state = self.f_state.currentIndex()
+        for i, r in enumerate(self.rows):
+            hay = " ".join(str(r.get(k) or "") for k in ("referencia", "marca", "fornecedor", "descricao",
+                                                          "pedido", "duvida")).lower()
+            ok = (not text or text in hay) and (not conf or r.get("confianca") == conf)
+            if state == 1:
+                ok = ok and not r.get("_estado")
+            elif state == 2:
+                ok = ok and r.get("_estado") == "validado"
+            elif state == 3:
+                ok = ok and r.get("_estado") == "rejeitado"
+            self.table.setRowHidden(i, not ok)
+
+    # ------------------------------------------------------------------ interação
+    def _open_cell(self, row: int, col: int) -> None:
+        key = COLS[col][1]
+        url = self.rows[row].get(key) if key in ("link", "datasheet") else None
+        if url:
+            QDesktopServices.openUrl(QUrl(url))
+
+    def _menu(self, pos) -> None:
+        row = self.table.rowAt(pos.y())
+        if row < 0:
+            return
+        r = self.rows[row]
+        m = QMenu(self)
+        if can_validate(r) and not r.get("_estado"):
+            a = QAction(icon("check", OK), "Guardar esta referência", m)
+            a.triggered.connect(lambda: self.on_validate and self.on_validate([r]))
+            m.addAction(a)
+            b = QAction(icon("x", DANGER), "Rejeitar (não voltar a sugerir)", m)
+            b.triggered.connect(lambda: self.on_reject and self.on_reject([r]))
+            m.addAction(b)
+        for label, key in (("Abrir página de origem", "link"), ("Abrir datasheet", "datasheet")):
+            if r.get(key):
+                a = QAction(icon("link"), label, m)
+                a.triggered.connect(lambda _=False, u=r[key]: QDesktopServices.openUrl(QUrl(u)))
+                m.addAction(a)
+        c = QAction(icon("copy"), "Copiar referência", m)
+        c.triggered.connect(lambda: QGuiApplication.clipboard().setText(r.get("referencia") or ""))
+        m.addAction(c)
+        m.exec(self.table.viewport().mapToGlobal(pos))
