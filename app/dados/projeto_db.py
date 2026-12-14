@@ -452,6 +452,15 @@ class ProjectStore:
         results.sort(key=lambda r: -r["score"])
         return results[:limit]
 
+    def rejected_elsewhere(self, pid: str) -> dict[str, list[str]]:
+        """Referências (norm_ref) rejeitadas nos outros projetos -> nomes desses projetos."""
+        out: dict[str, list[str]] = {}
+        for p in self.list():
+            if p.id != pid:
+                for ref in self.db(p.id).rejected_set():
+                    out.setdefault(ref, []).append(p.nome)
+        return out
+
     def close_all(self) -> None:
         for db in self._dbs.values():
             db.close()

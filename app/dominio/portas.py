@@ -220,6 +220,8 @@ class Repositorio(Protocol):
 
     def search_all(self, text: str, limit: int = ...) -> list[Referencia]: ...
 
+    def rejected_elsewhere(self, pid: str) -> dict[str, list[str]]: ...
+
 
 class OpcoesWeb(Protocol):
     paginas_por_site: int

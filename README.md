@@ -98,7 +98,9 @@ demorou; com o rato em cima, o modelo usado e o tempo à espera do motor.
      é retirado, com aviso na coluna da dúvida. Uma descrição com medidas que a página não mostra é trocada pelo nome que a
      loja dá ao produto. Da base local vale o que está guardado, confirmado na loja como no passo 1.
    - Links e datasheets só ficam se forem de domínios permitidos e estiverem na fonte.
-   - As rejeitadas nunca voltam, e há no máximo 3 alternativas.
+   - As rejeitadas neste projeto nunca voltam, e há no máximo 3 alternativas.
+   - As rejeitadas noutro projeto podem servir neste: aparecem no fim, com "Rejeitada no projeto X" na coluna da dúvida.
+     Se pesquisar pelo próprio código, só levam a nota; se já a validou neste projeto, nem isso.
 
 Resultados por material, em ordem fixa: referência · marca · fornecedor · descrição · preço (com data) ·
 datasheet · página de origem · confiança (exato / provável / alternativa / não encontrado).
@@ -113,7 +115,7 @@ datasheet · página de origem · confiança (exato / provável / alternativa / 
 | Ecrã | Abre maximizada; `F11` ecrã inteiro. Quando falta altura, o painel guiado desliza (nunca esmaga as linhas) e mostra logo o material escolhido; ao carregar em Pesquisar, os resultados ganham altura. A barra entre a pesquisa e os resultados arrasta-se |
 | Motor | Seletor sempre visível na barra superior (e em **Definições > Motor a usar**). Fallback opcional para o outro motor, com aviso no chat |
 | Comparação | Marque **Comparar os dois motores**: correm lado a lado, com tempo e custo. O registo e a taxa de acerto ficam no separador **Comparações** |
-| Validação | Checkbox por linha → **Gravar marcadas**. **Rejeitar selecionadas** (ou botão direito) impede que voltem a ser sugeridas |
+| Validação | Checkbox por linha → **Gravar marcadas**. **Rejeitar selecionadas** (ou botão direito) impede que voltem a ser sugeridas neste projeto; nos outros aparecem no fim, com a nota |
 | orçamento.txt | Uma linha por material. Quantidade opcional: `10 x tubo 12 mm`, `disjuntor 16A ; 4`, `tubo - 3 un` |
 | Fotos | Último recurso: só fica ativo depois de uma pesquisa falhar e se o motor tiver visão. A descrição da foto volta à pesquisa normal |
 | Pedidos | Separador **Pedidos a fornecedores**: um rascunho de email por fornecedor para os itens validados sem preço. Só copiar, nunca enviar |
@@ -187,7 +189,7 @@ scripts\correr_testes.bat ui         # só os que têm "ui" no nome (ver as áre
 scripts\correr_testes.bat -x         # para no primeiro erro (aceita opções do pytest)
 ```
 
-337 testes, todos em `scripts\testes\test_articlab.py`, com os sites e motores falsos que usam. O ficheiro está dividido
+342 testes, todos em `scripts\testes\test_articlab.py`, com os sites e motores falsos que usam. O ficheiro está dividido
 por áreas, e o nome de cada teste começa pela área (`test_<área>__…`), por isso `correr_testes.bat niveis` corre só essa:
 
 | Área | Testa |

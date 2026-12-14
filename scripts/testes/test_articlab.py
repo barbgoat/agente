@@ -581,6 +581,57 @@ def test_fase3_validacao_bd__rejected_not_suggested_again(store, project):
     assert "PUN12X2BL" not in db.rejected_set()
 
 
+@pytest.fixture
+def rejeitada_noutro(store):
+    """Rejeita a REF no projeto "Obra Norte"."""
+    outro = store.create("Obra Norte")
+    reject(store.db(outro.id), REF)
+    return outro
+
+
+DUAS_REFERENCIAS = {"resultados": [{"referencia": "PUN-12X2-BL", "fonte": 2, "confianca": "exato", "duvida": "Ver cor."},
+                                   {"referencia": "PUN-8X1,25", "fonte": 3, "confianca": "alternativa"}]}
+
+
+def test_fase3_validacao_bd__rejeitada_noutro_projeto_vai_para_o_fim_com_nota(store, project, rejeitada_noutro):
+    r = _searcher(store, project).search_item(Engine(FakeProvider(extraction=DUAS_REFERENCIAS)), "tubo 12 mm").resultados
+    assert [x["referencia"] for x in r] == ["PUN-8X1,25", "PUN-12X2-BL"]
+    assert r[1]["duvida"] == "Rejeitada no projeto Obra Norte. Ver cor." and r[1]["confianca"] == "alternativa"
+    assert "Rejeitada" not in (r[0]["duvida"] or "")
+    # no projeto onde foi rejeitada continua a não aparecer
+    r = _searcher(store, rejeitada_noutro).search_item(Engine(FakeProvider(extraction=DUAS_REFERENCIAS)), "tubo 12 mm")
+    assert [x["referencia"] for x in r.resultados] == ["PUN-8X1,25"]
+
+
+def test_fase3_validacao_bd__rejeitada_noutro_projeto_se_for_a_unica_aparece(store, project, rejeitada_noutro):
+    reject(store.db(store.create("Obra Sul").id), REF)
+    (r,) = _searcher(store, project).search_item(Engine(FakeProvider()), "tubo 12 mm").resultados
+    assert r["referencia"] == "PUN-12X2-BL" and r["confianca"] == "exato"
+    assert r["duvida"] == "Rejeitada nos projetos Obra Norte, Obra Sul."
+
+
+def test_fase3_validacao_bd__rejeitada_noutro_projeto_tambem_sem_motor_e_da_base_local(store, project, rejeitada_noutro):
+    r = _searcher(store, project).search_without_engine("tubo pneumático 12 mm").resultados
+    assert "Rejeitada no projeto Obra Norte." in next(x for x in r if x["referencia"] == "PUN-12X2-BL")["duvida"]
+    validate(store.db(store.create("Obra Sul").id), dict(REF, link=None))  # guardada num terceiro projeto
+    (r,) = _searcher(store, project).search_without_engine("tubo pneumatico PU 12mm Festo").resultados
+    assert r["origem"] == "local" and r["duvida"].startswith("Rejeitada no projeto Obra Norte. Da base local")
+
+
+def test_fase3_validacao_bd__rejeitada_noutro_projeto_mas_pedida_pelo_codigo(store, project, rejeitada_noutro):
+    r = _searcher(store, project).search_item(Engine(FakeProvider(extraction=DUAS_REFERENCIAS)), "Festo PUN-12X2-BL").resultados
+    assert r[0]["referencia"] == "PUN-12X2-BL" and r[0]["confianca"] == "exato" and "Rejeitada" in r[0]["duvida"]
+
+
+def test_fase3_validacao_bd__rejeitada_noutro_projeto_mas_validada_neste(store, project, rejeitada_noutro):
+    validate(store.db(project.id), dict(REF, link=None))
+    r = _searcher(store, project).search_item(Engine(FakeProvider(extraction=DUAS_REFERENCIAS)), "tubo 12 mm", force_web=True)
+    assert r.resultados[0]["referencia"] == "PUN-12X2-BL" and "Rejeitada" not in (r.resultados[0]["duvida"] or "")
+    # anular a rejeição no outro projeto tira a nota
+    validate(store.db(rejeitada_noutro.id), REF)
+    assert store.rejected_elsewhere(project.id) == {}
+
+
 def test_fase3_validacao_bd__local_db_first_without_ai(store, project):
     cfg = make_cfg()
     db = store.db(project.id)

@@ -226,6 +226,7 @@ class Searcher:
             t0 = time.perf_counter()
             try:
                 res = fazer(m)
+                self._rejeitadas_noutros(res)
                 if not res.erro and res.resultados:
                     m.resultado = res.resultados[0]["confianca"]
                 m.custo_usd = res.custo_usd
@@ -233,6 +234,29 @@ class Searcher:
             finally:
                 m.tempo_total_s = time.perf_counter() - t0
                 metricas.pesquisa(m)
+
+    def _rejeitadas_noutros(self, res: ItemResult) -> None:
+        """O que foi rejeitado noutro projeto ainda pode servir neste: aparece, mas no fim e com a nota. (As rejeitadas
+        neste projeto nunca chegam aqui.)"""
+        outros = self.store.rejected_elsewhere(self.pid)
+        if not outros:
+            return
+        daqui = {norm_ref(r["referencia"]) for r in self.db.references()}  # validadas aqui: já se decidiu que servem
+        antes, depois = [], []
+        for r in res.resultados:
+            nref = norm_ref(r["referencia"])
+            if nref not in outros or nref in daqui:
+                antes.append(r)
+                continue
+            nomes = outros[nref]
+            r["duvida"] = " ".join(x for x in (
+                f"Rejeitada {'no projeto' if len(nomes) == 1 else 'nos projetos'} {', '.join(nomes)}.", r["duvida"]) if x)
+            # se o pedido é o próprio código, continua a ser a resposta certa: só leva a nota
+            (antes if code_in_text(nref, res.pedido) else depois).append(r)
+        if antes:
+            for r in depois:
+                r["confianca"] = "alternativa"
+        res.resultados = antes + depois
 
     def search_without_engine(self, pedido: str, quantidade: float | None = None,
                               force_web: bool = False) -> ItemResult:
