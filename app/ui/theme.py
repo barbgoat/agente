@@ -124,6 +124,7 @@ QMenuBar::item:pressed {{ background: {ACCENT_SOFT}; color: {TEXT}; }}
 #Card {{ background: {SURFACE}; border: 1px solid {BORDER}; border-radius: 12px; }}
 #CardTitle {{ font-weight: 600; font-size: 11pt; }}
 #Hint {{ color: {MUTED}; }}
+#Mensagem {{ background: {SURFACE_2}; border: 1px solid {BORDER}; border-radius: 8px; padding: 7px 12px; }}
 #Secao {{ color: {TEXT}; font-weight: 600; }}
 #EmptyTitle {{ font-size: 16pt; font-weight: 600; }}
 
@@ -137,6 +138,9 @@ QPushButton#Primary:hover {{ background: {ACCENT_HOVER}; border-color: {ACCENT_H
 QPushButton#Primary:disabled {{ background: #17324d; border-color: #17324d; color: #6d8aa6; }}
 QPushButton#Danger:hover {{ border-color: {DANGER}; color: {DANGER}; }}
 QPushButton#Ghost {{ background: transparent; border: none; padding: 6px 8px; color: {MUTED}; }}
+QPushButton#Ghost:checked {{ background: {ACCENT_SOFT}; color: {TEXT}; }}
+QPushButton#Ghost:disabled {{ color: #4a5566; }}
+QPushButton::menu-indicator {{ image: none; width: 0; }}
 QPushButton#Chip {{ border-radius: 14px; padding: 5px 14px; color: {MUTED}; }}
 QPushButton#Chip:hover {{ color: {TEXT}; }}
 QPushButton#Chip:checked {{ background: {ACCENT_SOFT}; border-color: {ACCENT}; color: {TEXT}; font-weight: 600; }}

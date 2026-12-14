@@ -29,6 +29,7 @@ from types import SimpleNamespace
 RAIZ = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(RAIZ))
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+os.environ.setdefault("QT_QPA_FONTDIR", r"C:\Windows\Fonts")  # medidas da janela iguais às do programa
 
 import anthropic
 import httpx
@@ -80,7 +81,7 @@ from app.ui.familias import (AUTOMACAO, compor, compor_livre, ELETRICO, familia,
                              MAX_PESQUISAS, MEDIDAS, PNEUMATICO, REQUISITOS, total)
 from app.ui.instancia import InstanciaUnica
 from app.ui.main_window import MainWindow
-from app.ui.pesquisa_guiada import PainelGuiado, TODOS
+from app.ui.pesquisa_guiada import PainelGuiado
 from app.ui.project_view import ProjectView
 from app.ui.settings_dialog import SettingsDialog
 from main import definicoes, ligacoes, nova_janela
@@ -2149,6 +2150,7 @@ def test_instancia_unica__main_verifica_antes_de_carregar_a_interface():
 # ====================================================================================================================
 # altura útil de uma janela maximizada: portátil 1366x768 e 1920x1080 a 125% (sem barra de tarefas nem título)
 PORTATIL_768 = (1366, 689)
+PORTATIL_1080_150 = (1278, 661)  # 1920x1080 a 150%: o ecrã do utilizador, o mais apertado
 PORTATIL_1080_125 = (1536, 785)
 ECRA_1080 = (1920, 1009)
 
@@ -2230,7 +2232,17 @@ def test_janela__em_janela_cabe_num_portatil_de_768(janela_medida):
     w = janela_medida()
     w.vista().guiado.escolher_familia("Sensor indutivo")  # o material com mais linhas
     processar()
-    assert w.minimumSizeHint().height() <= PORTATIL_768[1]
+    minimo = w.minimumSizeHint()
+    assert minimo.height() <= PORTATIL_1080_150[1]
+    assert minimo.width() <= PORTATIL_1080_150[0]  # antes o lado direito (Foto, Exportar) ficava fora do ecrã
+    v = w.vista()  # ao comparar: duas tabelas lado a lado, com títulos compridos
+    v.t_cmp.show()
+    for t in (v.t_main, v.t_cmp):
+        t.header.setText("Google Gemini (gratuito)  ·  123.4 s  ·  0.0000 USD, com mais texto do que cabe")
+        t.add_results([{"referencia": "R1", "confianca": "exato", "pedido": "disjuntor"}])
+        t.b_filtros.setChecked(True)
+    processar()
+    assert w.minimumSizeHint().width() <= PORTATIL_1080_150[0]
 
 
 # ---------------------------------------------------------------- menus
@@ -2315,7 +2327,7 @@ def test_janela__ajuda_lista_os_atalhos(janela_medida):
 
 
 # ---------------------------------------------------------------- nada esmagado com a janela maximizada
-@pytest.mark.parametrize("tamanho", [PORTATIL_768, PORTATIL_1080_125, ECRA_1080])
+@pytest.mark.parametrize("tamanho", [PORTATIL_1080_150, PORTATIL_768, PORTATIL_1080_125, ECRA_1080])
 def test_janela__painel_guiado_nunca_fica_esmagado(janela_medida, tamanho):
     w = janela_medida(tamanho)
     v = w.vista()
@@ -2336,23 +2348,39 @@ def test_janela__ecra_grande_mostra_o_painel_inteiro(janela_medida):
     v.guiado.escolher_familia("Disjuntor")
     processar()
     assert v.guiado_area.verticalScrollBar().maximum() == 0  # sem barra: cabe tudo
-    v.divisor.focar_resultados()  # mesmo depois de pesquisar
+    v._dar_lugar_aos_resultados()  # mesmo depois de pesquisar
     processar()
-    assert v.guiado_area.verticalScrollBar().maximum() == 0
+    assert not v.guiado_area.isHidden() and v.guiado_area.verticalScrollBar().maximum() == 0
 
 
-def test_janela__pesquisar_da_altura_aos_resultados(janela_medida, monkeypatch):
-    w = janela_medida(PORTATIL_1080_125)
+def test_janela__descricao_aproveita_a_largura_livre(janela_medida):
+    larguras = []
+    for tamanho in (PORTATIL_1080_150, ECRA_1080):
+        t = janela_medida(tamanho).vista().t_main
+        t.add_results([{"referencia": "R1", "confianca": "exato", "pedido": "disjuntor"}])
+        processar()
+        larguras.append(t.table.columnWidth(4))
+    assert larguras[0] == 180 and larguras[1] > 400
+
+
+def test_janela__pesquisar_recolhe_as_escolhas_e_mostra_resultados(janela_medida, monkeypatch):
+    w = janela_medida(PORTATIL_1080_150)
     v = w.vista()
     monkeypatch.setattr(v, "_run", lambda *a, **k: None)  # só a disposição interessa aqui
     v.guiado.escolher_familia("Disjuntor")
     processar()
-    cima, baixo = v.divisor.sizes()
     v.search([{"descricao": "disjuntor 16A", "quantidade": None}])
+    v.t_main.add_results([{"referencia": f"R{i}", "confianca": "exato", "pedido": "disjuntor"} for i in range(3)])
     processar()
-    cima2, baixo2 = v.divisor.sizes()
-    assert baixo2 > baixo and baixo2 >= 0.45 * (cima2 + baixo2) - 2
+    cima, baixo = v.divisor.sizes()
+    assert baixo >= 0.55 * (cima + baixo) and v.t_main.table.viewport().height() >= 3 * 36  # 3 linhas à vista
+    assert v.guiado_area.isHidden() and v.guiado.resumo.isVisible()  # as escolhas resumem-se a uma linha
     assert esmagados(w) == []
+    v.btn_painel.click()  # "Mostrar escolhas": voltam, com o que estava marcado
+    assert not v.guiado_area.isHidden() and v.guiado.familia_atual().nome == "Disjuntor"
+    v._recolher_painel(True)
+    v.guiado.limpar()  # limpar volta à escolha do material
+    assert not v.guiado_area.isHidden() and v.guiado.botoes["Relé"].isVisibleTo(v.guiado)
 
 
 # ====================================================================================================================
@@ -3212,16 +3240,17 @@ def test_pesquisa_guiada__composed_text_is_understood_by_the_index():
 
 
 # ---------------------------------------------------------------- painel
-def test_pesquisa_guiada__panel_types_filter_materials_and_sections(qapp):
+def test_pesquisa_guiada__panel_shows_one_step_at_a_time(qapp):
     p = PainelGuiado()
-    assert all(c.isChecked() for c in p.caixas_tipo.values())
-    p.caixas_tipo[ELETRICO].setChecked(False)
-    assert not p.caixas_tipo[TODOS].isChecked() and not p.botoes["Disjuntor"].isVisibleTo(p)
-    assert p.botoes["Cilindro pneumático"].isVisibleTo(p)
-    p.caixas_tipo[TODOS].setChecked(True)
-    assert all(c.isChecked() for c in p.caixas_tipo.values()) and p.botoes["Disjuntor"].isVisibleTo(p)
+    assert all(b.isVisibleTo(p) for b in p.botoes.values())  # 1.º passo: só os materiais
+    assert not p.grade_w.isVisibleTo(p) and not p.rodape.isVisibleTo(p)
+    p.atualizar_resumo("tomada")  # com texto escrito: as marcas para lhe juntar
+    assert p.grade_w.isVisibleTo(p)
+    p.atualizar_resumo("")
+    assert not p.grade_w.isVisibleTo(p)
 
-    p.escolher_familia("Disjuntor")
+    p.escolher_familia("Disjuntor")  # 2.º passo: só esse material e as suas características
+    assert [n for n, b in p.botoes.items() if b.isVisibleTo(p)] == ["Disjuntor"] and p.grade_w.isVisibleTo(p)
     p.caixa("Polos", "1P").setChecked(True)
     p.caixa("Corrente", "16A").setChecked(True)
     p.caixa("Corrente", "20A").setChecked(True)
@@ -3229,10 +3258,8 @@ def test_pesquisa_guiada__panel_types_filter_materials_and_sections(qapp):
     assert p.pesquisas() == ["disjuntor 1P 16A curva C", "disjuntor 1P 20A curva C"]
     p.atualizar_resumo("")
     assert p.resumo.text().startswith("Vai pesquisar 2 materiais")
-    p.caixas_tipo[ELETRICO].setChecked(False)  # o material escolhido sai dos tipos marcados
-    assert p.familia_atual() is None
-    p.limpar()
-    assert all(c.isChecked() for c in p.caixas_tipo.values()) and p.familia_atual() is None
+    p.b_mudar[ELETRICO].click()  # "Mudar material": volta ao 1.º passo
+    assert p.familia_atual() is None and all(b.isVisibleTo(p) for b in p.botoes.values())
     p.deleteLater()
 
 
@@ -3693,17 +3720,23 @@ def test_ui__full_flow(win, store, tmp_path):
     assert v.t_main.rows and v.t_main.rows[0]["referencia"] == "PUN-12X2-BL"
     assert v.t_main.rows[0]["quantidade"] == 10
     assert "PUN-12X2-BL" in v.chat.toPlainText()
+    assert "PUN-12X2-BL" in v.mensagem.text()  # a resposta também aparece por cima dos resultados
 
     # validação individual: marcar a checkbox e gravar
+    assert not v.b_val.isEnabled()
     v.t_main.table.item(0, 0).setCheckState(Qt.Checked)
+    assert v.b_val.isEnabled() and v.b_val.text().strip() == "Guardar marcadas (1)"
     v.validate_checked()
+    assert not v.b_val.isEnabled()
     assert v.db.references()[0]["referencia"] == "PUN-12X2-BL"
     assert v.t_main.rows[0]["_estado"] == "validado"
 
     # filtros
+    v.t_main.b_filtros.click()
     v.t_main.f_text.setText("inexistente")
     assert v.t_main.visible_rows() == []
-    v.t_main.f_text.setText("")
+    v.t_main.b_filtros.click()  # esconder os filtros volta a mostrar tudo
+    assert v.t_main.visible_rows() == v.t_main.rows
 
     # rascunhos: item validado sem preço? (tem preço) -> nenhum rascunho
     v.db.update_reference(v.db.references()[0]["id"], preco=None)
@@ -3712,6 +3745,7 @@ def test_ui__full_flow(win, store, tmp_path):
 
     # modo comparação: duas tabelas lado a lado
     v.chk_compare.setChecked(True)
+    assert v.btn_opcoes.text().strip() == "Opções (1)"  # vê-se que há uma opção ligada
     v.input.setText("tubo 8 mm")
     v.send()
     wait(v)
@@ -3725,6 +3759,18 @@ def test_ui__full_flow(win, store, tmp_path):
     out = tmp_path / "r.xlsx"
     export(v.t_main.visible_rows(), out)
     assert out.exists()
+
+
+def test_ui__message_shows_last_search_warning_first_and_links_to_history(win):
+    v = win.vista()
+    v.say("antiga")
+    v.say("pedido novo", "user")
+    v.say("a loja <não> respondeu", "aviso")
+    v.say("x" * 400)
+    t = v.mensagem.text()
+    assert "antiga" not in t and "Aviso" in t and "&lt;não&gt;" in t and "x" * 400 not in t and "histórico" in t
+    v.mensagem.linkActivated.emit("historico")
+    assert v.tabs.tabText(v.tabs.currentIndex()) == "Histórico" and "x" * 400 in v.chat.toPlainText()
 
 
 def test_ui__photo_button_only_after_failure_and_with_vision(win):

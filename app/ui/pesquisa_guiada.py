@@ -1,16 +1,18 @@
-"""Painel da pesquisa guiada (caixas de seleção), por cima do campo de texto que já existe:
+"""Painel da pesquisa guiada, por baixo do campo de texto. Mostra um passo de cada vez:
 
-  Tipo:      [x] Todos  [x] Elétrico  [x] Automação  [x] Pneumático / mecânico
-  Material:  Elétrico               (Disjuntor) (Diferencial) (Contactor) ...
-             Automação              (Relé) (Fonte de alimentação) ...
-             Pneumático / mecânico  (Tubo pneumático) (Cilindro pneumático) ...
-  Medidas    Corrente   [ ] 6A [x] 16A ...
-  Requisitos Curva      [ ] curva B [x] curva C ...
-  Marca      Marca      [ ] ABB [ ] Hager ...
-  Vai pesquisar: disjuntor 16A curva C
+  1. Escolher o material
+       Elétrico               (Disjuntor) (Diferencial) (Contactor) ...
+       Automação              (Relé) (Fonte de alimentação) ...
+       Pneumático / mecânico  (Tubo pneumático) (Cilindro pneumático) ...
+  2. Depois de escolhido, só as características dele
+       Material    (Disjuntor)  Mudar material
+       Medidas     Corrente   [ ] 6A [x] 16A ...
+       Requisitos  Curva      [ ] curva B [x] curva C ...
+       Marca                  [ ] ABB [ ] Hager ...
+     Vai pesquisar: disjuntor 16A curva C
 
-Sem material escolhido, a linha "Marca" (das marcas dos tipos marcados) junta-se ao texto escrito.
-O texto pesquisado é composto em app/familias.py e mostrado antes de pesquisar.
+Sem material escolhido mas com texto escrito, aparece a linha "Marca", que se junta ao texto.
+O texto pesquisado é composto em familias.py e mostrado antes de pesquisar.
 """
 from __future__ import annotations
 
@@ -22,7 +24,6 @@ from .familias import (compor, compor_livre, Familia, familia, FAMILIAS, MARCAS_
                        TIPOS, total)
 from .theme import MUTED, WARN, icon
 
-TODOS = "Todos"
 COL_SECAO, COL_SUB = 84, 150  # larguras das colunas de rótulos (iguais nas duas grelhas: tudo alinhado)
 
 
@@ -62,6 +63,7 @@ class PainelGuiado(QWidget):
         self._caixas: dict[str, list[QCheckBox]] = {}
         self._marcas_livres: list[QCheckBox] = []
         self._a_mudar = False
+        self._com_texto = False
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(8)
@@ -71,19 +73,12 @@ class PainelGuiado(QWidget):
         topo.setVerticalSpacing(8)
         topo.setColumnStretch(1, 1)
         topo.setColumnMinimumWidth(0, COL_SECAO)
-        # tipo de material
-        topo.addWidget(_rotulo("Tipo", True), 0, 0, Qt.AlignTop)
-        tipos_w, caixas_tipo = _linha_caixas((TODOS,) + TIPOS, self._tipos_mudaram, 20)
-        self.caixas_tipo = {c.text(): c for c in caixas_tipo}
-        self._a_mudar = True  # no arranque: os botões dos materiais ainda não existem
-        for c in caixas_tipo:
-            c.setChecked(True)
-        self._a_mudar = False
-        topo.addWidget(tipos_w, 0, 1)
         # material: uma linha por tipo
-        topo.addWidget(_rotulo("Material", True), 1, 0, Qt.AlignTop)
+        self.rot_material = _rotulo("Material", True)
+        topo.addWidget(self.rot_material, 0, 0, Qt.AlignTop)
         self.botoes: dict[str, QPushButton] = {}
-        self.linhas_tipo: dict[str, QWidget] = {}
+        self.linhas_tipo: dict[str, tuple[QLabel, QWidget]] = {}
+        self.b_mudar: dict[str, QPushButton] = {}
         mat = QWidget()
         ml = QGridLayout(mat)
         ml.setContentsMargins(0, 0, 0, 0)
@@ -101,11 +96,15 @@ class PainelGuiado(QWidget):
                 self.botoes[f.nome] = b
                 bs.append(b)
             rot = _rotulo(t)
-            linha = _linha(bs, 6)
+            mudar = QPushButton("Mudar material", objectName="Ghost")
+            mudar.clicked.connect(lambda: self.escolher_familia(None))
+            mudar.hide()
+            self.b_mudar[t] = mudar
+            linha = _linha(bs + [mudar], 6)
             ml.addWidget(rot, i, 0, Qt.AlignVCenter)
             ml.addWidget(linha, i, 1)
             self.linhas_tipo[t] = (rot, linha)
-        topo.addWidget(mat, 1, 1)
+        topo.addWidget(mat, 0, 1)
         lay.addLayout(topo)
 
         # características do material escolhido (ou marcas para o texto livre)
@@ -119,7 +118,9 @@ class PainelGuiado(QWidget):
         self.grade.setColumnMinimumWidth(1, COL_SUB - 2)  # compensa a diferença de espaçamento entre as grelhas
         lay.addWidget(self.grade_w)
 
-        base = QHBoxLayout()
+        self.rodape = QWidget()  # a vista do projeto põe-o fora da área que desliza: fica sempre à vista
+        base = QHBoxLayout(self.rodape)
+        base.setContentsMargins(0, 0, 0, 0)
         self.resumo = QLabel("", objectName="Hint")
         self.resumo.setWordWrap(True)
         self.resumo.setTextInteractionFlags(Qt.TextSelectableByMouse)
@@ -128,16 +129,13 @@ class PainelGuiado(QWidget):
         self.b_limpar.clicked.connect(self.limpar)
         base.addWidget(self.resumo, 1)
         base.addWidget(self.b_limpar, 0, Qt.AlignTop)
-        lay.addLayout(base)
+        lay.addWidget(self.rodape)
         self._montar_grupos()
         self.atualizar_resumo("")
 
     # ------------------------------------------------------------------ estado
     def familia_atual(self) -> Familia | None:
         return self._fam
-
-    def tipos(self) -> list[str]:
-        return [t for t in TIPOS if self.caixas_tipo[t].isChecked()]
 
     def escolhas(self) -> dict[str, list[str]]:
         return {g: [c.text() for c in cs if c.isChecked()] for g, cs in self._caixas.items()}
@@ -174,40 +172,19 @@ class PainelGuiado(QWidget):
             self.botoes[nome].setChecked(True)
 
     def limpar(self) -> None:
-        self._a_mudar = True
-        for cs in list(self._caixas.values()) + [self._marcas_livres, list(self.caixas_tipo.values())]:
-            for c in cs:
-                c.setChecked(c in self.caixas_tipo.values())  # tipos voltam todos marcados
-        self._a_mudar = False
         self.escolher_familia(None)
-        self._filtrar_materiais()
         self._montar_grupos()
         self.alterado.emit()
 
-    def _tipos_mudaram(self, _on=None) -> None:
-        if self._a_mudar:
-            return
-        self._a_mudar = True
-        quem = self.sender()
-        todos = self.caixas_tipo[TODOS]
-        if quem is todos:  # "Todos" marca/desmarca todos
-            for t in TIPOS:
-                self.caixas_tipo[t].setChecked(todos.isChecked())
-        else:
-            todos.setChecked(all(self.caixas_tipo[t].isChecked() for t in TIPOS))
-        self._a_mudar = False
-        self._filtrar_materiais()
-        if self._fam is not None and self._fam.tipo not in self.tipos():
-            self.escolher_familia(None)  # o material escolhido deixou de estar nos tipos marcados
-        elif self._fam is None:
-            self._montar_grupos()  # as marcas do texto livre dependem dos tipos
-        self.alterado.emit()
-
     def _filtrar_materiais(self) -> None:
-        tipos = set(self.tipos())
+        """Com um material escolhido só ele fica à vista (e "Mudar material"); sem nenhum, todos."""
+        fam = self._fam
         for t, (rot, linha) in self.linhas_tipo.items():
-            rot.setVisible(t in tipos)
-            linha.setVisible(t in tipos)
+            rot.setVisible(fam is None or fam.tipo == t)
+            linha.setVisible(fam is None or fam.tipo == t)
+            self.b_mudar[t].setVisible(fam is not None and fam.tipo == t)
+        for nome, b in self.botoes.items():
+            b.setVisible(fam is None or nome == fam.nome)
 
     def _escolher(self, nome: str | None) -> None:
         if nome is not None:
@@ -219,6 +196,7 @@ class PainelGuiado(QWidget):
         elif self._fam is not None and self.botoes[self._fam.nome].isChecked():
             return
         self._fam = familia(nome) if nome else None
+        self._filtrar_materiais()
         self._montar_grupos()
         self.alterado.emit()
 
@@ -233,7 +211,7 @@ class PainelGuiado(QWidget):
         mudou = lambda _on: None if self._a_mudar else self.alterado.emit()  # noqa: E731
         if self._fam is None:  # sem material: marcas (por tipo) para juntar ao texto escrito
             vistas: set[str] = set()
-            for i, t in enumerate(self.tipos()):
+            for i, t in enumerate(TIPOS):
                 marcas = [m for m in MARCAS_POR_TIPO[t] if m not in vistas]
                 vistas.update(marcas)
                 if not marcas:
@@ -244,7 +222,9 @@ class PainelGuiado(QWidget):
                 linha, caixas = _linha_caixas(marcas, mudou)
                 self._marcas_livres += caixas
                 self.grade.addWidget(linha, i, 2)
+            self.grade_w.setVisible(self._com_texto)
             return
+        self.grade_w.show()
         i = 0
         for secao in SECOES:
             grupos = [g for g in self._fam.grupos if g.secao == secao]
@@ -261,15 +241,15 @@ class PainelGuiado(QWidget):
     # ------------------------------------------------------------------ resumo
     def atualizar_resumo(self, extra: str) -> None:
         self.resumo.setStyleSheet("")
+        self._com_texto = bool(extra.strip())
         if self._fam is None:
-            if self.marcas_livres() and extra.strip():
-                qs = self.pesquisas(extra)
-                self.resumo.setText(("Vai pesquisar: " if len(qs) == 1 else f"Vai pesquisar {len(qs)} materiais: ")
-                                    + " · ".join(qs))
-            else:
-                self.resumo.setText("Escolha o material e marque as medidas, requisitos e marca, ou escreva "
-                                    "livremente na caixa de pesquisa (as marcas marcadas juntam-se ao texto).")
+            self.grade_w.setVisible(self._com_texto)  # as marcas só servem para juntar a um texto
+            qs = self.pesquisas(extra) if self.marcas_livres() and self._com_texto else []
+            self.rodape.setVisible(bool(qs))
+            self.resumo.setText(("Vai pesquisar: " if len(qs) == 1 else f"Vai pesquisar {len(qs)} materiais: ")
+                                + " · ".join(qs))
             return
+        self.rodape.show()
         n = self.n_pesquisas(extra)
         if n > MAX_PESQUISAS:
             self.resumo.setText(f"Assim são {n} pesquisas; o máximo de uma vez é {MAX_PESQUISAS}. "

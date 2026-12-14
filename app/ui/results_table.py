@@ -4,7 +4,7 @@ from __future__ import annotations
 from PySide6.QtCore import Qt, QUrl, Signal
 from PySide6.QtGui import QAction, QColor, QDesktopServices, QGuiApplication
 from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMenu,
-                               QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
+                               QPushButton, QSizePolicy, QStackedWidget, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
 
 from ..dominio.modelos import NAO_ENCONTRADO
 from ..servicos.validacao import can_validate
@@ -17,12 +17,15 @@ COLS = [
     ("Confiança", "confianca"), ("Qtd.", "quantidade"), ("Material pedido", "pedido"), ("Motor", "motor"),
     ("Dúvida", "duvida"),
 ]
+C_DESCRICAO, L_DESCRICAO, L_DUVIDA = 4, 180, 150  # a descrição cresce com a janela; mínimos em px
+C_MOTOR = [k for _, k in COLS].index("motor")
 CONF_COLORS = {"exato": OK, "provável": WARN, "alternativa": VIOLET, NAO_ENCONTRADO: DANGER}
 STATE_BG = {"validado": QColor("#12301d"), "rejeitado": QColor("#3a1a1d")}
 
 
 class ResultsTable(QWidget):
     selection_changed = Signal()
+    mudou = Signal()  # linhas, caixas marcadas ou seleção: para os botões por baixo da tabela
 
     def __init__(self, titulo: str = "", parent=None):
         super().__init__(parent)
@@ -31,21 +34,32 @@ class ResultsTable(QWidget):
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(8)
         self.header = QLabel(titulo, objectName="CardTitle")
-        lay.addWidget(self.header)
+        self.header.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)  # um título comprido não alarga a janela
+        self.b_filtros = QPushButton("Filtrar", objectName="Ghost", checkable=True)
+        self.b_filtros.setToolTip("Mostrar ou esconder os filtros (ao esconder, voltam a ver-se todas as linhas)")
+        self.b_filtros.toggled.connect(self._mostrar_filtros)
+        topo = QHBoxLayout()
+        topo.addWidget(self.header, 1)
+        topo.addWidget(self.b_filtros)
+        lay.addLayout(topo)
 
-        filt = QHBoxLayout()
+        self.filtros = QWidget()
+        filt = QHBoxLayout(self.filtros)
+        filt.setContentsMargins(0, 0, 0, 0)
         self.f_text = QLineEdit(placeholderText="Filtrar por referência, marca, descrição ou fornecedor")
         self.f_text.addAction(icon("search", MUTED), QLineEdit.LeadingPosition)
         self.f_conf = QComboBox()
         self.f_conf.addItems(["Todas as confianças", "exato", "provável", "alternativa", NAO_ENCONTRADO])
         self.f_state = QComboBox()
         self.f_state.addItems(["Todos os estados", "Por validar", "Validados", "Rejeitados"])
-        for w in (self.f_text, self.f_conf, self.f_state):
-            filt.addWidget(w)
+        filt.addWidget(self.f_text, 1)
+        filt.addWidget(self.f_conf)
+        filt.addWidget(self.f_state)
         self.f_text.textChanged.connect(self.apply_filter)
         self.f_conf.currentIndexChanged.connect(self.apply_filter)
         self.f_state.currentIndexChanged.connect(self.apply_filter)
-        lay.addLayout(filt)
+        self.filtros.hide()
+        lay.addWidget(self.filtros)
 
         self.table = QTableWidget(0, len(COLS))
         self.table.setHorizontalHeaderLabels([c[0] for c in COLS])
@@ -60,13 +74,22 @@ class ResultsTable(QWidget):
         h.setSectionResizeMode(QHeaderView.Interactive)
         h.setStretchLastSection(True)
         h.setDefaultAlignment(Qt.AlignLeft | Qt.AlignVCenter)
-        for i, w in enumerate([40, 150, 95, 130, 240, 120, 90, 90, 115, 50, 180, 90]):
+        for i, w in enumerate([36, 130, 100, 112, 180, 158, 88, 76, 96, 48, 170, 90]):
             self.table.setColumnWidth(i, w)
         self.table.setContextMenuPolicy(Qt.CustomContextMenu)
         self.table.customContextMenuRequested.connect(self._menu)
         self.table.cellDoubleClicked.connect(self._open_cell)
         self.table.itemSelectionChanged.connect(self.selection_changed)
-        lay.addWidget(self.table)
+        self.table.itemSelectionChanged.connect(self.mudou)
+        self.table.itemChanged.connect(lambda it: it.column() == 0 and self.mudou.emit())
+        self.table.setColumnHidden(C_MOTOR, True)  # só interessa ao comparar
+        self.vazio = QLabel("Os resultados aparecem aqui.\nEscolha um material em cima ou escreva o que procura.",
+                            objectName="Hint", alignment=Qt.AlignCenter)
+        self.pilha = QStackedWidget()
+        self.pilha.addWidget(self.vazio)
+        self.pilha.addWidget(self.table)
+        lay.addWidget(self.pilha, 1)
+        self._atualizar_vazio()
         self.on_validate = None   # callbacks definidos pela vista do projeto
         self.on_reject = None
         self.engine_name = None   # motor -> nome legível (ex: "openai" -> "OpenRouter")
@@ -75,6 +98,37 @@ class ResultsTable(QWidget):
     def clear(self) -> None:
         self.rows = []
         self.table.setRowCount(0)
+        self._atualizar_vazio()
+
+    def _atualizar_vazio(self) -> None:
+        self.pilha.setCurrentWidget(self.table if self.rows else self.vazio)
+        self.b_filtros.setVisible(bool(self.rows))
+        if not self.rows:
+            self.b_filtros.setChecked(False)
+        self.mudou.emit()
+
+    def _mostrar_filtros(self, on: bool) -> None:
+        self.filtros.setVisible(on)
+        if on:
+            self.f_text.setFocus()
+        else:  # nunca ficam linhas escondidas por um filtro que não se vê
+            self.f_text.clear()
+            self.f_conf.setCurrentIndex(0)
+            self.f_state.setCurrentIndex(0)
+
+    def resizeEvent(self, e) -> None:
+        super().resizeEvent(e)
+        self._alargar_descricao()
+
+    def _alargar_descricao(self) -> None:
+        """Em ecrãs largos, o espaço livre vai para a descrição (a última coluna fica com o que precisa)."""
+        outras = sum(self.table.columnWidth(c) for c in range(len(COLS) - 1)
+                     if c != C_DESCRICAO and not self.table.isColumnHidden(c))
+        self.table.setColumnWidth(C_DESCRICAO, max(L_DESCRICAO, self.pilha.width() - outras - L_DUVIDA))
+
+    def mostrar_motor(self, on: bool) -> None:
+        self.table.setColumnHidden(C_MOTOR, not on)
+        self._alargar_descricao()
 
     def add_results(self, results: list[dict]) -> None:
         for r in results:
@@ -82,6 +136,7 @@ class ResultsTable(QWidget):
             self.rows.append(r)
             self._add_row(r)
         self.apply_filter()
+        self._atualizar_vazio()
 
     def _add_row(self, r: dict) -> None:
         i = self.table.rowCount()
@@ -112,7 +167,7 @@ class ResultsTable(QWidget):
                 item.setForeground(QColor(ACCENT_HOVER))
             if key == "confianca":
                 item.setForeground(QColor(CONF_COLORS.get(r.get("confianca"), MUTED)))
-            if key in ("descricao", "duvida", "pedido") and v:
+            if key in ("marca", "fornecedor", "descricao", "preco", "duvida", "pedido") and v:
                 item.setToolTip(str(v))
             if key == "referencia":
                 f = item.font()
@@ -145,6 +200,7 @@ class ResultsTable(QWidget):
         r["_estado"] = estado
         self._paint(self.rows.index(r))
         self.apply_filter()
+        self.mudou.emit()
 
     def checked(self) -> list[dict]:
         return [r for i, r in enumerate(self.rows)

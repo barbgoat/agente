@@ -9,11 +9,11 @@ import threading
 import time
 from pathlib import Path
 
-from PySide6.QtCore import Qt, QUrl
-from PySide6.QtGui import QColor, QDesktopServices, QGuiApplication
-from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QFileDialog, QFrame, QHBoxLayout, QHeaderView, QLabel,
-                               QLineEdit, QListWidget, QListWidgetItem, QMessageBox, QPlainTextEdit, QPushButton,
-                               QSplitter, QTableWidget, QTableWidgetItem, QTabWidget, QTextBrowser, QVBoxLayout,
+from PySide6.QtCore import Qt, QTimer, QUrl
+from PySide6.QtGui import QAction, QColor, QDesktopServices, QGuiApplication
+from PySide6.QtWidgets import (QAbstractItemView, QFileDialog, QFrame, QHBoxLayout, QHeaderView, QLabel,
+                               QLineEdit, QListWidget, QListWidgetItem, QMenu, QMessageBox, QPlainTextEdit, QPushButton,
+                               QSizePolicy, QSplitter, QTableWidget, QTableWidgetItem, QTabWidget, QTextBrowser, QVBoxLayout,
                                QWidget)
 
 from ..servicos import orcamento, pedidos
@@ -35,7 +35,9 @@ from .worker import Worker
 log = logging.getLogger("articlab.ui")
 
 EXPORT_FILTER = "Excel (*.xlsx);;CSV (*.csv);;PDF (*.pdf)"
-ABAS = ("Pesquisa", "Base de dados", "Pedidos a fornecedores", "Comparações")
+ABAS = ("Pesquisa", "Base de dados", "Pedidos a fornecedores", "Comparações", "Histórico")
+
+DICA_TEXTO = "Escreva o que procura, ex: tubo pneumático 1/2 polegada, ou escolha o material em baixo"
 
 
 def _fmt_cost(c) -> str:
@@ -47,34 +49,32 @@ class _DivisorPesquisa(QSplitter):
     precisa, sem deixar os resultados com menos de MIN_RESULTADOS px. Depois fica como o utilizador o deixar
     (a barra entre os dois arrasta-se) e nenhum dos cartões pode ser fechado por engano."""
 
-    MIN_RESULTADOS = 220
-    FRACAO_RESULTADOS = 0.45  # ao pesquisar, os resultados ficam com pelo menos esta parte da altura
+    MIN_RESULTADOS = 150
+    FRACAO_RESULTADOS = 0.55  # ao pesquisar, os resultados ficam com pelo menos esta parte da altura
 
     def __init__(self):
         super().__init__(Qt.Vertical)
         self.setChildrenCollapsible(False)
         self._repartido = False
 
-    def focar_resultados(self) -> None:
-        """Ao pesquisar: os resultados ganham altura, primeiro à custa do histórico e depois do painel guiado
-        (que desliza e mostra o material escolhido). Em ecrãs grandes o painel continua inteiro."""
-        if self.count() != 2:
-            return
-        cima, baixo = self.sizes()
-        h = cima + baixo
-        alvo = int(h * self.FRACAO_RESULTADOS)
-        if baixo < alvo:
-            cima = max(h - alvo, self.widget(0).minimumSizeHint().height())
+    def ajustar(self) -> None:
+        """O painel guiado mudou de passo: o cartão de cima fica com a altura de que precisa e os resultados com o
+        resto (nunca menos de MIN_RESULTADOS; o painel desliza se não couber)."""
+        if self.count() == 2 and self.isVisible():
+            h = sum(self.sizes())
+            cima = min(self.widget(0).sizeHint().height(), h - self.MIN_RESULTADOS)
             self.setSizes([cima, h - cima])
+
+    def cabem_os_dois(self) -> bool:
+        """O cartão de cima inteiro deixa aos resultados a FRACAO_RESULTADOS da altura?"""
+        h = sum(self.sizes())
+        return h - self.widget(0).sizeHint().height() >= h * self.FRACAO_RESULTADOS
 
     def resizeEvent(self, e) -> None:
         super().resizeEvent(e)
         if not self._repartido and self.isVisible() and self.count() == 2:
             self._repartido = True
-            h = self.height() - self.handleWidth()
-            cima = min(self.widget(0).sizeHint().height(), h - self.MIN_RESULTADOS)
-            cima = max(cima, h // 2)
-            self.setSizes([cima, h - cima])
+            QTimer.singleShot(0, self.ajustar)
 
 
 def _card() -> QFrame:
@@ -110,7 +110,8 @@ class ProjectView(QWidget):
         tabs.setDocumentMode(True)
         tabs.tabBar().setDrawBase(False)
         for construir, ico, nome in zip((self._build_search_tab, self._build_db_tab, self._build_requests_tab,
-                                         self._build_comp_tab), ("search", "folder", "mail", "eye"), ABAS):
+                                         self._build_comp_tab, self._build_hist_tab),
+                                        ("search", "folder", "mail", "eye", "file"), ABAS):
             tabs.addTab(construir(), icon(ico, MUTED), nome)
         tabs.currentChanged.connect(self._tab_changed)
         self.tabs = tabs
@@ -133,69 +134,78 @@ class ProjectView(QWidget):
         # ---- cartão de pesquisa
         chat = _card()
         cl = chat.layout()
-        # título e opções na mesma linha (poupa altura: com a janela maximizada cabe o painel guiado inteiro)
-        title = QHBoxLayout()
-        title.setSpacing(20)
-        title.addWidget(QLabel("Pesquisar material", objectName="CardTitle"))
-        title.addSpacing(8)
-        self.chk_guiada = QCheckBox("Pesquisa guiada")
-        self.chk_guiada.setToolTip("Escolher o tipo de material e marcar as características, sem ter de saber "
-                                   "o que escrever (Ctrl+G)")
-        self.chk_guiada.setChecked(True)
-        self.chk_compare = QCheckBox("Comparar os dois motores")
-        self.chk_compare.setToolTip("Mostra lado a lado os resultados dos dois motores, com tempo e custo")
-        self.chk_web = QCheckBox("Procurar sempre nos sites")
-        self.chk_web.setToolTip("Procurar nos sites mesmo que a referência já exista na base local")
-        for c in (self.chk_guiada, self.chk_compare, self.chk_web):
-            title.addWidget(c)
-        title.addStretch()
-        self.status = QLabel("", objectName="Hint")
-        title.addWidget(self.status)
-        cl.addLayout(title)
+        # 1.ª linha: o que se procura. 2.ª linha: como se procura
         row = QHBoxLayout()
         row.setSpacing(8)
-        self.input = QLineEdit(objectName="BigInput",
-                               placeholderText='Descreva o material, ex: tubo pneumático 1/2 polegada')
+        self.input = QLineEdit(objectName="BigInput", placeholderText=DICA_TEXTO)
         self.input.addAction(icon("search", MUTED), QLineEdit.LeadingPosition)
         self.input.returnPressed.connect(self.send)
         self.btn_send = QPushButton(" Pesquisar", objectName="Primary")
         self.btn_send.setIcon(icon("search", "#ffffff"))
-        self.btn_send.setMinimumHeight(40)
+        self.btn_send.setMinimumHeight(42)
+        self.btn_send.setMinimumWidth(130)
         self.btn_send.clicked.connect(self.send)
-        self.btn_file = QPushButton(" Importar orçamento")
-        self.btn_file.setIcon(icon("file"))
-        self.btn_file.setToolTip("Pesquisar todas as linhas de um ficheiro de orçamento (.txt)")
-        self.btn_file.clicked.connect(self.load_budget)
-        self.btn_photo = QPushButton(" Foto")
-        self.btn_photo.setIcon(icon("camera"))
-        self.btn_photo.clicked.connect(self.photo)
-        for b in (self.btn_file, self.btn_photo):
-            b.setMinimumHeight(40)
+        row.addWidget(self.input, 1)
+        row.addWidget(self.btn_send)
+        cl.addLayout(row)
+
+        linha = QHBoxLayout()
+        linha.setSpacing(8)
         self.nivel = SeletorNivel(self.cfg.nivel)
         self.nivel.escolhido.connect(self.main.mudar_nivel)
-        row.addWidget(self.input, 1)
-        row.addWidget(self.nivel)
-        for b in (self.btn_send, self.btn_file, self.btn_photo):
-            row.addWidget(b)
-        cl.addLayout(row)
-        # pesquisa guiada: tipo de material + características em caixas de seleção
+        self.btn_file = _btn("Importar orçamento", "file", "Ghost")
+        self.btn_file.setToolTip("Pesquisar todas as linhas de um ficheiro de orçamento (.txt)")
+        self.btn_file.clicked.connect(self.load_budget)
+        self.btn_photo = _btn("Foto", "camera", "Ghost")
+        self.btn_photo.clicked.connect(self.photo)
+        # opções: usam-se pouco, por isso ficam num menu (e no menu Pesquisa)
+        self.btn_opcoes = _btn("Opções", "settings", "Ghost")
+        self.menu_opcoes = QMenu(self.btn_opcoes)
+        self.chk_guiada = self._opcao("Pesquisa guiada", "Escolher o material e marcar as características, sem ter de "
+                                      "saber o que escrever (Ctrl+G)", True)
+        self.chk_compare = self._opcao("Comparar os dois motores",
+                                       "Mostra lado a lado os resultados dos dois motores, com tempo e custo")
+        self.chk_web = self._opcao("Procurar sempre nos sites",
+                                   "Procurar nos sites mesmo que a referência já exista na base local")
+        self.menu_opcoes.setToolTipsVisible(True)
+        self.btn_opcoes.setMenu(self.menu_opcoes)
+        for c in (self.chk_compare, self.chk_web):
+            c.toggled.connect(self._opcoes_mudaram)
+        self.status = QLabel("", objectName="Hint")
+        self.status.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)  # um texto comprido não alarga a janela
+        self.btn_painel = QPushButton("", objectName="Ghost")
+        self.btn_painel.setToolTip("Mostrar ou esconder as escolhas de material, medidas e marca")
+        self.btn_painel.clicked.connect(lambda: self._recolher_painel(not self._recolhido))
+        self._recolhido = False
+        linha.addWidget(self.nivel)
+        linha.addWidget(self.btn_painel)
+        linha.addSpacing(8)
+        linha.addWidget(self.status, 1)
+        for b in (self.btn_file, self.btn_photo, self.btn_opcoes):
+            linha.addWidget(b)
+        cl.addLayout(linha)
+        # pesquisa guiada: material e, depois de escolhido, as características em caixas de seleção
         self.guiado = PainelGuiado()
+        self._familia_vista = None
         self.guiado.alterado.connect(self._guiado_mudou)
         self.input.textChanged.connect(self._guiado_mudou)
         self.guiado_area = AreaGuiada(self.guiado)  # desliza quando falta altura (nunca esmaga as linhas)
         cl.addWidget(self.guiado_area)
+        cl.addWidget(self.guiado.rodape)
+        cl.addStretch(1)
         self.chk_guiada.toggled.connect(self._guiada_ligada)
-        self.chat = QTextBrowser()
-        self.chat.setOpenExternalLinks(True)
-        self.chat.document().setDocumentMargin(2)
-        self.chat.document().setDefaultStyleSheet(f"p {{ margin: 0; }} .t {{ color: {MUTED}; }}")
-        self.chat.setMinimumHeight(48)  # o histórico cede altura ao painel guiado, mas nunca desaparece
-        cl.addWidget(self.chat, 1)
+        self._recolher_painel(False)
         split.addWidget(chat)
 
         # ---- cartão de resultados
         res = _card()
         rl = res.layout()
+        # o que o programa respondeu à última pesquisa (tudo o que disse fica no separador Histórico)
+        self.mensagem = QLabel("", objectName="Mensagem", wordWrap=True, textFormat=Qt.RichText)
+        self.mensagem.linkActivated.connect(lambda _: self.tabs.setCurrentIndex(ABAS.index("Histórico")))
+        self.mensagem.hide()
+        self._ditas: list[tuple[str, str]] = []
+        rl.addWidget(self.mensagem)
         self.res_split = QSplitter(Qt.Horizontal)
         self.t_main = ResultsTable("Resultados")
         self.t_cmp = ResultsTable("")
@@ -203,10 +213,13 @@ class ProjectView(QWidget):
             t.on_validate = lambda rows, t=t: self._validate(t, rows)
             t.on_reject = lambda rows, t=t: self._reject(t, rows)
             t.engine_name = self.main.engine_name
+            t.mudou.connect(self._atualizar_acoes)
             self.res_split.addWidget(t)
         self.t_cmp.hide()
-        rl.addWidget(self.res_split)
-        bar = QHBoxLayout()
+        rl.addWidget(self.res_split, 1)
+        self.barra_acoes = QWidget()  # só aparece quando há resultados
+        bar = QHBoxLayout(self.barra_acoes)
+        bar.setContentsMargins(0, 0, 0, 0)
         b_val = QPushButton(" Guardar marcadas", objectName="Primary")
         b_val.setIcon(icon("check", "#ffffff"))
         b_val.setToolTip("Grava na base de dados as referências com a caixa marcada")
@@ -225,16 +238,73 @@ class ProjectView(QWidget):
             bar.addWidget(b)
         bar.addStretch()
         bar.addWidget(b_exp)
-        rl.addLayout(bar)
+        rl.addWidget(self.barra_acoes)
+        self.b_val, self.b_rej = b_val, b_rej
+        self._atualizar_acoes()
         split.addWidget(res)
-        split.setSizes([560, 380])  # até aparecer; depois _DivisorPesquisa reparte pela altura real
+        split.setSizes([300, 380])  # até aparecer; depois _DivisorPesquisa reparte pela altura real
 
         lay = QVBoxLayout(w)
         lay.setContentsMargins(12, 12, 12, 12)
         lay.addWidget(split)
         return w
 
+    def _opcao(self, texto: str, dica: str, ligada: bool = False) -> QAction:
+        a = QAction(texto, self, checkable=True, checked=ligada, toolTip=dica)
+        self.menu_opcoes.addAction(a)
+        return a
+
+    def _opcoes_mudaram(self, *_a) -> None:
+        """Uma opção ligada muda a pesquisa: vê-se no botão sem ter de abrir o menu."""
+        n = sum(c.isChecked() for c in (self.chk_compare, self.chk_web))
+        self.btn_opcoes.setText(f" Opções ({n})" if n else " Opções")
+
+    def _atualizar_acoes(self) -> None:
+        """Os botões por baixo da tabela só se ativam quando têm com que trabalhar."""
+        if not hasattr(self, "b_rej"):
+            return
+        tabelas = (self.t_main, self.t_cmp)
+        n = sum(len(t.checked()) for t in tabelas)
+        self.b_val.setEnabled(n > 0)
+        self.b_val.setText(f" Guardar marcadas ({n})" if n else " Guardar marcadas")
+        self.b_rej.setEnabled(any(not r.get("_estado") and r["referencia"] != NAO_ENCONTRADO
+                                  for t in tabelas for r in t.selected()))
+        self.barra_acoes.setVisible(any(t.rows for t in tabelas))
+
     # ------------------------------------------------------------------ histórico
+    def _build_hist_tab(self) -> QWidget:
+        w = QWidget()
+        outer = QVBoxLayout(w)
+        outer.setContentsMargins(12, 12, 12, 12)
+        card = _card()
+        outer.addWidget(card)
+        card.layout().addWidget(QLabel("Histórico das pesquisas", objectName="CardTitle"))
+        self.chat = QTextBrowser()
+        self.chat.setOpenExternalLinks(True)
+        self.chat.document().setDocumentMargin(2)
+        self.chat.document().setDefaultStyleSheet(f"p {{ margin: 0; }} .t {{ color: {MUTED}; }}")
+        card.layout().addWidget(self.chat, 1)
+        return w
+
+    def _mostrar_mensagem(self, papel: str, texto: str) -> None:
+        """Por cima dos resultados: os avisos e a resposta da última pesquisa, abreviados."""
+        if papel == "user":
+            self._ditas = []
+        else:
+            self._ditas.append((papel, texto.replace("\n", " · ")))
+        graves = [d for d in self._ditas if d[0] in ("erro", "aviso")]
+        outras = [d for d in self._ditas if d[0] not in ("erro", "aviso")]
+        ver = (graves[-1:] if outras else graves[-2:]) + outras[-1:]
+        linhas = []
+        for p, t in ver:
+            cor = {"aviso": WARN, "erro": DANGER}.get(p)
+            tag = f'<span style="color:{cor}; font-weight:600">{"Erro" if p == "erro" else "Aviso"}</span>&nbsp; ' if cor else ""
+            linhas.append(tag + html.escape(t if len(t) <= 170 else t[:169].rstrip() + "…"))
+        if len(self._ditas) > len(ver) or any(len(t) > 170 for _, t in ver):
+            linhas[-1] += f'&nbsp; <a href="historico" style="color:{ACCENT_HOVER}">Ver tudo no histórico</a>'
+        self.mensagem.setText("<br>".join(linhas))
+        self.mensagem.setVisible(bool(linhas))
+
     def _chat_html(self, papel: str, texto: str, save: bool = True) -> None:
         if save:
             self.db.add_chat(papel, texto)
@@ -253,9 +323,10 @@ class ProjectView(QWidget):
 
     def say(self, texto: str, papel: str = "agente") -> None:
         self._chat_html(papel, texto)
+        self._mostrar_mensagem(papel, texto)
 
     def busy(self, on: bool) -> None:
-        for b in (self.btn_send, self.btn_file, self.input, self.nivel):
+        for b in (self.btn_send, self.btn_file, self.btn_opcoes, self.input, self.nivel):
             b.setEnabled(not on)
         self.btn_photo.setEnabled(not on and self._photo_allowed())
         if not on:
@@ -321,22 +392,49 @@ class ProjectView(QWidget):
     def _guiado_ativo(self) -> bool:
         return self.chk_guiada.isChecked() and self.guiado.tem_escolhas(self._extra()[0])
 
+    def _recolher_painel(self, sim: bool) -> None:
+        """Esconde as escolhas (fica à vista o resumo do que se vai pesquisar) para dar o lugar aos resultados."""
+        self._recolhido = sim
+        guiada = self.chk_guiada.isChecked()
+        self.guiado_area.setVisible(guiada and not sim)
+        self.btn_painel.setVisible(guiada)
+        self.btn_painel.setText("Mostrar escolhas" if sim else "Esconder escolhas")
+        self.btn_painel.setIcon(icon("chevron" if sim else "chevron-up", MUTED))
+        QTimer.singleShot(0, self.divisor.ajustar)
+
+    def _dar_lugar_aos_resultados(self) -> None:
+        """Ao pesquisar: se as escolhas deixarem pouco espaço aos resultados, recolhem-se (em ecrãs grandes ficam)."""
+        if self.chk_guiada.isChecked() and not self._recolhido and not self.divisor.cabem_os_dois():
+            self._recolher_painel(True)
+
     def _guiada_ligada(self, on: bool) -> None:
-        self.guiado_area.setVisible(on)
         self._guiado_mudou()
+        self._recolher_painel(False)
+        if not on:
+            self.guiado.rodape.hide()
+        QTimer.singleShot(0, self.divisor.ajustar)
 
     def _guiado_mudou(self, *_a) -> None:
         extra = self._extra()[0]
+        com_texto = self.guiado._com_texto
         self.guiado.atualizar_resumo(extra)
+        if not self.chk_guiada.isChecked():
+            self.guiado.rodape.hide()
+        fam = self.guiado.familia_atual()
+        if self._recolhido and fam is None and self._familia_vista is not None:
+            self._recolher_painel(False)  # limpou as escolhas: volta a mostrar os materiais
+        if fam is not self._familia_vista or (fam is None and com_texto != bool(extra.strip())):
+            self._familia_vista = fam  # o painel mudou de altura: repartir outra vez (depois de o Qt o medir)
+            QTimer.singleShot(0, lambda: (self.guiado_area.reajustar(), QTimer.singleShot(0, self.divisor.ajustar)))
         if self._guiado_ativo():
             n = self.guiado.n_pesquisas(extra)
             self.btn_send.setText(f" Pesquisar ({n})" if n > 1 else " Pesquisar")
             self.input.setPlaceholderText("Opcional: mais detalhes ou quantidade, ex: 10 x Hager"
                                           if self.guiado.familia_atual() else
-                                          "Descreva o material, ex: tubo pneumático 1/2 polegada")
+                                          DICA_TEXTO)
         else:
             self.btn_send.setText(" Pesquisar")
-            self.input.setPlaceholderText("Descreva o material, ex: tubo pneumático 1/2 polegada")
+            self.input.setPlaceholderText(DICA_TEXTO)
 
     def _itens_guiados(self) -> list[dict] | None:
         """Pesquisas compostas pelas caixas marcadas (+ texto e quantidade escritos). None se forem demais."""
@@ -394,12 +492,14 @@ class ProjectView(QWidget):
                      "cada resultado no link. Para resultados mais certeiros, guarde a chave do Claude ou do "
                      f"{self.main.engine_name('openai')} nas Definições.", "aviso")
         self.t_cmp.setVisible(compare)
+        self.t_main.mostrar_motor(compare)
+        self.t_cmp.mostrar_motor(compare)
         if compare:
             self.t_main.header.setText(engines[0].primary.nome)
             self.t_cmp.header.setText(engines[1].primary.nome)
         else:
             self.t_main.header.setText("Resultados")
-        self.divisor.focar_resultados()  # os resultados vão chegar: dar-lhes altura
+        self._dar_lugar_aos_resultados()
 
         def job(wk: Worker):
             s = self._searcher(wk)
@@ -444,9 +544,9 @@ class ProjectView(QWidget):
         self.say("\n".join(parts))
         if len(results) > 1:
             for t, r in zip(tables, results):
-                t.header.setText(f"{self.main.engine_name(r.motor)}  ·  resposta {r.tempo_llm_s:.1f} s"
-                                 f" (total {r.tempo_total_s:.1f} s)  ·  custo {_fmt_cost(r.custo_usd)}")
-                t.header.setToolTip(f"Modelo: {r.modelo or 'n/d'}")
+                t.header.setText(f"{self.main.engine_name(r.motor)}  ·  {r.tempo_llm_s:.1f} s  ·  {_fmt_cost(r.custo_usd)}")
+                t.header.setToolTip(f"Modelo: {r.modelo or 'n/d'}. Resposta do motor em {r.tempo_llm_s:.1f} s, "
+                                    f"{r.tempo_total_s:.1f} s no total.")
         if not any(r.encontrado for r in results):
             self.last_failed = results[0]
         self.update_photo_button()

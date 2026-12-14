@@ -62,12 +62,8 @@ class MainWindow(QMainWindow):
         self.engine_box.currentIndexChanged.connect(self._engine_changed)
         tl.addWidget(self.engine_box)
         self.engine_status = QLabel(objectName="Pill")
-        self.engine_vision = QLabel(objectName="Pill")
-        self.engine_fallback = QLabel(objectName="Pill")
-        for w in (self.engine_status, self.engine_vision, self.engine_fallback):
-            tl.addWidget(w, 0, Qt.AlignVCenter)
-        tl.addSpacing(8)
-        self.sync_label = QLabel("", objectName="Pill")
+        tl.addWidget(self.engine_status, 0, Qt.AlignVCenter)
+        self.sync_label = QLabel("", objectName="Pill")  # só aparece com a rede local ligada
         tl.addWidget(self.sync_label, 0, Qt.AlignVCenter)
         self._fill_engines()
 
@@ -124,7 +120,7 @@ class MainWindow(QMainWindow):
         split.setHandleWidth(1)
         split.addWidget(left)
         split.addWidget(self.stack)
-        split.setSizes([250, 1190])
+        split.setSizes([210, 1230])
         split.setStretchFactor(1, 1)
         split.setChildrenCollapsible(False)  # a lista esconde-se pelo menu Ver (Ctrl+B), não por engano
         self.left = left
@@ -176,19 +172,18 @@ class MainWindow(QMainWindow):
         m = self.engine_box.currentData()
         p = self.definicoes.motor(m) if m else None
         if p is not None:
-            self.engine_box.setToolTip(f"Modelo: {p.modelo}")
+            # numa só etiqueta: está pronto? O resto (modelo, fotos, reserva) lê-se com o rato em cima
+            alt = self.engine_name(outro_motor(m)) if self.cfg.fallback else ""
+            dica = "\n".join([f"Modelo: {p.modelo}",
+                              "Lê fotos: sim" if p.supports_vision() else "Lê fotos: não",
+                              f"Motor de reserva: {alt or 'nenhum'}"])
+            self.engine_box.setToolTip(dica)
             if p.configured():
-                self._pill(self.engine_status, "Pronto", "PillOk", f"Modelo: {p.modelo}")
+                self._pill(self.engine_status, "Pronto", "PillOk", dica)
             else:
                 falta = p.falta() or "não configurado"
                 self._pill(self.engine_status, falta[0].upper() + falta[1:], "PillWarn",
                            "Abra as Definições para completar a configuração deste motor.")
-            self._pill(self.engine_vision, "Lê fotos" if p.supports_vision() else "Sem fotos", "Pill",
-                       "Este motor consegue identificar material a partir de uma foto." if p.supports_vision()
-                       else "Este motor não aceita fotos.")
-            alt = self.engine_name(outro_motor(m)) if self.cfg.fallback else ""
-            self._pill(self.engine_fallback, f"Reserva: {alt}" if alt else "", "Pill",
-                       "Usado automaticamente se o motor principal falhar.")
         for v in self.views.values():
             v.update_photo_button()
 
@@ -500,8 +495,7 @@ class MainWindow(QMainWindow):
     # ------------------------------------------------------------------ sincronização P2P
     def start_sync(self) -> None:
         if not self.definicoes.partilha_ligada():
-            self._pill(self.sync_label, "Rede local desligada", "Pill",
-                       "Ative nas Definições para partilhar projetos com outros PCs.")
+            self._pill(self.sync_label, "")
             return
         try:
             self.sync = self.definicoes.iniciar_partilha(self.projetos.repositorio, self.sync_event.emit)

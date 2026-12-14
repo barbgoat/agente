@@ -113,12 +113,14 @@ datasheet · página de origem · confiança (exato / provável / alternativa / 
 | | |
 |---|---|
 | Projetos | "Caixas" à esquerda, cada uma com o seu chat e a sua base `data\projetos\<id>\projeto.db` |
-| Pesquisa guiada | Caixa **Pesquisa guiada** (ligada por omissão): marque o **Tipo** (Elétrico, Automação, Pneumático / mecânico), escolha o **Material** e marque **Medidas**, **Requisitos** e **Marca** (cada material tem as suas). Várias opções no mesmo grupo dão várias pesquisas (até 12 de uma vez); o texto a pesquisar aparece antes de carregar em Pesquisar. A caixa de texto continua: serve para detalhes e quantidade (`10 x`). Sem material escolhido, as marcas marcadas juntam-se ao texto escrito. Com uma marca pedida, os produtos de outras marcas descem para alternativa |
-| Menus e atalhos | Barra no topo, à esquerda, como no VS Code: **Ficheiro** (projetos, importar orçamento, exportar), **Pesquisa** (nova pesquisa, foto, opções), **Resultados** (guardar, rejeitar, pedidos de preço), **Ver** (separadores, lista de projetos, ecrã inteiro), **Definições** (motores, sites, rede local, motor a usar) e **Ajuda**. Atalhos: `Ctrl+N` novo projeto, `Ctrl+O` importar orçamento, `Ctrl+E` exportar, `Ctrl+F` nova pesquisa, `Ctrl+G` pesquisa guiada, `Ctrl+S` guardar marcadas, `Ctrl+1` a `Ctrl+4` separadores, `Ctrl+Shift+1` a `Ctrl+Shift+3` nível de pesquisa, `Ctrl+B` lista de projetos, `F11` ecrã inteiro, `Ctrl+,` Definições, `F1` lista de atalhos. `Alt` abre os menus pelo teclado |
-| Ecrã | Abre maximizada; `F11` ecrã inteiro. Quando falta altura, o painel guiado desliza (nunca esmaga as linhas) e mostra logo o material escolhido; ao carregar em Pesquisar, os resultados ganham altura. A barra entre a pesquisa e os resultados arrasta-se |
-| Motor | Seletor sempre visível na barra superior (e em **Definições > Motor a usar**). Fallback opcional para o outro motor, com aviso no chat |
-| Comparação | Marque **Comparar os dois motores**: correm lado a lado, com tempo e custo. O registo e a taxa de acerto ficam no separador **Comparações** |
-| Validação | Checkbox por linha → **Gravar marcadas**. **Rejeitar selecionadas** (ou botão direito) impede que voltem a ser sugeridas neste projeto; nos outros aparecem no fim, com a nota |
+| Pesquisa guiada | Um passo de cada vez: escolha o **Material** (Elétrico, Automação ou Pneumático / mecânico) e aparecem só as **Medidas**, os **Requisitos** e a **Marca** dele; **Mudar material** volta atrás. Várias opções no mesmo grupo dão várias pesquisas (até 12 de uma vez); o texto a pesquisar aparece antes de carregar em Pesquisar. A caixa de texto continua: serve para detalhes e quantidade (`10 x`). Sem material escolhido, ao escrever aparecem as marcas, para juntar ao texto. Desliga-se em **Opções** ou com `Ctrl+G`. Com uma marca pedida, os produtos de outras marcas descem para alternativa |
+| Menus e atalhos | Barra no topo, à esquerda, como no VS Code: **Ficheiro** (projetos, importar orçamento, exportar), **Pesquisa** (nova pesquisa, foto, opções), **Resultados** (guardar, rejeitar, pedidos de preço), **Ver** (separadores, lista de projetos, ecrã inteiro), **Definições** (motores, sites, rede local, motor a usar) e **Ajuda**. Atalhos: `Ctrl+N` novo projeto, `Ctrl+O` importar orçamento, `Ctrl+E` exportar, `Ctrl+F` nova pesquisa, `Ctrl+G` pesquisa guiada, `Ctrl+S` guardar marcadas, `Ctrl+1` a `Ctrl+5` separadores, `Ctrl+Shift+1` a `Ctrl+Shift+3` nível de pesquisa, `Ctrl+B` lista de projetos, `F11` ecrã inteiro, `Ctrl+,` Definições, `F1` lista de atalhos. `Alt` abre os menus pelo teclado |
+| Ecrã | Abre maximizada; `F11` ecrã inteiro. Cabe em 1278 x 661 (portátil Full HD a 150%). Ao pesquisar, se faltar altura, as escolhas recolhem-se e fica só o resumo; **Mostrar escolhas** volta a abri-las. A barra entre a pesquisa e os resultados arrasta-se |
+| Mensagens | Os avisos e a resposta da última pesquisa aparecem por cima dos resultados; tudo o que foi dito fica no separador **Histórico** |
+| Opções | O botão **Opções** junta pesquisa guiada, comparar motores e procurar sempre nos sites; mostra quantas das duas últimas estão ligadas |
+| Motor | Seletor sempre visível na barra superior; com o rato em cima, o modelo, se lê fotos e o motor de reserva (também em **Definições > Motor a usar**). Fallback opcional para o outro motor, com aviso nos resultados |
+| Comparação | Ligue **Opções > Comparar os dois motores**: correm lado a lado, com tempo e custo. O registo e a taxa de acerto ficam no separador **Comparações** |
+| Validação | Caixa por linha → **Guardar marcadas**. **Filtrar** procura nos resultados. **Rejeitar selecionadas** (ou botão direito) impede que voltem a ser sugeridas neste projeto; nos outros aparecem no fim, com a nota |
 | orçamento.txt | Uma linha por material. Quantidade opcional: `10 x tubo 12 mm`, `disjuntor 16A ; 4`, `tubo - 3 un` |
 | Fotos | Último recurso: só fica ativo depois de uma pesquisa falhar e se o motor tiver visão. A descrição da foto volta à pesquisa normal |
 | Pedidos | Separador **Pedidos a fornecedores**: um rascunho de email por fornecedor para os itens validados sem preço. Só copiar, nunca enviar |
@@ -192,7 +194,7 @@ scripts\correr_testes.bat ui         # só os que têm "ui" no nome (ver as áre
 scripts\correr_testes.bat -x         # para no primeiro erro (aceita opções do pytest)
 ```
 
-360 testes, todos em `scripts\testes\test_articlab.py`, com os sites e motores falsos que usam. O ficheiro está dividido
+363 testes, todos em `scripts\testes\test_articlab.py`, com os sites e motores falsos que usam. O ficheiro está dividido
 por áreas, e o nome de cada teste começa pela área (`test_<área>__…`), por isso `correr_testes.bat niveis` corre só essa:
 
 | Área | Testa |
