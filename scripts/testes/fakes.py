@@ -5,7 +5,8 @@ import json
 
 import httpx
 
-from app.infra.config import Config, Site
+from app.dominio.modelos import Site
+from app.infra.config import Config
 from app.dominio.portas import LLMError, LLMResult, MotorLLM
 
 MENU = "".join(f'<li><a href="/produtos/w0{i}/0{j}">Categoria {i}.{j} cabos e tubos</a></li>'

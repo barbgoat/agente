@@ -4,9 +4,9 @@ from __future__ import annotations
 import threading
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
-from typing import Callable, Iterator, Protocol
+from typing import Any, Callable, Iterator, Protocol
 
-from .modelos import EntradaCatalogo, Produto, Projeto, Referencia, Resultado
+from .modelos import EntradaCatalogo, Produto, Projeto, Referencia, Resultado, Site
 
 
 class LLMError(Exception):
@@ -116,6 +116,30 @@ class RepositorioProjeto(Protocol):
 
     def mark_comparison(self, cid: str, validado: bool) -> None: ...
 
+    def project_info(self) -> dict | None: ...
+
+    def set_project(self, pid: str, nome: str) -> None: ...
+
+    def search_local(self, text: str, limit: int = ...) -> list[Referencia]: ...
+
+    def update_reference(self, rid: str, **fields) -> None: ...
+
+    def delete_reference(self, rid: str) -> None: ...
+
+    def save_request(self, fornecedor: str, corpo: str) -> str: ...
+
+    def requests(self) -> list[dict]: ...
+
+    def delete_request(self, rid: str) -> None: ...
+
+    def comparisons(self) -> list[dict]: ...
+
+    def engine_stats(self) -> list[dict]: ...
+
+    def add_chat(self, papel: str, texto: str) -> None: ...
+
+    def chat_history(self) -> list[dict]: ...
+
     def changes_since(self, since: float) -> dict[str, list[dict]]: ...
 
     def merge_rows(self, table: str, rows: list[dict]) -> int: ...
@@ -126,16 +150,17 @@ class Repositorio(Protocol):
 
     def list(self) -> list[Projeto]: ...
 
+    def create(self, nome: str) -> Projeto: ...
+
+    def delete(self, pid: str) -> None: ...
+
+    def close_all(self) -> None: ...
+
     def exists(self, pid: str) -> bool: ...
 
     def db(self, pid: str) -> RepositorioProjeto: ...
 
     def search_all(self, text: str, limit: int = ...) -> list[Referencia]: ...
-
-
-class Site(Protocol):
-    domain: str
-    search_url: str
 
 
 class OpcoesWeb(Protocol):
@@ -152,6 +177,17 @@ class Definicoes(Protocol):
 
     @property
     def allowed_domains(self) -> list[str]: ...
+
+
+class DefinicoesPrograma(Definicoes, Protocol):
+    """Todas as definições do programa."""
+    motor_padrao: str
+    fallback: bool
+    openai: Any
+    claude: Any
+    sync: Any
+
+    def save(self) -> None: ...
 
 
 class Pagina(Protocol):
@@ -172,6 +208,8 @@ class LeitorWeb(Protocol):
 
     def search(self, queries: list[str], progress=None, pedido: str = "", sites: list[Site] | None = None,
                paginas: int | None = None) -> list[Pagina]: ...
+
+    def test_site(self, site: Site) -> str: ...
 
     def ler_paginas(self, urls: list[str], progress=None) -> list[Pagina]: ...
 
@@ -218,3 +256,32 @@ class Ligacoes:
     catalogos: Catalogos
     candidatos_das_paginas: Callable[..., list[dict]]
     prompts: Prompts
+
+
+class Chaves(Protocol):
+    """Chaves dos motores, guardadas encriptadas."""
+
+    def load_api_key(self, motor: str) -> str | None: ...
+
+    def save_api_key(self, motor: str, key: str) -> None: ...
+
+    def delete_api_key(self, motor: str) -> None: ...
+
+
+class Partilha(Protocol):
+    """Partilha de projetos com outros PCs da rede local."""
+    peers: dict
+
+    def start(self) -> None: ...
+
+    def stop(self) -> None: ...
+
+
+@dataclass(frozen=True)
+class LigacoesDefinicoes:
+    """Implementações usadas pelas definições. Escolhidas num só sítio: main.py."""
+    novo_motor: Callable[[DefinicoesPrograma, str], MotorLLM]
+    com_alternativa: Callable[..., Motor]                     # (principal, outro, usar o outro se falhar?)
+    chaves: Chaves
+    novo_leitor: Callable[[DefinicoesPrograma], LeitorWeb]
+    nova_partilha: Callable[..., Partilha]

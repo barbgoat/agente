@@ -1,13 +1,13 @@
 """Fábrica de motores + fallback."""
 from __future__ import annotations
 
-from ..infra.config import Config, MOTORES
+from ..infra.config import Config
 from ..dominio.niveis import NIVEIS
 from ..dominio.portas import Image, LLMError, LLMResult, MotorLLM
 from .claude import ClaudeProvider
 from .openai_compat import OpenAICompatProvider
 
-__all__ = ["make_provider", "Engine", "outro_motor"]
+__all__ = ["make_provider", "Engine"]
 
 
 def make_provider(cfg: Config, motor: str, api_key: str | None = None) -> MotorLLM:
@@ -21,10 +21,6 @@ def make_provider(cfg: Config, motor: str, api_key: str | None = None) -> MotorL
         return OpenAICompatProvider(cfg.openai, api_key, esforco=n.esforco, rapido=n.modelo_rapido,
                                     limite_s=n.limite_s)
     raise ValueError(f"motor desconhecido: {motor}")
-
-
-def outro_motor(motor: str) -> str:
-    return next(m for m in MOTORES if m != motor)
 
 
 class Engine:

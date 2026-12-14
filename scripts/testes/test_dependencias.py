@@ -19,23 +19,6 @@ PERMITIDO = {
     "ui": {"dominio", "servicos"},
 }
 
-# Dívida conhecida, a esvaziar com servicos/projetos.py e servicos/definicoes.py. Não acrescentar: a lista tem de
-# ser igual ao que existe, por isso uma exceção que deixe de ser precisa também faz falhar o teste.
-EXCECOES = {
-    ("ui/icon.py", "infra"),
-    ("ui/instancia.py", "infra"),
-    ("ui/main_window.py", "dados"),
-    ("ui/main_window.py", "infra"),
-    ("ui/main_window.py", "llm"),
-    ("ui/main_window.py", "sync"),
-    ("ui/project_view.py", "dados"),
-    ("ui/project_view.py", "infra"),
-    ("ui/settings_dialog.py", "fontes"),
-    ("ui/settings_dialog.py", "infra"),
-    ("ui/settings_dialog.py", "llm"),
-    ("ui/theme.py", "infra"),
-}
-
 # bibliotecas de acesso ao exterior, proibidas no domínio
 EXTERIOR = {"anthropic", "bs4", "ctypes", "httpx", "PySide6", "shutil", "socket", "sqlite3", "subprocess", "urllib.request"}
 
@@ -84,8 +67,7 @@ def test_as_camadas_so_importam_o_que_podem():
         c = camada_de(f)
         nome = f.relative_to(RAIZ / "app").as_posix()
         violacoes |= {(nome, x) for x in camadas(f.read_text(encoding="utf-8"), c) - PERMITIDO[c]}
-    assert violacoes - EXCECOES == set(), "imports proibidos (ficheiro, camada importada)"
-    assert EXCECOES - violacoes == set(), "exceções que já não são precisas: tirar da lista"
+    assert violacoes == set(), "imports proibidos (ficheiro, camada importada)"
 
 
 def test_o_dominio_nao_acede_ao_exterior():

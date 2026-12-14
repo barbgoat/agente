@@ -8,10 +8,11 @@ from pathlib import Path
 from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import QApplication
 
+from app.infra.config import DATA_DIR
 from app.ui.instancia import InstanciaUnica
 
-
-ICON = Path(__file__).resolve().parent / "assets" / "icon.ico"
+ASSETS = Path(__file__).resolve().parent / "assets"
+ICON = ASSETS / "icon.ico"
 
 
 def ligacoes():
@@ -27,6 +28,21 @@ def ligacoes():
                     candidatos_das_paginas=page_candidates, prompts=prompts)
 
 
+def definicoes(cfg):
+    """Definições do programa, ligadas aos motores, às chaves e à rede local verdadeiros."""
+    from app.dominio.portas import LigacoesDefinicoes
+    from app.fontes.leitor import WebSearcher
+    from app.infra import segredos
+    from app.llm.motor import Engine, make_provider
+    from app.servicos.definicoes import ServicoDefinicoes
+
+    def nova_partilha(*args, **kw):
+        from app.sync.lan import SyncService  # só se carrega com a rede local ligada
+        return SyncService(*args, **kw)
+    return ServicoDefinicoes(cfg, LigacoesDefinicoes(novo_motor=make_provider, com_alternativa=Engine, chaves=segredos,
+                                                     novo_leitor=WebSearcher, nova_partilha=nova_partilha))
+
+
 def main() -> int:
     if sys.platform == "win32":
         # ícone próprio na barra de tarefas (em vez do ícone do Python)
@@ -34,7 +50,7 @@ def main() -> int:
         ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("ArticLab.PesquisaReferencias")
     app = QApplication(sys.argv)
     app.setApplicationName("ArticLab")
-    instancia = InstanciaUnica()
+    instancia = InstanciaUnica(DATA_DIR)
     if not instancia.arrancar():
         return 0  # já estava aberto: a janela veio para a frente
 
@@ -42,18 +58,23 @@ def main() -> int:
     from app.infra.config import Config
     from app.dados.projeto_db import ProjectStore
     from app.ui import theme
-    from app.ui.main_window import MainWindow
-    theme.apply(app)
+    theme.apply(app, ASSETS)
     if ICON.exists():
         app.setWindowIcon(QIcon(str(ICON)))
     cfg = Config.load()
     store = ProjectStore()
-    w = MainWindow(cfg, store, ligacoes())
+    w = nova_janela(cfg, store)
     w.abrir()  # maximizada, a ocupar o ecrã todo (F11: ecrã inteiro sem barras)
     instancia.atender(w.trazer_para_a_frente)
     codigo = app.exec()
     instancia.libertar()
     return codigo
+
+
+def nova_janela(cfg, repositorio):
+    from app.servicos.projetos import Projetos
+    from app.ui.main_window import MainWindow
+    return MainWindow(definicoes(cfg), Projetos(repositorio), ligacoes(), ASSETS / "icon.png")
 
 
 if __name__ == "__main__":

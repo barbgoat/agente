@@ -7,6 +7,7 @@ from pathlib import Path
 
 from ..dominio.niveis import NIVEIS, NIVEL_PADRAO
 from ..dominio.dominios_web import normalize_domain
+from ..dominio.modelos import MOTORES, Site
 
 
 def raiz(ficheiro: str | Path = __file__) -> Path:
@@ -23,14 +24,7 @@ DATA_DIR = ROOT / "data"
 PROJECTS_DIR = DATA_DIR / "projetos"
 PROMPTS_DIR = ROOT / "prompts"
 
-MOTORES = ("claude", "openai")
 NOMES_MOTOR = {"claude": "Claude", "openai": "Compatível OpenAI"}
-
-
-@dataclass
-class Site:
-    domain: str
-    search_url: str = ""   # ex: https://www.fornecedor1.pt/pesquisa?q={q} ; vazio = detetar
 
 
 @dataclass

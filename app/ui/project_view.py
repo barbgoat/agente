@@ -16,12 +16,11 @@ from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QFileDialog, QFrame
                                QWidget)
 
 from ..servicos import orcamento, pedidos
-from ..infra.config import Config
-from ..dados.projeto_db import ProjectStore
+from ..servicos.projetos import Projetos
 from ..dominio.modelos import NAO_ENCONTRADO, Projeto
 from ..servicos.exportacao import export
 from .familias import MAX_PESQUISAS
-from ..dominio.portas import Image, LeitorWeb
+from ..dominio.portas import DefinicoesPrograma, Image, LeitorWeb
 from ..dominio.niveis import NIVEIS
 from ..dominio.regras import not_found
 from ..servicos.pesquisa import ItemResult, Searcher
@@ -93,12 +92,12 @@ def _btn(text: str, ico: str | None = None, kind: str | None = None) -> QPushBut
 
 
 class ProjectView(QWidget):
-    def __init__(self, project: Projeto, store: ProjectStore, main, parent=None):
+    def __init__(self, project: Projeto, projetos: Projetos, main, parent=None):
         super().__init__(parent)
         self.project = project
-        self.store = store
+        self.store = projetos.repositorio
         self.main = main                   # MainWindow: config, motor selecionado
-        self.db = store.db(project.id)
+        self.db = projetos.dados(project.id)
         self.worker: Worker | None = None
         self.last_failed: ItemResult | None = None
         self._pesquisador: Searcher | None = None     # da última pesquisa, até completar o catálogo
@@ -120,7 +119,7 @@ class ProjectView(QWidget):
         self.update_photo_button()
 
     @property
-    def cfg(self) -> Config:
+    def cfg(self) -> DefinicoesPrograma:
         return self.main.cfg
 
     # ================================================================== Pesquisa

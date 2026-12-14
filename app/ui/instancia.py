@@ -14,7 +14,6 @@ from typing import Callable
 from PySide6.QtCore import QLockFile, QObject
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 
-from ..infra.config import DATA_DIR
 
 PEDIDO = b"mostrar\n"
 RESPOSTA = b"ok\n"
@@ -24,7 +23,7 @@ ESPERA_S = 180.0
 
 
 class InstanciaUnica(QObject):
-    def __init__(self, pasta: Path = DATA_DIR):
+    def __init__(self, pasta: Path):
         super().__init__()
         pasta = Path(pasta).resolve()
         pasta.mkdir(parents=True, exist_ok=True)

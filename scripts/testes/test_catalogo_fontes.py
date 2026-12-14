@@ -13,10 +13,10 @@ from app.dados.catalogo_db import Catalogo, EXISTE, INEXISTENTE
 from app.dominio.medidas import pontuar, tokens
 from app.extracao.referencias import ref_from_datasheet
 from app.extracao.pdf import texto_pdf
-from app.infra.config import Config, Site
+from app.dominio.modelos import EntradaCatalogo, Site
+from app.infra.config import Config
 from app.fontes.base import Fonte
 from app.fontes.registo import fonte_para, MODULOS
-from app.dominio.modelos import EntradaCatalogo
 from app.fontes.sonepar import Sonepar
 from app.servicos.pesquisa import Searcher
 from app.fontes.leitor import WebSearcher

@@ -108,3 +108,16 @@ class Produto:
 
 # tabelas de um projeto partilhadas entre PCs (o chat não sai deste)
 SYNC_TABLES = ("projetos", "referencias", "rejeitadas", "pedidos", "comparacoes")
+
+
+MOTORES = ("claude", "openai")
+
+
+def outro_motor(motor: str) -> str:
+    return next(m for m in MOTORES if m != motor)
+
+
+@dataclass
+class Site:
+    domain: str
+    search_url: str = ""   # ex: https://www.fornecedor1.pt/pesquisa?q={q} ; vazio = detetar

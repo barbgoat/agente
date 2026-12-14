@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import html
+from pathlib import Path
 
 from PySide6.QtCore import QEvent, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QAction, QActionGroup, QGuiApplication, QKeySequence, QPixmap
@@ -9,15 +10,14 @@ from PySide6.QtWidgets import (QApplication, QComboBox, QHBoxLayout, QInputDialo
                                QListWidgetItem, QMainWindow, QMenu, QMenuBar, QMessageBox, QPushButton,
                                QSizePolicy, QSplitter, QStackedWidget, QVBoxLayout, QWidget)
 
-from ..infra.config import Config, MOTORES
-from ..dados.projeto_db import ProjectStore
-from .icon import ICON_PNG
-from ..llm.motor import Engine, make_provider, outro_motor
+from ..dominio.modelos import MOTORES, outro_motor
 from ..dominio.niveis import NIVEIS
 from .project_view import ABAS, ProjectView
 from .settings_dialog import PAGINAS, SettingsDialog
 from .theme import ACCENT, MUTED, icon
-from ..dominio.portas import Ligacoes
+from ..dominio.portas import DefinicoesPrograma, Ligacoes, Motor
+from ..servicos.definicoes import ServicoDefinicoes
+from ..servicos.projetos import Projetos
 
 NAME_ROLE = Qt.UserRole + 1
 
@@ -25,10 +25,10 @@ NAME_ROLE = Qt.UserRole + 1
 class MainWindow(QMainWindow):
     sync_event = Signal(str)
 
-    def __init__(self, cfg: Config, store: ProjectStore, ligacoes: Ligacoes):
+    def __init__(self, definicoes: ServicoDefinicoes, projetos: Projetos, ligacoes: Ligacoes, logotipo: Path):
         super().__init__()
-        self.cfg = cfg
-        self.store = store
+        self.definicoes = definicoes
+        self.projetos = projetos
         self.ligacoes = ligacoes
         self.views: dict[str, ProjectView] = {}
         self.sync = None
@@ -44,8 +44,8 @@ class MainWindow(QMainWindow):
         tl.setSpacing(10)
         marca = "ArticLab: pesquisa de referências de material elétrico e pneumático"
         logo = QLabel(toolTip=marca)
-        if ICON_PNG.exists():
-            logo.setPixmap(QPixmap(str(ICON_PNG)).scaled(30, 30, Qt.KeepAspectRatio, Qt.SmoothTransformation))
+        if logotipo.exists():
+            logo.setPixmap(QPixmap(str(logotipo)).scaled(30, 30, Qt.KeepAspectRatio, Qt.SmoothTransformation))
         tl.addWidget(logo)
         name = QHBoxLayout()
         name.setSpacing(0)
@@ -108,8 +108,8 @@ class MainWindow(QMainWindow):
         el = QVBoxLayout(self.empty)
         el.addStretch()
         big = QLabel()
-        if ICON_PNG.exists():
-            big.setPixmap(QPixmap(str(ICON_PNG)).scaled(120, 120, Qt.KeepAspectRatio, Qt.SmoothTransformation))
+        if logotipo.exists():
+            big.setPixmap(QPixmap(str(logotipo)).scaled(120, 120, Qt.KeepAspectRatio, Qt.SmoothTransformation))
         big.setAlignment(Qt.AlignCenter)
         el.addWidget(big)
         t = QLabel("Sem projetos ainda", objectName="EmptyTitle")
@@ -143,20 +143,20 @@ class MainWindow(QMainWindow):
         self.reload_projects()
         self.start_sync()
 
+    @property
+    def cfg(self) -> DefinicoesPrograma:
+        return self.definicoes.cfg
+
     # ------------------------------------------------------------------ motores
     def engine_name(self, motor: str | None) -> str:
-        if motor == "openai":
-            return self.cfg.openai.nome or "Compatível OpenAI"
-        if motor == "claude":
-            return "Claude"
-        return "base local" if motor is None else str(motor)
+        return self.definicoes.nome_motor(motor)
 
     def _fill_engines(self) -> None:
         self.engine_box.blockSignals(True)
         cur = self.engine_box.currentData() or self.cfg.motor_padrao
         self.engine_box.clear()
         for i, m in enumerate(MOTORES):
-            p = make_provider(self.cfg, m)
+            p = self.definicoes.motor(m)
             self.engine_box.addItem(self.engine_name(m), m)
             self.engine_box.setItemData(i, f"Modelo: {p.modelo}", Qt.ToolTipRole)
         self.engine_box.setCurrentIndex(MOTORES.index(cur))
@@ -174,7 +174,7 @@ class MainWindow(QMainWindow):
 
     def _engine_changed(self, *_):
         m = self.engine_box.currentData()
-        p = make_provider(self.cfg, m) if m else None
+        p = self.definicoes.motor(m) if m else None
         if p is not None:
             self.engine_box.setToolTip(f"Modelo: {p.modelo}")
             if p.configured():
@@ -192,35 +192,18 @@ class MainWindow(QMainWindow):
         for v in self.views.values():
             v.update_photo_button()
 
-    def current_engine(self) -> Engine | None:
-        m = self.engine_box.currentData()
-        prim = make_provider(self.cfg, m)
-        sec = make_provider(self.cfg, outro_motor(m))
-        if not prim.configured() and not (self.cfg.fallback and sec.configured()):
-            return None
-        return Engine(prim, sec, self.cfg.fallback)
+    def current_engine(self) -> Motor | None:
+        return self.definicoes.motor_a_usar(self.engine_box.currentData())
 
-    def all_engines(self) -> list[Engine]:
-        out = []
-        for m in MOTORES:
-            p = make_provider(self.cfg, m)
-            if p.configured():
-                out.append(Engine(p))
-        return out
+    def all_engines(self) -> list[Motor]:
+        return self.definicoes.motores_prontos()
 
     def missing_engines(self) -> str:
-        """O que falta a cada motor, ex: "Claude: falta a chave da API · OpenRouter: falta a chave da API"."""
-        partes = []
-        for m in MOTORES:
-            p = make_provider(self.cfg, m)
-            if not p.configured():
-                partes.append(f"{self.engine_name(m)}: {p.falta() or 'não configurado'}")
-        return " · ".join(partes)
+        return self.definicoes.motores_em_falta()
 
     def mudar_nivel(self, nivel: str) -> None:
         """Nível de pesquisa (LOW, MEDIUM, HIGH): vale para todos os projetos e fica guardado."""
-        self.cfg.nivel = nivel
-        self.cfg.save()
+        self.definicoes.mudar_nivel(nivel)
         for v in self.views.values():
             v.nivel.mostrar(nivel)
         self.statusBar().showMessage(NIVEIS[nivel].descricao, 8000)
@@ -445,7 +428,7 @@ class MainWindow(QMainWindow):
         cur = select or (self.plist.currentItem().data(Qt.UserRole) if self.plist.currentItem() else None)
         self.plist.blockSignals(True)
         self.plist.clear()
-        for p in self.store.list():
+        for p in self.projetos.lista():
             it = QListWidgetItem(icon("folder", ACCENT), p.nome)
             it.setData(Qt.UserRole, p.id)
             it.setData(NAME_ROLE, p.nome)
@@ -463,8 +446,8 @@ class MainWindow(QMainWindow):
         else:
             pid = cur.data(Qt.UserRole)
             if pid not in self.views:
-                p = next(p for p in self.store.list() if p.id == pid)
-                self.views[pid] = ProjectView(p, self.store, self)
+                p = self.projetos.obter(pid)
+                self.views[pid] = ProjectView(p, self.projetos, self)
                 self.stack.addWidget(self.views[pid])
             self.stack.setCurrentWidget(self.views[pid])
         self._atualizar_menus()
@@ -472,7 +455,7 @@ class MainWindow(QMainWindow):
     def new_project(self) -> None:
         nome, ok = QInputDialog.getText(self, "Novo projeto", "Nome do projeto:")
         if ok and nome.strip():
-            p = self.store.create(nome.strip())
+            p = self.projetos.criar(nome.strip())
             self.reload_projects(p.id)
 
     def rename_project(self) -> None:
@@ -482,7 +465,7 @@ class MainWindow(QMainWindow):
         pid = it.data(Qt.UserRole)
         nome, ok = QInputDialog.getText(self, "Renomear", "Novo nome:", text=it.data(NAME_ROLE))
         if ok and nome.strip():
-            self.store.db(pid).set_project(pid, nome.strip())
+            self.projetos.mudar_nome(pid, nome.strip())
             if pid in self.views:
                 self.views[pid].project.nome = nome.strip()
             self.reload_projects(pid)
@@ -500,28 +483,25 @@ class MainWindow(QMainWindow):
             v.close_web()
             self.stack.removeWidget(v)
             v.deleteLater()
-        self.store.delete(pid)
+        self.projetos.apagar(pid)
         self.reload_projects()
 
     # ------------------------------------------------------------------ definições
     def open_settings(self, aba: int = 0) -> None:
-        dlg = SettingsDialog(self.cfg, self, aba)
+        dlg = SettingsDialog(self.definicoes, self, aba)
         if dlg.exec():
-            self.cfg = dlg.cfg
-            self.cfg.save()
+            self.definicoes.guardar(dlg.cfg)
             self._fill_engines()
             self.restart_sync()
 
     # ------------------------------------------------------------------ sincronização P2P
     def start_sync(self) -> None:
-        if not self.cfg.sync.enabled or not self.cfg.sync.token:
+        if not self.definicoes.partilha_ligada():
             self._pill(self.sync_label, "Rede local desligada", "Pill",
                        "Ative nas Definições para partilhar projetos com outros PCs.")
             return
-        from ..sync.lan import SyncService
         try:
-            self.sync = SyncService(self.store, self.cfg.sync, on_event=self.sync_event.emit)
-            self.sync.start()
+            self.sync = self.definicoes.iniciar_partilha(self.projetos.repositorio, self.sync_event.emit)
         except (OSError, ValueError) as e:
             self.sync = None
             self._pill(self.sync_label, "Rede local com erro", "PillWarn", str(e))
@@ -537,7 +517,7 @@ class MainWindow(QMainWindow):
         self._pill(self.sync_label, f"Rede local: {n} PC(s)", "PillOk", msg)
         if msg.startswith("Recebidas"):
             existing = {self.plist.item(i).data(Qt.UserRole) for i in range(self.plist.count())}
-            if {p.id for p in self.store.list()} != existing:
+            if {p.id for p in self.projetos.lista()} != existing:
                 self.reload_projects()
             for v in self.views.values():
                 QTimer.singleShot(0, v.refresh_all)
@@ -549,5 +529,5 @@ class MainWindow(QMainWindow):
             if v.worker and v.worker.isRunning():
                 v.worker.wait(3000)
             v.close_web()
-        self.store.close_all()
+        self.projetos.fechar()
         super().closeEvent(e)

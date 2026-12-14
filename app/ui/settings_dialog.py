@@ -13,12 +13,10 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, 
                                QPushButton, QScrollArea, QSpinBox, QTableWidget, QTableWidgetItem, QTabWidget,
                                QVBoxLayout, QWidget)
 
-from ..infra.config import Config, MOTORES, Site
+from ..dominio.modelos import MOTORES, Site
 from ..dominio.dominios_web import normalize_domain
 from ..dominio.portas import LLMError, LLMResult
-from ..llm.motor import make_provider
-from ..infra.segredos import delete_api_key, load_api_key, save_api_key
-from ..fontes.leitor import WebSearcher
+from ..servicos.definicoes import ServicoDefinicoes
 from .theme import DANGER, OK, WARN
 
 CLAUDE_MODELS = ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5", "claude-fable-5-2"]
@@ -45,8 +43,9 @@ OPENAI_PRESET_EXTRA = {
 class KeyField(QWidget):
     """Campo de chave: nunca mostra a chave guardada; grava encriptada."""
 
-    def __init__(self, motor: str, parent=None):
+    def __init__(self, motor: str, definicoes: ServicoDefinicoes, parent=None):
         super().__init__(parent)
+        self.definicoes = definicoes
         self.motor = motor
         lay = QHBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
@@ -62,7 +61,7 @@ class KeyField(QWidget):
         self.refresh()
 
     def refresh(self) -> None:
-        has = bool(load_api_key(self.motor))
+        has = self.definicoes.tem_chave(self.motor)
         self.state.setText("Guardada (encriptada)" if has else "Sem chave")
         self.state.setObjectName("PillOk" if has else "PillWarn")
         self.state.style().unpolish(self.state)
@@ -71,12 +70,12 @@ class KeyField(QWidget):
 
     def save(self) -> None:
         if self.edit.text().strip():
-            save_api_key(self.motor, self.edit.text())
+            self.definicoes.guardar_chave(self.motor, self.edit.text())
             self.edit.clear()
             self.refresh()
 
     def delete(self) -> None:
-        delete_api_key(self.motor)
+        self.definicoes.apagar_chave(self.motor)
         self.refresh()
 
 
@@ -96,10 +95,11 @@ PAGINAS = ("Motores", "Sites permitidos", "Rede local")
 
 
 class SettingsDialog(QDialog):
-    def __init__(self, cfg: Config, parent=None, aba: int = 0):
+    def __init__(self, definicoes: ServicoDefinicoes, parent=None, aba: int = 0):
         super().__init__(parent)
         self.setWindowTitle("Definições")
-        self.cfg = copy.deepcopy(cfg)
+        self.cfg = copy.deepcopy(definicoes.cfg)  # só se guarda ao aceitar
+        self.definicoes = definicoes
         self.tabs = tabs = QTabWidget()
         # cada página desliza (roda do rato, barra à direita, Page Up/Down): nunca fica maior que o ecrã
         for construir, nome in zip((self._engines_tab, self._sites_tab, self._sync_tab), PAGINAS):
@@ -140,7 +140,7 @@ class SettingsDialog(QDialog):
         self.c_model.setCurrentText(self.cfg.claude.modelo)
         self.c_pin, self.c_pout = self._price(self.cfg.claude.preco_input_mtok), self._price(self.cfg.claude.preco_output_mtok)
         f1.addRow("Modelo:", self.c_model)
-        f1.addRow("Chave da API:", KeyField("claude"))
+        f1.addRow("Chave da API:", KeyField("claude", self.definicoes))
         f1.addRow("Preço USD / milhão tokens (entrada, saída):", self._pair(self.c_pin, self.c_pout))
         b = QPushButton("Testar ligação")
         b.clicked.connect(lambda: self._test("claude", b))
@@ -176,7 +176,7 @@ class SettingsDialog(QDialog):
         f2.addRow("Modelo de visão:", self.o_vmodel)
         f2.addRow("", self.o_vision)
         f2.addRow("", self.o_schema)
-        f2.addRow("Chave da API:", KeyField("openai"))
+        f2.addRow("Chave da API:", KeyField("openai", self.definicoes))
         f2.addRow("Preço USD / milhão tokens (entrada, saída):", self._pair(self.o_pin, self.o_pout))
         b2 = QPushButton("Testar ligação")
         b2.clicked.connect(lambda: self._test("openai", b2))
@@ -276,15 +276,8 @@ class SettingsDialog(QDialog):
     def _test(self, motor: str, botao: QPushButton) -> None:
         """Faz um pedido mínimo ao motor."""
         self._collect()
-        cfg = copy.deepcopy(self.cfg)  # cópia: pode-se continuar a editar durante o teste
-        cfg.nivel = "medium"  # testa o modelo principal, mesmo com o nível LOW escolhido (que usa a reserva)
-        p = make_provider(cfg, motor)
-        self._em_segundo_plano(
-            botao,
-            lambda: p.complete_json("Responde só com JSON.", 'Devolve {"ok": true}.',
-                                    {"type": "object", "properties": {"ok": {"type": "boolean"}}, "required": ["ok"]},
-                                    max_tokens=2000),
-            lambda r: self._mostrar_teste(p.nome, r))
+        nome, testar = self.definicoes.teste_motor(self.cfg, motor)
+        self._em_segundo_plano(botao, testar, lambda r: self._mostrar_teste(nome, r))
 
     def _mostrar_teste(self, nome: str, r: LLMResult | Exception) -> None:
         if isinstance(r, Exception):
@@ -337,16 +330,7 @@ class SettingsDialog(QDialog):
         site = next((s for s in self.cfg.sites if s.domain == dom), None)
         if not site:
             return
-        cfg = copy.deepcopy(self.cfg)
-        cfg.sites = [site]
-
-        def testar() -> str:
-            web = WebSearcher(cfg)
-            try:
-                return web.test_site(site)
-            finally:
-                web.close()
-
+        testar = self.definicoes.teste_site(self.cfg, site)
         self.sites.setItem(i, 2, QTableWidgetItem("A testar…"))
         self._em_segundo_plano(botao, testar, lambda r: self._estado_site(dom, r))
 

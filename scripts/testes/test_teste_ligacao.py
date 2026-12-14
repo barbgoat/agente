@@ -5,6 +5,7 @@ import subprocess
 import sys
 import threading
 import time
+from dataclasses import replace
 from pathlib import Path
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -12,14 +13,15 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 import pytest  # noqa: E402
 from PySide6.QtWidgets import QApplication, QMessageBox, QPushButton  # noqa: E402
 
-from app.infra.config import ClaudeConfig, Config, Site  # noqa: E402
+from app.dominio.modelos import Site  # noqa: E402
+from app.infra.config import ClaudeConfig, Config  # noqa: E402
 from app.dominio.portas import LLMError, LLMResult  # noqa: E402
 from app.llm.claude import ClaudeProvider  # noqa: E402
-from app.ui import settings_dialog  # noqa: E402
 from app.ui.settings_dialog import SettingsDialog  # noqa: E402
 from app.fontes.leitor import WebSearcher  # noqa: E402
 
 from .fakes import fake_site_transport, make_cfg  # noqa: E402
+from main import definicoes  # noqa: E402
 
 RAIZ = Path(__file__).resolve().parents[2]
 
@@ -59,10 +61,11 @@ def testar(qapp, monkeypatch):
 
     def carregar(resposta=LLMResult({"ok": True}, "openai", "gemini-3.8-flash", 63.7)):
         motor, mensagens = MotorLento(resposta), []
-        monkeypatch.setattr(settings_dialog, "make_provider", lambda cfg, m: motor)
         for tipo in ("information", "warning"):
             monkeypatch.setattr(QMessageBox, tipo, lambda pai, titulo, texto, t=tipo: mensagens.append((t, texto)))
-        d = SettingsDialog(Config())
+        serv = definicoes(Config())
+        serv.lig = replace(serv.lig, novo_motor=lambda cfg, m: motor)
+        d = SettingsDialog(serv)
         d.show()
         botao = [b for b in d.findChildren(QPushButton) if b.text() == "Testar ligação"][1]
         inicio = time.monotonic()
@@ -129,13 +132,14 @@ class SiteLento:
 
 
 @pytest.fixture
-def sites(qapp, monkeypatch):
+def sites(qapp):
     """Abre as Definições com dois sites, o 2.º escolhido, e carrega em "Testar site selecionado"."""
     abertos = []
 
     def carregar(web):
-        monkeypatch.setattr(settings_dialog, "WebSearcher", web if callable(web) else lambda cfg: web)
-        d = SettingsDialog(Config(sites=[Site("a.pt"), *make_cfg().sites]), aba=1)
+        serv = definicoes(Config(sites=[Site("a.pt"), *make_cfg().sites]))
+        serv.lig = replace(serv.lig, novo_leitor=web if callable(web) else lambda cfg: web)
+        d = SettingsDialog(serv, aba=1)
         d.show()
         d.sites.setCurrentCell(1, 0)
         botao = next(b for b in d.findChildren(QPushButton) if b.text() == "Testar site selecionado")

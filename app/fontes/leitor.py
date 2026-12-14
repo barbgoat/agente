@@ -18,7 +18,8 @@ from ..dominio.dominios_web import host_of, matching_domain
 from ..dominio.niveis import PAGINAS_EM_PARALELO
 from ..dominio.texto import relevance
 from ..extracao.html import Page, fallback_product_links, find_search_form, find_search_link, parse_html
-from ..infra.config import Config, Site
+from ..dominio.modelos import Site
+from ..infra.config import Config
 from ..infra.http import BlockedURL, ClienteHTTP
 
 CACHE_TTL_S = 900     # páginas reaproveitadas entre pesquisas durante 15 min

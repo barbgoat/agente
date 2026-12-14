@@ -29,7 +29,7 @@ from app.fontes.leitor import WebSearcher  # noqa: E402
 
 from .fakes import FakeProvider, fake_site_transport, make_cfg  # noqa: E402
 from .test_catalogo_fontes import sonepar_cfg, sonepar_transport  # noqa: E402
-from main import ligacoes  # noqa: E402
+from main import ligacoes, nova_janela  # noqa: E402
 
 GEMINI = "https://generativelanguage.googleapis.com/v1beta/openai/"
 DIARIO = {"error": {"code": 429, "message": "You exceeded your current quota. * Quota exceeded for metric: "
@@ -279,7 +279,7 @@ def janela(store, monkeypatch):
     QApplication.instance() or QApplication([])
     monkeypatch.setattr(MainWindow, "current_engine", lambda self: Engine(FakeProvider("openai", "Gemini")))
     monkeypatch.setattr(ProjectView, "_shared_web", lambda self: WebSearcher(self.cfg, transport=fake_site_transport()))
-    w = MainWindow(make_cfg(), store, ligacoes())
+    w = nova_janela(make_cfg(), store)
     a, b = store.create("Obra A"), store.create("Obra B")
     w.reload_projects(a.id)
     w.reload_projects(b.id)

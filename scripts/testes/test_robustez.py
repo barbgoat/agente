@@ -51,7 +51,7 @@ def test_pages_are_reused_between_searches():
 
 def test_one_broken_site_does_not_break_the_others():
     cfg = make_cfg()
-    from app.infra.config import Site
+    from app.dominio.modelos import Site
     cfg.sites.append(Site("fabricante2.com", "https://fabricante2.com/s?q={q}"))
     w = WebSearcher(cfg, transport=fake_site_transport())
     pages = w.search(["tubo pneumático 12 mm"], pedido="tubo pneumático 12 mm")

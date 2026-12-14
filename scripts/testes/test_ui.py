@@ -15,7 +15,7 @@ from app.ui.project_view import ProjectView  # noqa: E402
 from app.fontes.leitor import WebSearcher  # noqa: E402
 
 from .fakes import FakeProvider, fake_site_transport, make_cfg  # noqa: E402
-from main import ligacoes  # noqa: E402
+from main import definicoes, ligacoes, nova_janela  # noqa: E402
 
 
 @pytest.fixture(scope="module")
@@ -44,7 +44,7 @@ def win(qapp, store, monkeypatch):
     monkeypatch.setattr(ProjectView, "_searcher", lambda self, wk: Searcher(
         self.cfg, self.store, self.project.id, ligacoes(), web=WebSearcher(self.cfg, transport=fake_site_transport()),
         progress=wk.progress.emit))
-    w = MainWindow(cfg, store, ligacoes())
+    w = nova_janela(cfg, store)
     p = store.create("Obra UI")
     w.reload_projects(p.id)
     yield w
@@ -148,7 +148,7 @@ def test_search_without_engine_uses_local_db_and_sites(win, monkeypatch):
 def test_gemini_preset_fills_free_model(qapp):
     from app.infra.config import Config
     from app.ui.settings_dialog import SettingsDialog
-    d = SettingsDialog(Config())
+    d = SettingsDialog(definicoes(Config()))
     d.o_preset.setCurrentText("Google Gemini (gratuito)")
     assert d.o_url.text().startswith("https://generativelanguage.googleapis.com/")
     assert d.o_model.text() == "gemini-3.8-flash" and d.o_vision.isChecked()
@@ -165,7 +165,7 @@ def test_settings_pages_scroll_and_fit_screen(qapp):
     from PySide6.QtWidgets import QScrollArea, QTabWidget
     from app.infra.config import Config
     from app.ui.settings_dialog import SettingsDialog
-    d = SettingsDialog(Config())
+    d = SettingsDialog(definicoes(Config()))
     tabs = d.findChild(QTabWidget)
     assert all(isinstance(tabs.widget(i), QScrollArea) for i in range(tabs.count()))
     assert d.height() <= QGuiApplication.primaryScreen().availableGeometry().height()

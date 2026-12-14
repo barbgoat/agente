@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from functools import lru_cache
+from pathlib import Path
 
 from PySide6.QtCore import QByteArray, QLibraryInfo, QRectF, Qt, QTranslator
 from PySide6.QtGui import QColor, QIcon, QPainter, QPalette, QPixmap
@@ -74,10 +75,9 @@ def icon(name: str, color: str = TEXT) -> QIcon:
     return ic
 
 
-def _asset(name: str, svg: bytes) -> str:
+def _asset(name: str, svg: bytes, pasta: Path) -> str:
     """Grava um SVG auxiliar do QSS (setas, visto) e devolve o caminho em formato url()."""
-    from ..infra.config import ROOT
-    d = ROOT / "assets" / "ui"
+    d = pasta / "ui"
     d.mkdir(parents=True, exist_ok=True)
     f = d / f"{name}.svg"
     if not f.exists() or f.read_bytes() != svg:
@@ -86,12 +86,12 @@ def _asset(name: str, svg: bytes) -> str:
 
 
 # ------------------------------------------------------------------ folha de estilo
-def stylesheet() -> str:
-    chevron = _asset("chevron", _svg("chevron", MUTED))
-    chevron_up = _asset("chevron-up", _svg("chevron-up", MUTED))
-    check = _asset("check", _svg("check", "#ffffff", 3))
-    check_menu = _asset("check-menu", _svg("check", ACCENT, 3))
-    chevron_right = _asset("chevron-right", _svg("chevron-right", MUTED))
+def stylesheet(assets: Path) -> str:
+    chevron = _asset("chevron", _svg("chevron", MUTED), assets)
+    chevron_up = _asset("chevron-up", _svg("chevron-up", MUTED), assets)
+    check = _asset("check", _svg("check", "#ffffff", 3), assets)
+    check_menu = _asset("check-menu", _svg("check", ACCENT, 3), assets)
+    chevron_right = _asset("chevron-right", _svg("chevron-right", MUTED), assets)
     return f"""
 * {{ font-family: "Segoe UI Variable Text", "Segoe UI", sans-serif; font-size: 10pt; }}
 QMainWindow, QDialog {{ background: {BG}; }}
@@ -241,7 +241,7 @@ class _PtPt(QTranslator):
         return self._base.isEmpty()
 
 
-def apply(app) -> None:
+def apply(app, assets: Path) -> None:
     app.setStyle("Fusion")
     pal = QPalette()
     for role, c in ((QPalette.Window, BG), (QPalette.WindowText, TEXT), (QPalette.Base, SURFACE_2),
@@ -253,7 +253,7 @@ def apply(app) -> None:
     for role in (QPalette.Text, QPalette.WindowText, QPalette.ButtonText):
         pal.setColor(QPalette.Disabled, role, QColor("#4a5566"))
     app.setPalette(pal)
-    app.setStyleSheet(stylesheet())
+    app.setStyleSheet(stylesheet(assets))
     # botões padrão do Qt (Sim/Não, Cancelar…) em português de Portugal em vez de inglês
     base = QTranslator(app)
     if base.load("qtbase_pt_BR", QLibraryInfo.path(QLibraryInfo.TranslationsPath)):
