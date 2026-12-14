@@ -13,7 +13,7 @@ from ..config import MOTORES, Config
 from ..db import ProjectStore
 from ..icon import ICON_PNG
 from ..llm import Engine, make_provider, outro_motor
-from ..niveis import NIVEIS
+from ..dominio.niveis import NIVEIS
 from .project_view import ABAS, ProjectView
 from .settings_dialog import PAGINAS, SettingsDialog
 from .theme import ACCENT, MUTED, icon

@@ -3,7 +3,6 @@ from __future__ import annotations
 
 from urllib.parse import urlparse
 
-from .config import normalize_domain
 
 
 def host_of(url: str) -> str:
@@ -33,3 +32,14 @@ def matching_domain(url_or_host: str, allowed: list[str]) -> str | None:
         if host == d or host.endswith("." + d):
             return d
     return None
+
+
+def normalize_domain(d: str) -> str:
+    d = (d or "").strip().lower()
+    for prefix in ("https://", "http://"):
+        if d.startswith(prefix):
+            d = d[len(prefix):]
+    d = d.split("/")[0].split(":")[0].split("?")[0]
+    if d.startswith("www."):
+        d = d[4:]
+    return d

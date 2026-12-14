@@ -13,8 +13,10 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, 
                                QPushButton, QScrollArea, QSpinBox, QTableWidget, QTableWidgetItem, QTabWidget,
                                QVBoxLayout, QWidget)
 
-from ..config import MOTORES, Config, Site, normalize_domain
-from ..llm import LLMError, LLMResult, make_provider
+from ..config import Config, MOTORES, Site
+from ..dominio.dominios_web import normalize_domain
+from ..dominio.portas import LLMError, LLMResult
+from ..llm import make_provider
 from ..secure_store import delete_api_key, load_api_key, save_api_key
 from ..web import WebSearcher
 from .theme import DANGER, OK, WARN

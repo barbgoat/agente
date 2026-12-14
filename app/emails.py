@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 
-from .db import today
+from .dominio.modelos import today
 
 
 def _fmt_qty(q) -> str:

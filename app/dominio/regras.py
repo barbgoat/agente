@@ -11,8 +11,9 @@ from __future__ import annotations
 
 import re
 
-from .db import NAO_ENCONTRADO, norm_ref, today
-from .domains import url_allowed
+from .modelos import NAO_ENCONTRADO, today
+from .texto import norm_ref, terms
+from .dominios_web import url_allowed
 
 CONFIANCAS = ("exato", "provável", "alternativa", NAO_ENCONTRADO)
 
@@ -180,4 +181,39 @@ def postprocess(raw: list[dict], *, pedido: str, quantidade, sources: list[dict]
         if descartados:
             duvidas_nf.append("Nenhum código confirmado nas páginas consultadas.")
         out.append(not_found(pedido, quantidade, _one_line(" ".join(duvidas_nf), 240) or None, motor))
+    return out
+
+
+def candidate(pedido: str, quantidade, ref: str, marca, fornecedor: str, nome: str, link: str,
+              datasheet=None, preco=None, score: float = 0.0, origem: str = "web", nota: str = "") -> dict:
+    return {"pedido": pedido, "quantidade": quantidade, "referencia": ref, "marca": marca,
+            "fornecedor": fornecedor, "descricao": (nome or "")[:160] or None, "preco": preco,
+            "data": today() if preco else None, "datasheet": datasheet, "link": link, "origem": origem,
+            "verificado": True, "motor": None, "_score": score, "_nota": nota}
+
+
+def rank_candidates(found: list[dict], pedido: str, max_alt: int = 3, rejected: set[str] | None = None) -> list[dict]:
+    """Ordena por semelhança, tira repetidos e rejeitadas, e dá a confiança (nunca "exato" por descrição)."""
+    rejected = rejected or set()
+    vistos, unicos = set(), []
+    for r in sorted(found, key=lambda r: -r["_score"]):
+        n = norm_ref(r["referencia"])
+        if n in vistos or n in rejected:
+            continue
+        vistos.add(n)
+        unicos.append(r)
+    out = []
+    n_termos = len(terms(pedido))
+    for i, r in enumerate(unicos[: 1 + max_alt]):
+        score, nota = r.pop("_score"), r.pop("_nota", "")
+        if i == 0 and score > 1.0:
+            conf = "exato"  # o pedido trazia exatamente este código
+        elif i == 0 and score >= 0.75 and n_termos >= 2:  # uma palavra só ("válvula") é vaga demais
+            conf = "provável"
+        else:
+            conf = "alternativa"
+        r["confianca"] = conf
+        r["duvida"] = (f"Sem motor: {nota or 'lido da página da loja'} (semelhança com o pedido "
+                       f"{min(score, 1):.0%}). Confirme no link se é o material pedido.")
+        out.append(r)
     return out

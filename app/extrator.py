@@ -10,44 +10,15 @@ from __future__ import annotations
 
 import re
 
-from .db import norm_ref, today
-from .postprocess import code_in_text
-from .web import Page, code_norm, looks_like_code, relevance, terms  # noqa: F401
+from .dominio.texto import code_norm, looks_like_code, norm_ref, relevance
+from .dominio.regras import candidate, code_in_text, rank_candidates
+from .web import Page
 
 _CODE = r"([A-Za-z0-9](?:[A-Za-z0-9.\-/+]|,(?=\d)){1,38}[A-Za-z0-9])"  # "XV3G2,5PT" tem vírgula
 REF_LABELS = re.compile(
     r"(?:Ref(?:\.|er[êe]ncia)?\s*(?:do\s+|de\s+)?fabricante|C[óo]digo\s+(?:do\s+|de\s+)?fabricante|"
     r"Part\s*(?:number|no\.?|nr\.?)|\bMPN)\s*[:#\-]?\s*" + _CODE, re.I)
 DATASHEET = re.compile(r"ficha\s+t[ée]cnica|datasheet|data\s+sheet|technical\s+data", re.I)
-
-
-_NUM = {"um": "1", "uma": "1", "dois": "2", "duas": "2", "tres": "3", "três": "3", "quatro": "4",
-        "cinco": "5", "seis": "6", "oito": "8", "dez": "10", "doze": "12"}
-_UNITS = [  # (padrão depois do número, unidade como as lojas escrevem)
-    (r"mili\s*-?amperes?|miliamp[eé]res?|ma", "mA"), (r"amperes?|amp[eé]res?|amps?|a", "A"),
-    (r"mil[ií]metros?|mm", "mm"), (r"cent[ií]metros?|cm", "cm"), (r"metros?|m", "m"),
-    (r"volts?|v", "V"), (r"quilowatts?|kw", "kW"), (r"watts?|w", "W"), (r"bares?|bar", "bar"),
-    (r"polos?|p[oó]los?|p", "P"), (r"mm2|mm²|mil[ií]metros quadrados", "mm2"),
-]
-_POLOS = {"unipolar": "1P", "bipolar": "2P", "tripolar": "3P", "tetrapolar": "4P"}
-_STOP = {"de", "do", "da", "dos", "das", "para", "com", "o", "a", "os", "as", "e", "em", "no", "na", "nos",
-         "nas", "que", "um", "uma", "preciso", "quero", "procuro", "queria", "tipo", "tamanho", "por", "favor"}
-
-
-def simplify_query(text: str) -> str:
-    """Pedido escrito "como se fala" -> termos curtos como as lojas escrevem (sem motor).
-    Ex: "disjuntor de um polo de 16 amperes curva C" -> "disjuntor 1P 16A curva C"."""
-    t = " " + " ".join(text.split()) + " "
-    for w, n in _NUM.items():  # "um polo", "dois polos", "quatro mm"...
-        t = re.sub(rf"(?i)\b{w}\s+(?=(?:{'|'.join(p for p, _ in _UNITS)})\b)", n + " ", t)
-    for w, p in _POLOS.items():
-        t = re.sub(rf"(?i)\b{w}\b", p, t)
-    for pat, unit in _UNITS:
-        t = re.sub(rf"(?i)\b(\d+(?:[.,]\d+)?)\s*(?:{pat})\b", rf"\g<1>{unit}", t)
-    t = re.sub(r"(?i)(\d+(?:[.,]\d+)?)\s*(?:polegadas?|pol\.?|\")", r'\1"', t)
-    t = re.sub(r"(?i)\btipo\s+(AC|A|F|B|S|G)\b", r"tipo-\1", t)  # "tipo A" de um diferencial conta: não sai
-    words = [w for w in t.split() if w.lower() not in _STOP]
-    return " ".join(words).replace("tipo-", "tipo ") or text.strip()
 
 
 def manufacturer_ref(page: Page) -> str | None:
@@ -112,14 +83,6 @@ def _datasheet(page: Page) -> str | None:
     return None
 
 
-def candidate(pedido: str, quantidade, ref: str, marca, fornecedor: str, nome: str, link: str,
-              datasheet=None, preco=None, score: float = 0.0, origem: str = "web", nota: str = "") -> dict:
-    return {"pedido": pedido, "quantidade": quantidade, "referencia": ref, "marca": marca,
-            "fornecedor": fornecedor, "descricao": (nome or "")[:160] or None, "preco": preco,
-            "data": today() if preco else None, "datasheet": datasheet, "link": link, "origem": origem,
-            "verificado": True, "motor": None, "_score": score, "_nota": nota}
-
-
 def page_candidates(pages: list[Page], pedido: str, quantidade=None) -> list[dict]:
     """Candidatos lidos das páginas de produto (pesquisa no site)."""
     na_lista = {it["url"]: it.get("texto", "") for p in pages if p.is_search for it in p.items}
@@ -139,33 +102,6 @@ def page_candidates(pages: list[Page], pedido: str, quantidade=None) -> list[dic
         preco = p.produto.get("preco")
         out.append(candidate(pedido, quantidade, ref, marca, p.domain, nome, p.url, _datasheet(p),
                              f"{preco} {p.produto.get('moeda') or ''}".strip() if preco else None, score))
-    return out
-
-
-def rank_candidates(found: list[dict], pedido: str, max_alt: int = 3, rejected: set[str] | None = None) -> list[dict]:
-    """Ordena por semelhança, tira repetidos e rejeitadas, e dá a confiança (nunca "exato" por descrição)."""
-    rejected = rejected or set()
-    vistos, unicos = set(), []
-    for r in sorted(found, key=lambda r: -r["_score"]):
-        n = norm_ref(r["referencia"])
-        if n in vistos or n in rejected:
-            continue
-        vistos.add(n)
-        unicos.append(r)
-    out = []
-    n_termos = len(terms(pedido))
-    for i, r in enumerate(unicos[: 1 + max_alt]):
-        score, nota = r.pop("_score"), r.pop("_nota", "")
-        if i == 0 and score > 1.0:
-            conf = "exato"  # o pedido trazia exatamente este código
-        elif i == 0 and score >= 0.75 and n_termos >= 2:  # uma palavra só ("válvula") é vaga demais
-            conf = "provável"
-        else:
-            conf = "alternativa"
-        r["confianca"] = conf
-        r["duvida"] = (f"Sem motor: {nota or 'lido da página da loja'} (semelhança com o pedido "
-                       f"{min(score, 1):.0%}). Confirme no link se é o material pedido.")
-        out.append(r)
     return out
 
 

@@ -15,38 +15,11 @@ O acesso à internet passa SEMPRE pelo WebSearcher (domínios permitidos, robots
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
 from typing import Iterator
 
 from ..config import Site
 from ..web import Page, WebSearcher
-
-
-@dataclass
-class EntradaCatalogo:
-    url: str
-    nome: str                      # nome do produto (pode ser abreviado, ex: tirado do URL)
-    codigo_loja: str = ""          # código interno da loja (ex: código Sonepar)
-    categoria: str = ""            # nome da categoria, se conhecido
-    marca: str = ""
-    referencia: str = ""           # referência do FABRICANTE, se a listagem a mostrar
-    cat: str = ""                  # código da categoria no site (para ler a listagem)
-    estado: int = 0                # 0 desconhecido, 1 visto numa listagem, -1 já não existe
-
-
-@dataclass
-class Produto:
-    url: str
-    fonte: str                     # domínio
-    nome: str = ""
-    marca: str | None = None
-    referencia: str | None = None  # referência do FABRICANTE, tal como a página a escreve
-    codigo_loja: str | None = None
-    datasheet: str | None = None
-    preco: str | None = None
-    texto: str = ""                # texto da página (para confirmar códigos)
-    inexistente: bool = False      # a página do produto já não existe (HTTP 404/410)
-    ref_da_ficha: bool = False     # a referência foi lida na ficha técnica (PDF)
+from ..dominio.modelos import EntradaCatalogo, Produto
 
 
 class Fonte:

@@ -7,18 +7,18 @@ import httpx2
 import pytest
 
 from app import prompts
-from app.config import Config, ClaudeConfig, OpenAIConfig, normalize_domain
-from app.db import NAO_ENCONTRADO
-from app.domains import domain_allowed, url_allowed
-from app.llm import Engine, LLMError, make_provider
+from app.config import ClaudeConfig, Config, OpenAIConfig
+from app.dominio.dominios_web import domain_allowed, normalize_domain, url_allowed
+from app.dominio.modelos import NAO_ENCONTRADO
+from app.dominio.portas import LLMError
+from app.llm import Engine, make_provider
 from app.llm.base import parse_json_text
 from app.llm.claude import ClaudeProvider, strict_schema
 from app.llm.openai_compat import OpenAICompatProvider
-from app.postprocess import EXTRACTION_SCHEMA, postprocess
+from app.dominio.regras import code_in_text, EXTRACTION_SCHEMA, postprocess
 from app.search import Searcher
-from app.postprocess import code_in_text
-from app.db import norm_ref
-from app.web import BlockedURL, WebSearcher, find_search_link, item_matches, parse_html, relevance
+from app.dominio.texto import norm_ref, relevance
+from app.web import BlockedURL, find_search_link, item_matches, parse_html, WebSearcher
 
 from .conftest import ALLOWED
 from .fakes import EMPTY_HTML, PRODUCT_HTML, SEARCH_HTML, FakeProvider, fake_site_transport, listing, make_cfg
@@ -233,7 +233,7 @@ def test_openai_compat_errors():
     with pytest.raises(LLMError, match="chave"):
         p.complete_json("s", "u", {})
     p = OpenAICompatProvider(OpenAIConfig(visao=False, modelo_visao=""), "k")
-    from app.llm import Image
+    from app.dominio.portas import Image
     with pytest.raises(LLMError, match="imagens"):
         p.complete_json("s", "u", {}, image=Image(b"x"))
 
@@ -253,7 +253,7 @@ def test_claude_provider_request_shape():
     client = anthropic.Anthropic(api_key="k", http_client=anthropic.DefaultHttpxClient(
         transport=httpx2.MockTransport(handler)))
     p = ClaudeProvider(ClaudeConfig(), "k", client=client)
-    from app.llm import Image
+    from app.dominio.portas import Image
     r = p.complete_json("sys", "user", {"type": "object", "properties": {"consultas": {"type": "array"}}},
                         image=Image(b"\x89PNG", "image/png"))
     b = seen["body"]

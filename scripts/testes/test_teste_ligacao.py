@@ -13,7 +13,7 @@ import pytest  # noqa: E402
 from PySide6.QtWidgets import QApplication, QMessageBox, QPushButton  # noqa: E402
 
 from app.config import ClaudeConfig, Config, Site  # noqa: E402
-from app.llm import LLMError, LLMResult  # noqa: E402
+from app.dominio.portas import LLMError, LLMResult  # noqa: E402
 from app.llm.claude import ClaudeProvider  # noqa: E402
 from app.ui import settings_dialog  # noqa: E402
 from app.ui.settings_dialog import SettingsDialog  # noqa: E402

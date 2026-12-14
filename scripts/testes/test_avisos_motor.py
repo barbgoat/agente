@@ -5,8 +5,9 @@ import httpx2
 import pytest
 
 from app.config import ClaudeConfig, OpenAIConfig
-from app.db import NAO_ENCONTRADO
-from app.llm import Engine, LLMError
+from app.dominio.modelos import NAO_ENCONTRADO
+from app.dominio.portas import LLMError
+from app.llm import Engine
 from app.llm.claude import ClaudeProvider
 from app.llm.openai_compat import OpenAICompatProvider
 from app.search import Searcher
@@ -142,7 +143,7 @@ def test_manufacturer_ref_never_uses_shop_codes():
 
 
 def test_simplify_query_spoken_to_shop_terms():
-    from app.extrator import simplify_query
+    from app.dominio.medidas import simplify_query
     assert simplify_query("disjuntor de um polo de 16 amperes curva C") == "disjuntor 1P 16A curva C"
     assert simplify_query("diferencial bipolar 40 amperes 30 miliamperes") == "diferencial 2P 40A 30mA"
     assert simplify_query("preciso de uma válvula de 1/2 polegada") == 'válvula 1/2"'

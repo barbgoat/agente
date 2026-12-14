@@ -9,12 +9,13 @@ import pytest
 
 import app.catalogo as catalogo_mod
 import app.search as search_mod
-from app.catalogo import EXISTE, INEXISTENTE, Catalogo, pontuar, tokens
+from app.catalogo import Catalogo, EXISTE, INEXISTENTE
+from app.dominio.medidas import pontuar, tokens
 from app.extrator import ref_from_datasheet
 from app.pdf_texto import texto_pdf
 from app.config import Config, Site
 from app.fontes import MODULOS, Fonte, fonte_para
-from app.fontes.base import EntradaCatalogo
+from app.dominio.modelos import EntradaCatalogo
 from app.fontes.sonepar import Sonepar
 from app.search import Searcher
 from app.web import WebSearcher

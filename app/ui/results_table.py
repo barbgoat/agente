@@ -1,13 +1,12 @@
 """Tabela de resultados com checkbox por linha, filtros e cores por estado."""
 from __future__ import annotations
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import Qt, QUrl, Signal
 from PySide6.QtGui import QAction, QColor, QDesktopServices, QGuiApplication
-from PySide6.QtCore import QUrl
 from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMenu,
                                QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
 
-from ..db import NAO_ENCONTRADO
+from ..dominio.modelos import NAO_ENCONTRADO
 from ..validacao import can_validate
 from .theme import ACCENT_HOVER, DANGER, MUTED, OK, VIOLET, WARN, icon
 

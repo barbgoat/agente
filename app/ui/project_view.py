@@ -17,12 +17,13 @@ from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QFileDialog, QFrame
 
 from .. import emails, orcamento
 from ..config import Config
-from ..db import NAO_ENCONTRADO, Project, ProjectStore
+from ..db import ProjectStore
+from ..dominio.modelos import NAO_ENCONTRADO, Projeto
 from ..export import export
 from ..familias import MAX_PESQUISAS
-from ..llm import Engine, Image, LLMError
-from ..niveis import NIVEIS
-from ..postprocess import not_found
+from ..dominio.portas import Image
+from ..dominio.niveis import NIVEIS
+from ..dominio.regras import not_found
 from ..search import ItemResult, Searcher
 from ..validacao import reject, validate
 from ..web import WebSearcher
@@ -93,7 +94,7 @@ def _btn(text: str, ico: str | None = None, kind: str | None = None) -> QPushBut
 
 
 class ProjectView(QWidget):
-    def __init__(self, project: Project, store: ProjectStore, main, parent=None):
+    def __init__(self, project: Projeto, store: ProjectStore, main, parent=None):
         super().__init__(parent)
         self.project = project
         self.store = store

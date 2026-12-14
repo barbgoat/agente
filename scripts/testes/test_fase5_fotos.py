@@ -1,7 +1,8 @@
 """Fase 5: fotos (último recurso)."""
 import pytest
 
-from app.llm import Engine, Image, LLMError
+from app.dominio.portas import Image, LLMError
+from app.llm import Engine
 from app.search import Searcher
 from app.web import WebSearcher
 

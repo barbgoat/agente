@@ -6,7 +6,7 @@ import json
 import httpx
 
 from app.config import Config, Site
-from app.llm.base import LLMError, LLMProvider, LLMResult
+from app.dominio.portas import LLMError, LLMResult, MotorLLM
 
 MENU = "".join(f'<li><a href="/produtos/w0{i}/0{j}">Categoria {i}.{j} cabos e tubos</a></li>'
                for i in range(1, 9) for j in range(1, 9))
@@ -72,7 +72,7 @@ def make_cfg() -> Config:
     return cfg
 
 
-class FakeProvider(LLMProvider):
+class FakeProvider(MotorLLM):
     """Devolve respostas pré-definidas conforme o tipo de pedido."""
 
     def __init__(self, motor="claude", nome="Falso", extraction=None, fail=False, vision=True, cost=0.01):

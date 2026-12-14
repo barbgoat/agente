@@ -4,7 +4,7 @@ from __future__ import annotations
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import QButtonGroup, QFrame, QHBoxLayout, QPushButton
 
-from ..niveis import NIVEIS
+from ..dominio.niveis import NIVEIS
 
 
 class SeletorNivel(QFrame):

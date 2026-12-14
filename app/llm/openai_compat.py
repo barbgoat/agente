@@ -11,8 +11,9 @@ import time
 import httpx
 
 from ..config import OpenAIConfig
-from ..domains import domain_allowed, host_of
-from .base import Image, LLMError, LLMProvider, LLMResult, parse_json_text
+from ..dominio.dominios_web import domain_allowed, host_of
+from ..dominio.portas import Image, LLMError, LLMResult, MotorLLM
+from .base import parse_json_text
 
 # Serviços em cloud que exigem chave. Um Ollama remoto (URL próprio) pode funcionar sem chave.
 KEY_HOSTS = ["openrouter.ai", "together.xyz", "together.ai", "groq.com", "openai.com", "mistral.ai",
@@ -49,7 +50,7 @@ def _mensagem(corpo: str) -> str:
     return corpo.strip()[:200]
 
 
-class OpenAICompatProvider(LLMProvider):
+class OpenAICompatProvider(MotorLLM):
     motor = "openai"
 
     def __init__(self, cfg: OpenAIConfig, api_key: str | None, transport: httpx.BaseTransport | None = None,

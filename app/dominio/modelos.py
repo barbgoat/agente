@@ -1,0 +1,106 @@
+"""Tipos de dados partilhados por todas as camadas.
+
+Os resultados são dicionários (a interface acrescenta-lhes o estado e vão para JSON nas comparações): os
+TypedDict só dizem que campos têm, não mudam o que são ao correr.
+"""
+from __future__ import annotations
+
+import time
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Literal, TypedDict
+
+
+NAO_ENCONTRADO = "não encontrado"
+
+
+def today() -> str:
+    return time.strftime("%Y-%m-%d")
+
+
+Confianca = Literal["exato", "provável", "alternativa", "não encontrado"]
+
+
+class Material(TypedDict):
+    """Uma linha do pedido."""
+    descricao: str
+    quantidade: float | None
+
+
+class Resultado(TypedDict, total=False):
+    """Uma linha da tabela de resultados."""
+    pedido: str
+    quantidade: float | None
+    referencia: str
+    marca: str | None
+    fornecedor: str | None
+    descricao: str | None
+    preco: str | None
+    data: str | None
+    datasheet: str | None
+    link: str | None
+    confianca: Confianca
+    duvida: str | None
+    origem: str | None
+    verificado: bool
+    motor: str | None
+    comparacao_id: str
+
+
+class Referencia(TypedDict, total=False):
+    """Uma referência validada, tal como está guardada."""
+    id: str
+    fornecedor: str | None
+    marca: str | None
+    referencia: str
+    descricao: str | None
+    datasheet: str | None
+    preco: str | None
+    data: str | None
+    validado: int
+    link: str | None
+    confianca: str | None
+    quantidade: float | None
+    pedido_original: str | None
+    motor: str | None
+    updated_at: float
+    projeto: str     # só nas pesquisas em todos os projetos
+    score: float     # idem: semelhança com o pedido
+
+
+@dataclass
+class Projeto:
+    id: str
+    nome: str
+    path: Path
+
+    @property
+    def db_path(self) -> Path:
+        return self.path / "projeto.db"
+
+
+@dataclass
+class EntradaCatalogo:
+    url: str
+    nome: str                      # nome do produto (pode ser abreviado, ex: tirado do URL)
+    codigo_loja: str = ""          # código interno da loja (ex: código Sonepar)
+    categoria: str = ""            # nome da categoria, se conhecido
+    marca: str = ""
+    referencia: str = ""           # referência do FABRICANTE, se a listagem a mostrar
+    cat: str = ""                  # código da categoria no site (para ler a listagem)
+    estado: int = 0                # 0 desconhecido, 1 visto numa listagem, -1 já não existe
+
+
+@dataclass
+class Produto:
+    url: str
+    fonte: str                     # domínio
+    nome: str = ""
+    marca: str | None = None
+    referencia: str | None = None  # referência do FABRICANTE, tal como a página a escreve
+    codigo_loja: str | None = None
+    datasheet: str | None = None
+    preco: str | None = None
+    texto: str = ""                # texto da página (para confirmar códigos)
+    inexistente: bool = False      # a página do produto já não existe (HTTP 404/410)
+    ref_da_ficha: bool = False     # a referência foi lida na ficha técnica (PDF)

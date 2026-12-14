@@ -16,7 +16,8 @@ from typing import Iterator
 
 from bs4 import BeautifulSoup
 
-from .base import EntradaCatalogo, Fonte, Produto
+from ..dominio.modelos import EntradaCatalogo, Produto
+from .base import Fonte
 
 BASE = "https://loja.sonepar.pt"
 SITEMAP_MAX_BYTES = 40_000_000

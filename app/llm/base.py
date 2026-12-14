@@ -1,60 +1,10 @@
-"""Interface única para os motores de IA (todos em cloud)."""
+"""O que os motores partilham. A interface (MotorLLM) está em dominio/portas.py."""
 from __future__ import annotations
 
 import json
 import re
-from abc import ABC, abstractmethod
-from dataclasses import dataclass
 
-
-class LLMError(Exception):
-    """Falha do motor (rede, chave, quota, resposta inválida...)."""
-
-
-@dataclass
-class Image:
-    data: bytes
-    media_type: str = "image/jpeg"
-
-
-@dataclass
-class LLMResult:
-    data: dict
-    motor: str
-    modelo: str
-    tempo_s: float
-    tokens_in: int = 0
-    tokens_out: int = 0
-    custo_usd: float | None = None
-    aviso: str | None = None
-
-
-class LLMProvider(ABC):
-    motor: str = ""          # "claude" | "openai"
-    nome: str = ""           # nome visível
-    modelo: str = ""
-
-    @abstractmethod
-    def supports_vision(self) -> bool: ...
-
-    @abstractmethod
-    def configured(self) -> bool:
-        """Tem o mínimo para funcionar (chave/endpoint)?"""
-
-    def falta(self) -> str | None:
-        """O que falta para o motor funcionar, em texto curto (None = pronto)."""
-        return None if self.configured() else "não configurado"
-
-    @abstractmethod
-    def complete_json(self, system: str, user: str, schema: dict, image: Image | None = None,
-                      max_tokens: int = 8000, simples: bool = False) -> LLMResult:
-        """Pede uma resposta JSON que cumpra `schema`. Lança LLMError em caso de falha.
-        simples: tarefa fácil (ex: termos de pesquisa), que o motor pode fazer da maneira mais rápida."""
-
-    def cost(self, tin: int, tout: int, pin: float, pout: float) -> float | None:
-        if not pin and not pout:
-            return None
-        return round(tin / 1e6 * pin + tout / 1e6 * pout, 6)
+from ..dominio.portas import LLMError
 
 
 def parse_json_text(text: str) -> dict:

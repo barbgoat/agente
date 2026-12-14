@@ -117,13 +117,14 @@ Cada parte é um módulo independente; a pesquisa só os coordena.
 
 | Módulo | Faz |
 |---|---|
+| `app/dominio/` | Regras e tipos, sem acesso a ficheiros nem à internet: `regras.py` (nunca inventar códigos, 1 resultado principal e até 3 alternativas), `medidas.py` e `texto.py` (comparar pedidos e produtos), `modelos.py` (tipos de dados), `portas.py` (o que uma fonte, um motor ou uma base têm de saber fazer). |
 | `app/fontes/` | **Um módulo por site.** `base.py` define o contrato (pesquisar, ler produto, catálogo, listagens de categoria) e a `Fonte` genérica, que serve qualquer site; `sonepar.py` só tem o que é da Sonepar. Novo site com regras próprias = novo ficheiro + 1 linha em `MODULOS` (`fontes/__init__.py`). |
 | `app/catalogo/` | **Índice local do catálogo de cada site** (`data/catalogos/<domínio>.db`): encontra o artigo a partir de palavras, com medidas (16a, 30ma, 2p, 2,5 mm2), secções e tipos de cabo (3G2,5, H07V-K), curvas e abreviaturas das lojas. Atualiza sozinho uma vez por semana. |
 | `app/web.py` | Acesso à internet: só domínios permitidos, robots.txt, pausas, repetições, memória de páginas. |
 | `app/extrator.py` | Lê referência de fabricante, marca e datasheet das páginas, sem IA, e ordena os candidatos. Se a página não mostrar a referência, procura-a na ficha técnica (só com rótulo, ou se for o mesmo código do nome/endereço). |
 | `app/pdf_texto.py` | Texto das fichas técnicas em PDF, só com o Python base (usa o `pypdf` se estiver instalado). |
 | `app/llm/` | Motores (Claude, compatível OpenAI). |
-| `app/niveis.py` | O que muda em LOW, MEDIUM e HIGH (só dados: para afinar um nível basta mexer aqui). |
+| `app/dominio/niveis.py` | O que muda em LOW, MEDIUM e HIGH (só dados: para afinar um nível basta mexer aqui). |
 | `app/search.py` | Coordena: base local → catálogo/site → (motor) → resultados. |
 | `app/db.py`, `sync.py`, `export.py`, `emails.py`, `orcamento.py` | Projetos, rede local, exportação, rascunhos, orçamento.txt. |
 | `app/familias.py` | Pesquisa guiada: tipos, materiais e as suas medidas, requisitos e marcas (só dados; para juntar um material novo basta acrescentar aqui). |
@@ -145,11 +146,11 @@ scripts\correr_testes.bat ui         # só os que têm "ui" no nome
 scripts\correr_testes.bat -x         # para no primeiro erro (aceita opções do pytest)
 ```
 
-172 testes em `scripts\testes`: um ficheiro por fase (`test_fase1…6_*.py`), avisos e motores
+182 testes em `scripts\testes`: um ficheiro por fase (`test_fase1…6_*.py`), avisos e motores
 (`test_avisos_motor.py`), robustez (`test_robustez.py`), catálogo e fontes (`test_catalogo_fontes.py`), pesquisa
 guiada (`test_pesquisa_guiada.py`), janela (`test_janela.py`: abre maximizada, F11, menus, nada esmagado em ecrãs
 de portátil), uma só janela de cada vez (`test_instancia_unica.py`), testes de ligação e de
-sites sem prender a janela, arranque rápido (`test_teste_ligacao.py`), níveis de pesquisa (`test_niveis.py`) e a
+sites sem prender a janela, arranque rápido (`test_teste_ligacao.py`), níveis de pesquisa (`test_niveis.py`), pasta do programa e camadas (`test_arquitetura.py`) e a
 interface (`test_ui.py`).
 Usam sites e motores simulados, por isso não gastam créditos nem precisam de rede.
 

@@ -23,8 +23,8 @@ import httpx
 from bs4 import BeautifulSoup, Tag
 
 from .config import Config, Site
-from .domains import host_of, matching_domain, url_allowed
-from .embeddings import normalize_text
+from .dominio.dominios_web import host_of, matching_domain, url_allowed
+from .dominio.texto import code_norm, looks_like_code, normalize_text, relevance, terms
 
 USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) PesquisaReferencias/1.0"
 MAX_BYTES = 4_000_000
@@ -406,41 +406,6 @@ def clean_query(q: str) -> str:
 
 
 # ---------------------------------------------------------------------- relevância
-_STOP = {"de", "do", "da", "dos", "das", "com", "para", "em", "e", "o", "a", "os", "as", "um", "uma", "x", "c"}
-
-
-def terms(text: str) -> list[str]:
-    t = normalize_text(text)
-    t = re.sub(r"(?<=\d)(?=[a-z])|(?<=[a-z])(?=\d)", " ", t)
-    t = re.sub(r"(?<=\d)x(?=\d)", " ", t)
-    out = []
-    for w in re.findall(r"[a-z]+|\d+(?:[.,/]\d+)?", t):
-        if w not in out and w not in _STOP and (len(w) > 1 or w.isdigit()):
-            out.append(w)
-    return out
-
-
-def code_norm(s: str) -> str:
-    return re.sub(r"[^0-9A-Z]", "", (s or "").upper())
-
-
-def looks_like_code(q: str) -> bool:
-    q = q.strip()
-    return bool(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9\-./ ]{2,30}", q)) and bool(re.search(r"\d", q)) \
-        and len(q.split()) <= 2 and bool(re.search(r"[A-Za-z]", q) or len(q) >= 5)
-
-
-def relevance(item_text: str, pedido: str, query: str) -> float:
-    """Pontuação 0..2 de um item da lista face ao pedido (e ao código pesquisado, se for um código)."""
-    it = set(terms(item_text))
-    pt = terms(pedido)
-    cov = sum(1 for t in pt if t in it) / len(pt) if pt else 0.0
-    if any(t[0].isdigit() and t not in it for t in pt):
-        cov *= 0.6
-    bonus = 0.0
-    if looks_like_code(query) and code_norm(query) and code_norm(query) in code_norm(item_text):
-        bonus = 1.0  # o item tem exatamente o código pesquisado
-    return cov + bonus
 
 
 # ---------------------------------------------------------------------- parsing

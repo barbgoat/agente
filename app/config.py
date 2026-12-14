@@ -5,9 +5,19 @@ import json
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
-from .niveis import NIVEIS, NIVEL_PADRAO
+from .dominio.niveis import NIVEIS, NIVEL_PADRAO
+from .dominio.dominios_web import normalize_domain
 
-ROOT = Path(__file__).resolve().parent.parent
+
+def raiz(ficheiro: str | Path = __file__) -> Path:
+    """Pasta do programa: a primeira, a subir, que tem o main.py (não depende de onde este módulo está)."""
+    for pasta in Path(ficheiro).resolve().parents:
+        if (pasta / "main.py").is_file():
+            return pasta
+    raise RuntimeError(f"Não encontrei a pasta do programa (main.py) a partir de {ficheiro}")
+
+
+ROOT = raiz()
 CONFIG_PATH = ROOT / "config.json"
 DATA_DIR = ROOT / "data"
 PROJECTS_DIR = DATA_DIR / "projetos"
@@ -15,17 +25,6 @@ PROMPTS_DIR = ROOT / "prompts"
 
 MOTORES = ("claude", "openai")
 NOMES_MOTOR = {"claude": "Claude", "openai": "Compatível OpenAI"}
-
-
-def normalize_domain(d: str) -> str:
-    d = (d or "").strip().lower()
-    for prefix in ("https://", "http://"):
-        if d.startswith(prefix):
-            d = d[len(prefix):]
-    d = d.split("/")[0].split(":")[0].split("?")[0]
-    if d.startswith("www."):
-        d = d[4:]
-    return d
 
 
 @dataclass

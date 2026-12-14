@@ -13,11 +13,12 @@ import shutil
 import sqlite3
 import time
 import uuid
-from dataclasses import dataclass
 from pathlib import Path
 
-from . import embeddings
+from .dominio import texto as embeddings
 from .config import PROJECTS_DIR
+from .dominio.modelos import NAO_ENCONTRADO, Projeto, today
+from .dominio.texto import norm_ref
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS projetos (
@@ -98,16 +99,6 @@ CREATE VIRTUAL TABLE IF NOT EXISTS referencias_fts USING fts5(
 SYNC_TABLES = ("projetos", "referencias", "rejeitadas", "pedidos", "comparacoes")
 REF_FIELDS = ("fornecedor", "marca", "referencia", "descricao", "datasheet", "preco", "data",
               "link", "confianca", "quantidade", "pedido_original", "motor")
-NAO_ENCONTRADO = "não encontrado"
-
-
-def norm_ref(ref: str) -> str:
-    """Normaliza um código para comparação (só letras/dígitos, maiúsculas)."""
-    return re.sub(r"[^0-9A-Z]", "", (ref or "").upper())
-
-
-def today() -> str:
-    return time.strftime("%Y-%m-%d")
 
 
 def _now2() -> tuple[float, float]:
@@ -133,17 +124,6 @@ _STOP = {"de", "do", "da", "dos", "das", "com", "para", "em", "e", "o", "a", "os
 
 def _ref_text(r: dict) -> str:
     return " ".join(str(r.get(k) or "") for k in ("referencia", "marca", "descricao", "pedido_original", "fornecedor"))
-
-
-@dataclass
-class Project:
-    id: str
-    nome: str
-    path: Path
-
-    @property
-    def db_path(self) -> Path:
-        return self.path / "projeto.db"
 
 
 class ProjectDB:
@@ -431,22 +411,22 @@ class ProjectStore:
     def valid_id(pid: str) -> bool:
         return bool(re.fullmatch(r"[0-9a-fA-F-]{8,64}", pid or ""))
 
-    def list(self) -> list[Project]:
+    def list(self) -> list[Projeto]:
         out = []
         for d in self.base.iterdir():
             if d.is_dir() and self.valid_id(d.name) and (d / "projeto.db").exists():
                 info = self.db(d.name).project_info()
-                out.append(Project(d.name, info["nome"] if info else d.name, d))
+                out.append(Projeto(d.name, info["nome"] if info else d.name, d))
         return sorted(out, key=lambda p: p.nome.lower())
 
-    def create(self, nome: str, pid: str | None = None) -> Project:
+    def create(self, nome: str, pid: str | None = None) -> Projeto:
         pid = pid or str(uuid.uuid4())
         if not self.valid_id(pid):
             raise ValueError("id de projeto inválido")
         path = self.base / pid
         path.mkdir(parents=True, exist_ok=True)
         self.db(pid).set_project(pid, nome)
-        return Project(pid, nome, path)
+        return Projeto(pid, nome, path)
 
     def exists(self, pid: str) -> bool:
         return self.valid_id(pid) and (self.base / pid / "projeto.db").exists()

@@ -70,7 +70,7 @@ def to_pdf(rows: list[dict], path: Path, titulo: str = "Referências") -> None:
     from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
     from xml.sax.saxutils import escape
 
-    from .db import today
+    from .dominio.modelos import today
 
     styles = getSampleStyleSheet()
     small = styles["BodyText"].clone("small", fontSize=7, leading=8.5)

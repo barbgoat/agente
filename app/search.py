@@ -19,14 +19,19 @@ from typing import Callable
 
 from . import prompts
 from .config import Config
-from .db import NAO_ENCONTRADO, ProjectStore, norm_ref, today
-from .catalogo import PENAL_OUTRA_MARCA, Catalogo, chave_marca
-from .extrator import as_written, candidate, page_candidates, rank_candidates, simplify_query
+from .db import ProjectStore
+from .dominio.modelos import NAO_ENCONTRADO, today
+from .dominio.texto import code_norm, looks_like_code, norm_ref, terms
+from .catalogo import Catalogo
+from .dominio.medidas import chave_marca, PENAL_OUTRA_MARCA, simplify_query
+from .dominio.regras import (candidate, EXTRACTION_SCHEMA, not_found, PHOTO_SCHEMA, postprocess, QUERIES_SCHEMA,
+                             rank_candidates)
+from .extrator import as_written, page_candidates
 from .fontes import fonte_para
-from .llm import Engine, Image, LLMError
-from .niveis import NIVEIS
-from .postprocess import EXTRACTION_SCHEMA, PHOTO_SCHEMA, QUERIES_SCHEMA, not_found, postprocess
-from .web import PAGINAS_EM_PARALELO, Page, WebSearcher, code_norm, looks_like_code, terms
+from .dominio.portas import Image, LLMError
+from .llm import Engine
+from .dominio.niveis import NIVEIS
+from .web import Page, PAGINAS_EM_PARALELO, WebSearcher
 
 Progress = Callable[[str], None]
 MAX_CONSULTAS = 5  # pedido original + até 4 termos gerados (incl. códigos prováveis, a confirmar no site)

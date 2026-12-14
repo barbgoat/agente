@@ -2,15 +2,15 @@
 from __future__ import annotations
 
 from ..config import MOTORES, Config
-from ..niveis import NIVEIS
-from .base import Image, LLMError, LLMProvider, LLMResult
+from ..dominio.niveis import NIVEIS
+from ..dominio.portas import Image, LLMError, LLMResult, MotorLLM
 from .claude import ClaudeProvider
 from .openai_compat import OpenAICompatProvider
 
-__all__ = ["Image", "LLMError", "LLMProvider", "LLMResult", "make_provider", "Engine", "outro_motor"]
+__all__ = ["make_provider", "Engine", "outro_motor"]
 
 
-def make_provider(cfg: Config, motor: str, api_key: str | None = None) -> LLMProvider:
+def make_provider(cfg: Config, motor: str, api_key: str | None = None) -> MotorLLM:
     if api_key is None:
         from ..secure_store import load_api_key
         api_key = load_api_key(motor)
@@ -30,7 +30,7 @@ def outro_motor(motor: str) -> str:
 class Engine:
     """Motor escolhido + fallback opcional para o outro motor (com aviso visível)."""
 
-    def __init__(self, primary: LLMProvider, secondary: LLMProvider | None = None, fallback: bool = False):
+    def __init__(self, primary: MotorLLM, secondary: MotorLLM | None = None, fallback: bool = False):
         self.primary = primary
         self.secondary = secondary
         self.fallback = fallback and secondary is not None

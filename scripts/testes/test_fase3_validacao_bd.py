@@ -4,7 +4,7 @@ import csv
 import pytest
 from openpyxl import load_workbook
 
-from app.db import NAO_ENCONTRADO
+from app.dominio.modelos import NAO_ENCONTRADO
 from app.export import export
 from app.llm import Engine
 from app.search import Searcher

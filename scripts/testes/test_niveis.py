@@ -17,9 +17,10 @@ import app.catalogo as catalogo_mod  # noqa: E402
 import app.llm.openai_compat as oc  # noqa: E402
 import app.search as search_mod  # noqa: E402
 from app.config import ClaudeConfig, Config, OpenAIConfig  # noqa: E402
-from app.llm import Engine, Image, LLMError, make_provider  # noqa: E402
+from app.dominio.portas import Image, LLMError  # noqa: E402
+from app.llm import Engine, make_provider  # noqa: E402
 from app.llm.claude import ClaudeProvider  # noqa: E402
-from app.niveis import NIVEIS  # noqa: E402
+from app.dominio.niveis import NIVEIS  # noqa: E402
 from app.search import Searcher  # noqa: E402
 from app.ui.main_window import MainWindow  # noqa: E402
 from app.ui.project_view import ProjectView  # noqa: E402

@@ -7,14 +7,14 @@ from __future__ import annotations
 
 from ..config import Site
 from ..web import WebSearcher
-from .base import EntradaCatalogo, Fonte, Produto
+from .base import Fonte
 from .sonepar import Sonepar
 
 MODULOS: dict[str, type[Fonte]] = {
     "loja.sonepar.pt": Sonepar,
 }
 
-__all__ = ["EntradaCatalogo", "Fonte", "Produto", "MODULOS", "fonte_para"]
+__all__ = ["Fonte", "MODULOS", "fonte_para"]
 
 
 def fonte_para(site: Site, web: WebSearcher) -> Fonte:

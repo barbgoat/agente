@@ -23,153 +23,15 @@ from pathlib import Path
 from typing import Iterable
 
 from ..config import DATA_DIR
-from ..embeddings import normalize_text
+from ..dominio.medidas import (_variantes, _variantes_sem_virgula, chave_marca, MARCAS_COMUNS, PENAL_OUTRA_MARCA,
+                               PESO_MARCA_DESCONHECIDA, pontuar, ref_norm, termos_de, tokens)
 
 CATALOGOS_DIR = DATA_DIR / "catalogos"
 MAX_IDADE_DIAS = 7
 VERSAO_TERMOS = "4"  # muda quando a forma de partir os nomes em termos muda: obriga a refazer o índice
 
-# marcas do ramo (além das que as listagens mostram): se o pedido nomeia uma, as outras marcas descem
-MARCAS_COMUNS = frozenset((
-    "abb", "schneider", "hager", "legrand", "siemens", "efapel", "nexans", "prysmian", "omron", "phoenix",
-    "finder", "weidmuller", "sick", "festo", "smc", "parker", "camozzi", "norgren", "eaton", "ifm", "pepperl",
-    "chint", "gewiss", "simon", "jung", "niessen", "wago", "ledvance", "philips", "osram", "lovato", "socomec",
-    "fluke", "rittal", "obo", "unex", "aiscan", "solera", "bticino", "delta", "danfoss", "mitsubishi",
-    "mean", "top",  # Mean Well, Top Cable
-))
-PENAL_OUTRA_MARCA = 0.35        # marca conhecida e diferente da pedida
-PESO_MARCA_DESCONHECIDA = 0.9   # ainda não se sabe a marca: não se castiga, mas fica abaixo das certas
-
 # estado de cada produto no índice
 DESCONHECIDO, EXISTE, INEXISTENTE = 0, 1, -1
-
-# abreviaturas usadas pelas lojas (o pedido "disjuntor" também encontra "disj")
-SINONIMOS: dict[str, tuple[str, ...]] = {
-    "disjuntor": ("disj", "disjunt", "mcb"),
-    "diferencial": ("dif", "difer", "rccb"),
-    "interruptor": ("int", "interr"),
-    "contactor": ("contator", "cont", "contact"),
-    "contator": ("contactor", "cont"),
-    "rele": ("relé", "reles", "relay"),
-    "tomada": ("tom",),
-    "cabo": ("cab", "fio"),
-    "fio": ("cabo", "condutor"),  # as lojas chamam "cabo" e "fio" ao mesmo condutor (ex: H07V-K)
-    "caixa": ("cx",),
-    "tubo": ("tub",),
-    "valvula": ("valv", "electrovalvula", "eletrovalvula"),
-    "fusivel": ("fus", "fusiveis"),
-    "transformador": ("transf", "trafo"),
-    "terminal": ("term",),
-    "branco": ("br", "bco"),
-    "preto": ("pr", "pto"),
-    "cinzento": ("cinz", "cz"),
-    # corrente contínua / alternada: as lojas portuguesas escrevem "24Vcc" e "230Vca"
-    "dc": ("cc",), "cc": ("dc",), "ac": ("ca",), "ca": ("ac",),
-}
-_UNIT = r"(?:mm2|mm|cm|kva|kv|kw|ka|ma|va|v|w|a|p|m|pol|bar|hz|na|nf|no|nc)"
-_JUNTA = re.compile(rf"(\d+(?:[.,]\d+)?)\s+({_UNIT})\b")
-# secção de cabos: "3G2,5", "3 x 2.5 mm2" -> "3g25" (os endereços das lojas tiram a vírgula: "3g25")
-_CONDUTOR = re.compile(r"\b(\d{1,2})\s*([xg])\s*(\d{1,3})(?:[.,](\d{1,2}))?(?:\s*mm2)?\b")
-_KV = re.compile(r"\b0[.,]?6\s*/\s*1\s*kv\b")             # "0,6/1kV" -> "061kv" (como no endereço)
-_TOKEN = re.compile(rf"\d{{1,2}}[xg]\d+\b|\d+(?:[.,]\d+)?{_UNIT}?\b|[a-z]+\d[a-z0-9]*|[a-z]{{2,}}")
-_CURVA = re.compile(r"\bcurva\s+([a-dkz])\b")          # "curva c" -> "curvac" (a letra conta)
-_TIPO = re.compile(r"\btipo\s+(ac|a|f|b|s|g)\b")         # diferencial "tipo a" -> "tipoa" (a letra conta)
-_CLASSE = re.compile(r"(curva|tipo)(ac|[a-dfgksz])$")
-_TENSAO = re.compile(r"(\d)\s*v\s*(dc|cc|ac|ca)\b")   # "24 vdc", "24vcc" -> "24v dc", "24v cc"
-_DECIMAL = re.compile(rf"(\d+)\.(\d+)({_UNIT})?")
-# designações de cabo: "H07V-K", "h05vv f", "RV-K", "RZ1-K" -> um termo só ("h07vk"): a letra final conta
-_CABO_HAR = re.compile(r"\b([a-z]\d{2}[a-z]{1,4})[\s-]([a-z])\b")
-_CABO_NAC = re.compile(r"\b(rv|xv|vv|rz1|lsvav|xg|rvfv)[\s-]([kfur])\b")
-
-
-def tokens(texto: str) -> list[str]:
-    """Termos de pesquisa: palavras (sem acentos) e medidas com unidade juntas ("16 A" -> "16a")."""
-    t = normalize_text(texto.replace("-", " ")).replace("+", " ")
-    t = _CABO_NAC.sub(r"\1\2", _CABO_HAR.sub(r"\1\2", t))
-    t = _KV.sub("061kv", t)
-    t = _CONDUTOR.sub(lambda m: f"{m[1]}{m[2]}{m[3]}{m[4] or ''}", t)
-    t = _CURVA.sub(r"curva\1", t)
-    t = _TIPO.sub(r"tipo\1", t)
-    t = _TENSAO.sub(r"\1v \2", t)
-    t = _JUNTA.sub(r"\1\2", t)
-    out = []
-    for w in _TOKEN.findall(t):
-        w = w.replace(",", ".")
-        if w not in out:
-            out.append(w)
-    return out
-
-
-def _unidade(tok: str) -> str | None:
-    m = re.fullmatch(rf"\d+(?:\.\d+)?({_UNIT})", tok)
-    return m.group(1) if m else None
-
-
-PESO_SEM_VIRGULA = 0.6  # "2,5" encontrado como "25" num nome tirado do endereço: pode ser 2,5 ou 25
-
-
-def _variantes(tok: str) -> tuple[str, ...]:
-    """Formas que contam como o mesmo termo, em qualquer nome."""
-    base = (tok,) + SINONIMOS.get(tok, ())
-    m = re.fullmatch(r"(\d+(?:\.\d+)?)mm2", tok)
-    if m:  # secções: as lojas escrevem muitas vezes "H07V-K 2,5" ou "FV 25", sem "mm2"
-        base += (m[1],)
-    return tuple(dict.fromkeys(base))
-
-
-def _variantes_sem_virgula(tok: str) -> tuple[str, ...]:
-    """"2.5mm2" -> "25mm2", "25": só valem em nomes tirados do endereço, onde a vírgula se perdeu."""
-    m = _DECIMAL.fullmatch(tok)
-    return (m[1] + m[2] + (m[3] or ""), m[1] + m[2]) if m else ()
-
-
-def _tem(prod_toks: set[str], variantes) -> bool:
-    return any(v in prod_toks or (len(v) >= 4 and not v[0].isdigit() and not _CLASSE.fullmatch(v)
-                                  and any(p.startswith(v) for p in prod_toks))
-               for v in variantes)  # "tipoa" não é o início de "tipoac": as classes comparam-se inteiras
-
-
-def pontuar(pedido_toks: list[str], prod_toks: set[str], so_endereco: bool = True) -> float:
-    """0..1: cobertura dos termos do pedido (medidas valem o dobro); medidas diferentes penalizam.
-    so_endereco: o nome do produto veio só do endereço (sem vírgulas): "2,5" pode lá estar como "25".
-    Com o nome completo da loja, 2,5 e 25 são medidas diferentes."""
-    if not pedido_toks:
-        return 0.0
-    total = ganho = 0.0
-    penal = 1.0
-    unidades_prod = {_unidade(t) for t in prod_toks} - {None}
-    for t in pedido_toks:
-        peso = 2.0 if _unidade(t) else 1.0
-        total += peso
-        if _tem(prod_toks, _variantes(t)):
-            ganho += peso
-        elif so_endereco and _tem(prod_toks, _variantes_sem_virgula(t)):
-            ganho += peso * PESO_SEM_VIRGULA
-        elif _unidade(t) and _unidade(t) in unidades_prod:
-            penal *= 0.5  # pediu 40a e o produto diz 25a: provavelmente não é este
-        elif _CLASSE.fullmatch(t) and any(_CLASSE.fullmatch(p) and p.startswith(_CLASSE.fullmatch(t)[1])
-                                          for p in prod_toks):
-            penal *= 0.5  # pediu curva C e o produto é curva D; tipo A e o produto é tipo AC
-    return ganho / total * penal
-
-
-def ref_norm(ref: str | None) -> str:
-    return re.sub(r"[^0-9a-z]", "", (ref or "").lower())
-
-
-def chave_marca(marca: str | None) -> str:
-    """"Schneider Electric" -> "schneider", "Phoenix Contact" -> "phoenix" (o 1.º termo identifica a marca)."""
-    t = tokens(marca or "")
-    return t[0] if t else ""
-
-
-def termos_de(nome: str, nome_curto: str = "", marca: str = "", categoria: str = "", referencia: str = "") -> str:
-    toks = tokens(f"{nome} {nome_curto} {marca or ''} {categoria or ''} {referencia or ''}")
-    rn = ref_norm(referencia)
-    if rn and rn not in toks:
-        toks.append(rn)
-    return " ".join(toks)
-
 
 _COLUNAS = {"nome_curto": "TEXT", "referencia": "TEXT", "ref_norm": "TEXT", "cat": "TEXT",
             "estado": "INTEGER DEFAULT 0", "visto": "REAL"}

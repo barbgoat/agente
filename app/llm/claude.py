@@ -10,7 +10,8 @@ import time
 from typing import TYPE_CHECKING
 
 from ..config import ClaudeConfig
-from .base import Image, LLMError, LLMProvider, LLMResult, parse_json_text
+from ..dominio.portas import Image, LLMError, LLMResult, MotorLLM
+from .base import parse_json_text
 
 if TYPE_CHECKING:
     import anthropic
@@ -20,7 +21,7 @@ if TYPE_CHECKING:
 _FALLBACK_MODELS = ("claude-opus-5-5", "claude-sonnet-5-5", "claude-opus-5", "claude-fable-5-2", "claude-fable-5-1")
 
 
-class ClaudeProvider(LLMProvider):
+class ClaudeProvider(MotorLLM):
     motor = "claude"
     nome = "Claude"
 

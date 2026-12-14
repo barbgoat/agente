@@ -7,8 +7,7 @@ import pytest  # noqa: E402
 from PySide6.QtCore import Qt  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
-from app.catalogo import pontuar, tokens  # noqa: E402
-from app.extrator import simplify_query  # noqa: E402
+from app.dominio.medidas import pontuar, simplify_query, tokens  # noqa: E402
 from app.familias import (AUTOMACAO, ELETRICO, FAMILIAS, MARCA, MAX_PESQUISAS, MEDIDAS, PNEUMATICO, REQUISITOS,  # noqa: E402
                           compor, compor_livre, familia, familias_dos_tipos, total)
 from app.ui.pesquisa_guiada import TODOS, PainelGuiado  # noqa: E402
@@ -93,7 +92,7 @@ def test_panel_brands_join_free_text_and_limit(qapp):
 
 
 def test_every_brand_in_the_panel_is_recognized_by_the_index():
-    from app.catalogo import MARCAS_COMUNS, chave_marca
+    from app.dominio.medidas import chave_marca, MARCAS_COMUNS
     from app.familias import MARCAS_POR_TIPO
     marcas = {m for f in FAMILIAS for g in f.grupos if g.secao == MARCA for m in g.opcoes}
     marcas |= {m for v in MARCAS_POR_TIPO.values() for m in v}
@@ -102,7 +101,7 @@ def test_every_brand_in_the_panel_is_recognized_by_the_index():
 
 def test_named_brand_pushes_other_brands_down(tmp_path):
     from app.catalogo import Catalogo
-    from app.fontes.base import EntradaCatalogo
+    from app.dominio.modelos import EntradaCatalogo
     cat = Catalogo("loja.teste", tmp_path)
     cat.substituir([EntradaCatalogo("https://x/a_1", "contactor 3P 9A 24VDC", "1", marca="Hager"),
                     EntradaCatalogo("https://x/b_2", "contactor TeSys D 3P 9A 24VDC", "2", marca="Schneider Electric")])
@@ -114,7 +113,7 @@ def test_named_brand_pushes_other_brands_down(tmp_path):
 
 def test_unknown_brand_is_neutral_not_punished(tmp_path):
     from app.catalogo import Catalogo
-    from app.fontes.base import EntradaCatalogo
+    from app.dominio.modelos import EntradaCatalogo
     cat = Catalogo("loja.teste", tmp_path)
     cat.substituir([EntradaCatalogo("https://x/a_1", "mcn116 disj 6ka 1p 16a curva c", "1"),     # marca por saber
                     EntradaCatalogo("https://x/b_2", "Disjuntor 16 A, curva C, 1p", "2", marca="ABB")])
