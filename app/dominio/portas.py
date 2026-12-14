@@ -322,7 +322,7 @@ class Ligacoes:
 
 
 class Chaves(Protocol):
-    """Chaves dos motores, guardadas encriptadas."""
+    """Chaves dos motores e token da rede local ("partilha"), guardados encriptados."""
 
     def load_api_key(self, motor: str) -> str | None: ...
 

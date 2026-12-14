@@ -65,6 +65,7 @@ def main() -> int:
     logs.apanhar_excecoes()
 
     # só agora: carregar a interface demora alguns segundos, e um segundo clique não precisa dela
+    from app.infra import segredos
     from app.infra.config import Config
     from app.dados.projeto_db import ProjectStore
     from app.ui import theme
@@ -72,6 +73,7 @@ def main() -> int:
     if ICON.exists():
         app.setWindowIcon(QIcon(str(ICON)))
     cfg = Config.load()
+    segredos.abrir_token(cfg)
     store = ProjectStore()
     w = nova_janela(cfg, store)
     w.abrir()  # maximizada, a ocupar o ecrã todo (F11: ecrã inteiro sem barras)

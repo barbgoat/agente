@@ -361,14 +361,21 @@ class SettingsDialog(QDialog):
         self.s_port.setValue(self.cfg.sync.port)
         self.s_token = QLineEdit(self.cfg.sync.token)
         self.s_token.setPlaceholderText("palavra-passe igual em todos os PCs")
+        self.s_token.setEchoMode(QLineEdit.Password)
+        mostrar = QCheckBox("Mostrar")
+        mostrar.toggled.connect(lambda on: self.s_token.setEchoMode(QLineEdit.Normal if on else QLineEdit.Password))
+        linha_token = QHBoxLayout()
+        linha_token.addWidget(self.s_token, 1)
+        linha_token.addWidget(mostrar)
         self.s_int = QSpinBox()
         self.s_int.setRange(10, 3600)
         self.s_int.setValue(self.cfg.sync.interval_s)
         f.addRow(self.s_on)
-        f.addRow("Token partilhado:", self.s_token)
+        f.addRow("Token partilhado:", linha_token)
         f.addRow("Porta:", self.s_port)
         f.addRow("Intervalo (s):", self.s_int)
-        f.addRow(QLabel("Os PCs encontram-se automaticamente (mDNS). Sem servidor central e sem cloud.\n"
+        f.addRow(QLabel("O token fica encriptado neste PC. Use Mostrar para o copiar para outro PC.\n"
+                        "Os PCs encontram-se automaticamente (mDNS). Sem servidor central e sem cloud.\n"
                         "A firewall do Windows pode pedir autorização na primeira vez."))
         return w
 

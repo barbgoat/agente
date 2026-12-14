@@ -490,7 +490,10 @@ class MainWindow(QMainWindow):
     def open_settings(self, aba: int = 0) -> None:
         dlg = SettingsDialog(self.definicoes, self, aba)
         if dlg.exec():
-            self.definicoes.guardar(dlg.cfg)
+            try:
+                self.definicoes.guardar(dlg.cfg)
+            except OSError as e:
+                QMessageBox.warning(self, "Definições", f"Não consegui guardar tudo: {e}")
             self._fill_engines()
             self.restart_sync()
 

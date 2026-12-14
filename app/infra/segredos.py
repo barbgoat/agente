@@ -1,4 +1,4 @@
-"""Guarda a chave da API localmente, encriptada.
+"""Guarda as chaves das APIs e o token da rede local neste PC, encriptados.
 
 Windows: DPAPI (CryptProtectData), ligada à conta do utilizador do Windows -
 só esse utilizador, nesta máquina, consegue desencriptar.
@@ -7,12 +7,15 @@ Outros sistemas: Fernet (cryptography) com chave local em ficheiro com permissõ
 from __future__ import annotations
 
 import base64
+import logging
 import os
 import sys
 from pathlib import Path
 
-from .config import DATA_DIR
+from .config import Config, DATA_DIR
 
+log = logging.getLogger(__name__)
+PARTILHA = "partilha"  # o token da rede local guarda-se como as chaves dos motores, em chave_partilha.bin
 _ENTROPY = b"pesquisa-referencias-material-eletrico"
 
 
@@ -71,7 +74,7 @@ else:
 
 
 def key_path(motor: str) -> Path:
-    if motor not in ("claude", "openai"):
+    if motor not in ("claude", "openai", PARTILHA):
         raise ValueError("motor desconhecido")
     return DATA_DIR / f"chave_{motor}.bin"
 
@@ -101,3 +104,19 @@ def delete_api_key(motor: str, path: Path | None = None) -> None:
     path = path or key_path(motor)
     if path.exists():
         path.unlink()
+
+
+def abrir_token(cfg: Config) -> None:
+    """Põe em cfg o token da rede local. Se ainda estiver escrito no config.json (versões antigas, ou posto lá à
+    mão), passa-o para o ficheiro encriptado e tira-o de lá."""
+    if cfg.sync.token:
+        try:
+            save_api_key(PARTILHA, cfg.sync.token)
+            cfg.save()
+            log.info("token da rede local passado do config.json para o ficheiro encriptado")
+        except (OSError, ValueError) as e:
+            log.error("não consegui encriptar o token da rede local: %s", type(e).__name__)
+        return
+    cfg.sync.token = load_api_key(PARTILHA) or ""
+    if cfg.sync.enabled and not cfg.sync.token:
+        log.warning("rede local ligada, mas sem token que se consiga ler")

@@ -13,10 +13,23 @@ class ServicoDefinicoes:
     def __init__(self, cfg: DefinicoesPrograma, ligacoes: LigacoesDefinicoes):
         self.cfg = cfg
         self.lig = ligacoes
+        self._token_guardado = cfg.sync.token
 
     def guardar(self, cfg: DefinicoesPrograma) -> None:
         self.cfg = cfg
         self.cfg.save()
+        self._guardar_token()
+
+    def _guardar_token(self) -> None:
+        """O token da rede local fica encriptado, como as chaves; o config.json nunca o leva."""
+        token = self.cfg.sync.token
+        if token == self._token_guardado:
+            return
+        if token:
+            self.lig.chaves.save_api_key("partilha", token)
+        else:
+            self.lig.chaves.delete_api_key("partilha")
+        self._token_guardado = token
 
     def mudar_nivel(self, nivel: str) -> None:
         self.cfg.nivel = nivel

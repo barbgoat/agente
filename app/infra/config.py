@@ -60,7 +60,7 @@ class WebConfig:
 class SyncConfig:
     enabled: bool = False
     port: int = 47800
-    token: str = ""
+    token: str = field(default="", repr=False)  # fica encriptado à parte (segredos.py), nunca no config.json
     interval_s: int = 60
 
 
@@ -111,4 +111,6 @@ class Config:
         return cfg
 
     def save(self, path: Path = CONFIG_PATH) -> None:
-        Path(path).write_text(json.dumps(asdict(self), indent=2, ensure_ascii=False), encoding="utf-8")
+        dados = asdict(self)
+        dados["sync"]["token"] = ""  # este ficheiro vai para o Git: o token guarda-se encriptado (segredos.py)
+        Path(path).write_text(json.dumps(dados, indent=2, ensure_ascii=False), encoding="utf-8")

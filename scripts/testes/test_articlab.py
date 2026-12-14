@@ -8,6 +8,8 @@ Correr:  scripts\\correr_testes.bat            todos
 from __future__ import annotations
 
 import ast
+import base64
+import copy
 import csv
 import json
 import logging
@@ -32,8 +34,8 @@ import httpx
 import httpx2
 import pytest
 from PySide6.QtCore import QPoint, Qt
-from PySide6.QtWidgets import (QAbstractButton, QApplication, QComboBox, QDialog, QLineEdit, QMessageBox, QPushButton,
-                               QToolButton, QWidget)
+from PySide6.QtWidgets import (QAbstractButton, QApplication, QCheckBox, QComboBox, QDialog, QLineEdit, QMessageBox,
+                               QPushButton, QToolButton, QWidget)
 from openpyxl import load_workbook
 
 import app.dados.catalogo_db as catalogo_mod
@@ -58,7 +60,7 @@ from app.fontes.base import Fonte
 from app.fontes.leitor import clean_query, WebSearcher
 from app.fontes.registo import fonte_para, MODULOS
 from app.fontes.sonepar import Sonepar
-from app.infra import config, logs
+from app.infra import config, logs, segredos
 from app.infra.config import ClaudeConfig, Config, OpenAIConfig, SyncConfig
 from app.infra.http import BlockedURL
 from app.llm import prompts
@@ -92,7 +94,8 @@ ALLOWED = ["fornecedor1.pt", "fabricante2.com"]
 
 @pytest.fixture(autouse=True)
 def config_verdadeira_intocada(tmp_path, monkeypatch):
-    """Nenhum teste grava no config.json do programa (ex: ao mudar de nível na janela)."""
+    """Nenhum teste grava no config.json do programa (ex: ao mudar de nível na janela), nem lê ou grava as chaves."""
+    monkeypatch.setattr(segredos, "DATA_DIR", tmp_path / "chaves")
     gravar = Config.save
     monkeypatch.setattr(Config, "save", lambda self, path=tmp_path / "config.json": gravar(self, path))
 
@@ -870,6 +873,73 @@ def test_fase6_sync__no_token_no_sync(tmp_path):
                       use_mdns=False)
     with pytest.raises(ValueError):
         svc.start()
+
+
+TOKEN = "palavra-passe-da-obra"
+
+
+@pytest.fixture
+def cfg_com_token(tmp_path, monkeypatch):
+    """config.json de uma versão antiga, com o token em claro: devolve (ficheiro, definições lidas)."""
+    f = tmp_path / "config.json"
+    f.write_text(json.dumps({"sync": {"enabled": True, "port": 47801, "token": TOKEN}}), encoding="utf-8")
+    return f, Config.load(f)
+
+
+def test_fase6_sync__token_em_claro_passa_para_o_ficheiro_encriptado(cfg_com_token):
+    f, cfg = cfg_com_token
+    segredos.abrir_token(cfg)
+    assert cfg.sync.token == TOKEN and TOKEN not in f.read_text(encoding="utf-8")
+    cifrado = segredos.key_path("partilha").read_bytes()
+    assert TOKEN.encode() not in cifrado and TOKEN.encode() not in base64.b64decode(cifrado)
+    outra_vez = Config.load(f)  # arranque seguinte
+    assert outra_vez.sync.token == "" and (outra_vez.sync.enabled, outra_vez.sync.port) == (True, 47801)
+    segredos.abrir_token(outra_vez)
+    assert outra_vez.sync.token == TOKEN
+
+
+def test_fase6_sync__sem_conseguir_encriptar_o_token_nao_se_perde(cfg_com_token, monkeypatch):
+    def falha(*a):
+        raise OSError("DPAPI falhou")
+    monkeypatch.setattr(segredos, "_encrypt", falha)
+    f, cfg = cfg_com_token
+    segredos.abrir_token(cfg)
+    assert cfg.sync.token == TOKEN and Config.load(f).sync.token == TOKEN
+
+
+def test_fase6_sync__token_nunca_vai_para_o_config_nem_para_o_texto_das_definicoes(tmp_path):
+    cfg = Config(sync=SyncConfig(enabled=True, token=TOKEN))
+    cfg.save(tmp_path / "c.json")
+    assert TOKEN not in (tmp_path / "c.json").read_text(encoding="utf-8") and TOKEN not in repr(cfg)
+    assert cfg.sync.token == TOKEN  # continua a servir enquanto o programa está aberto
+
+
+def test_fase6_sync__guardar_nas_definicoes_encripta_muda_e_apaga_o_token():
+    s = definicoes(Config())
+    for token in (TOKEN, "outra-palavra"):
+        novo = copy.deepcopy(s.cfg)
+        novo.sync.token = token
+        s.guardar(novo)
+        assert segredos.load_api_key("partilha") == token
+    s.mudar_nivel("low")  # guardar outra coisa não mexe no token
+    assert segredos.load_api_key("partilha") == "outra-palavra"
+    novo = copy.deepcopy(s.cfg)
+    novo.sync.token = ""
+    s.guardar(novo)
+    assert not segredos.key_path("partilha").exists()
+
+
+def test_fase6_sync__campo_do_token_tapado_ate_se_pedir(qapp):
+    d = SettingsDialog(definicoes(Config(sync=SyncConfig(token=TOKEN))))
+    assert d.s_token.echoMode() == QLineEdit.Password and d.s_token.text() == TOKEN
+    (mostrar,) = [c for c in d.findChildren(QCheckBox) if c.text() == "Mostrar"]
+    mostrar.click()
+    assert d.s_token.echoMode() == QLineEdit.Normal
+    mostrar.click()
+    assert d.s_token.echoMode() == QLineEdit.Password
+    d._collect()
+    assert d.cfg.sync.token == TOKEN
+    d.deleteLater()
 
 
 # ====================================================================================================================

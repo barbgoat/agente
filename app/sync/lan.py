@@ -4,7 +4,7 @@
 - Cada PC tem a sua cópia de todas as bases de projeto e expõe um pequeno servidor HTTP.
 - Cada PC puxa dos pares as linhas alteradas desde a última sincronização (cursor = changed_at
   no relógio do par) e aplica-as com last-writer-wins (updated_at). Sem servidor central, sem cloud.
-- Autenticação: token partilhado (config.sync.token) - cada pedido leva um HMAC com hora,
+- Autenticação: token partilhado (cfg.sync.token, guardado encriptado) - cada pedido leva um HMAC com hora,
   e o token nunca circula na rede. Sem token configurado, a sincronização não arranca.
 """
 from __future__ import annotations

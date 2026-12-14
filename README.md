@@ -45,7 +45,8 @@ Primeira utilização: menu **Definições** (em cima, à esquerda, ou `Ctrl+,`)
      mais certeiros (termos de pesquisa melhores e escolha do produto certo).
 2. **Sites permitidos**: um domínio por linha. Deixe o URL de pesquisa vazio para detetar sozinho, ou
    indique-o com `{q}` (ex: `https://www.efapel.pt/pesquisa?q={q}`). Use **Testar site selecionado**.
-3. **Rede local** (opcional): ligue e ponha o mesmo token em todos os PCs.
+3. **Rede local** (opcional): ligue e ponha o mesmo token em todos os PCs. O token fica encriptado em
+   `data\chave_partilha.bin`, como as chaves; nunca vai para o `config.json`, que está no Git.
 
 ## Níveis de pesquisa: LOW, MEDIUM, HIGH
 
@@ -144,7 +145,7 @@ Cada parte é um módulo independente; a pesquisa só os coordena. Dependências
 | `app/dominio/niveis.py` | O que muda em LOW, MEDIUM e HIGH (só dados: para afinar um nível basta mexer aqui). |
 | `app/servicos/pesquisa.py` | Coordena: base local → catálogo/site → (motor) → resultados. |
 | `app/dados/projeto_db.py` | Base de dados de cada projeto. |
-| `app/infra/config.py`, `segredos.py` | Definições (`config.json`) e chaves encriptadas. |
+| `app/infra/config.py`, `segredos.py` | Definições (`config.json`) e, encriptados, as chaves e o token da rede local. |
 | `app/infra/logs.py` | Registo de erros e métricas: ficheiro, máscara de chaves e exceções não tratadas. |
 | `app/servicos/projetos.py` | Projetos: listar, criar, mudar o nome, apagar e chegar aos dados de cada um. |
 | `app/servicos/definicoes.py` | Guardar definições e chaves, escolher o motor, testes de ligação e rede local. |
@@ -189,7 +190,7 @@ scripts\correr_testes.bat ui         # só os que têm "ui" no nome (ver as áre
 scripts\correr_testes.bat -x         # para no primeiro erro (aceita opções do pytest)
 ```
 
-342 testes, todos em `scripts\testes\test_articlab.py`, com os sites e motores falsos que usam. O ficheiro está dividido
+347 testes, todos em `scripts\testes\test_articlab.py`, com os sites e motores falsos que usam. O ficheiro está dividido
 por áreas, e o nome de cada teste começa pela área (`test_<área>__…`), por isso `correr_testes.bat niveis` corre só essa:
 
 | Área | Testa |
