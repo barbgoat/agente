@@ -1,10 +1,12 @@
 """Pipeline de pesquisa (igual para todos os motores):
 
 1. base de dados local (FTS5 + embeddings) - sempre primeiro, sem IA;
-2. motor de IA gera termos de pesquisa;
+2. motor de IA gera termos de pesquisa (exceto no nível LOW), enquanto a app já pesquisa o pedido nos sites;
 3. a app pesquisa nos sites permitidos e lê as páginas de produto;
 4. motor de IA escolhe as referências, citando a fonte;
 5. validação anti-invenção (postprocess).
+
+O nível escolhido (niveis.py) decide quanto esforço se põe em cada passo.
 """
 from __future__ import annotations
 
@@ -22,14 +24,15 @@ from .catalogo import PENAL_OUTRA_MARCA, Catalogo, chave_marca
 from .extrator import as_written, candidate, page_candidates, rank_candidates, simplify_query
 from .fontes import fonte_para
 from .llm import Engine, Image, LLMError
+from .niveis import NIVEIS
 from .postprocess import EXTRACTION_SCHEMA, PHOTO_SCHEMA, QUERIES_SCHEMA, not_found, postprocess
-from .web import Page, WebSearcher, code_norm, looks_like_code, terms
+from .web import PAGINAS_EM_PARALELO, Page, WebSearcher, code_norm, looks_like_code, terms
 
 Progress = Callable[[str], None]
 MAX_CONSULTAS = 5  # pedido original + até 4 termos gerados (incl. códigos prováveis, a confirmar no site)
 ORCAMENTO_LISTAGENS_S = 8.0  # tempo máximo, por pesquisa, a completar o índice com as listagens do site
+ORCAMENTO_FUNDO_S = 20.0  # idem, em segundo plano, depois de mostrar os resultados
 CATEGORIAS_POR_PESQUISA = 3
-PAGINAS_EM_PARALELO = 3
 
 
 def _seguro(fn, *a):
@@ -75,6 +78,9 @@ class Searcher:
         self.db = store.db(project_id)
         self.web = web or WebSearcher(cfg)
         self.progress = progress or (lambda m: None)
+        self.nivel = NIVEIS[cfg.nivel]
+        self.paginas = cfg.web.paginas_por_site * self.nivel.vezes_paginas
+        self._por_completar: list[tuple] = []  # (fonte, catálogo, categorias) a completar depois de responder
 
     # ------------------------------------------------------------------ local
     def local_candidates(self, pedido: str) -> list[dict]:
@@ -116,24 +122,29 @@ class Searcher:
                     res.avisos.append(f"{fonte.dominio}: não consegui atualizar o catálogo; usei o anterior.")
         return cat
 
-    def _completar(self, fonte, cat: Catalogo, hits: list[dict]) -> bool:
-        """Lê as listagens das categorias dos melhores candidatos (nome completo, marca e referência do
-        fabricante), dentro de um tempo limite. O que ficar por ler continua na próxima pesquisa."""
-        cats = []
+    @staticmethod
+    def _categorias(fonte, hits: list[dict]) -> dict[str, str]:
+        """Categorias dos melhores candidatos {código: nome}, pela ordem deles."""
+        cats: dict[str, str] = {}
         for h in hits:
             c = h.get("cat") or fonte.categoria_de(h["url"])
-            if c and c not in cats:
-                cats.append(c)
-        fim = time.monotonic() + ORCAMENTO_LISTAGENS_S
+            if c and (c not in cats or cats[c] == c):
+                cats[c] = h.get("categoria") or c
+        return dict(list(cats.items())[:CATEGORIAS_POR_PESQUISA])
+
+    @staticmethod
+    def _completar(fonte, cat: Catalogo, cats: dict[str, str], fim: float, progress: Progress,
+                   parar: threading.Event) -> bool:
+        """Lê as listagens destas categorias (nome completo, marca e referência do fabricante) até à hora fim
+        (time.monotonic). O que ficar por ler continua na próxima pesquisa."""
         mudou = False
         with ThreadPoolExecutor(PAGINAS_EM_PARALELO) as ex:
-            for c in cats[:CATEGORIAS_POR_PESQUISA]:
-                nome = next((h.get("categoria") for h in hits if h.get("cat") == c and h.get("categoria")), c)
-                while time.monotonic() < fim:
+            for c, nome in cats.items():
+                while time.monotonic() < fim and not parar.is_set():
                     pag = cat.proxima_pagina(c)
                     if pag is None:
                         break
-                    self.progress(f"A completar o catálogo de {fonte.dominio} ({nome}, página {pag})…")
+                    progress(f"A completar o catálogo de {fonte.dominio} ({nome}, página {pag})…")
                     paginas = list(range(pag, pag + PAGINAS_EM_PARALELO))
                     futuros = [ex.submit(fonte.listar_categoria, c, n) for n in paginas]
                     acabou = False
@@ -152,36 +163,51 @@ class Searcher:
                         break  # falha: não insiste nesta categoria nesta pesquisa
         return mudou
 
+    def completar_catalogo(self, parar: threading.Event) -> None:
+        """Depois de mostrar os resultados, em segundo plano: completa o catálogo nas categorias das pesquisas feitas,
+        para as próximas. Pára quando `parar` for ligado (ex: começou outra pesquisa)."""
+        fim = time.monotonic() + ORCAMENTO_FUNDO_S
+        while self._por_completar and not parar.is_set():
+            fonte, cat, cats = self._por_completar.pop(0)
+            try:
+                self._completar(fonte, cat, cats, fim, lambda m: None, parar)
+            except Exception:  # o índice continua a servir tal como estava
+                pass
+
     def _catalog_hits(self, fonte, cat: Catalogo, termos: str, limite: int) -> list[dict]:
-        """Melhores produtos do índice; antes, completa o índice nas categorias deles (se a fonte souber)."""
+        """Melhores produtos do índice. Se a fonte souber listar categorias, completa o índice nas categorias deles:
+        já (nível HIGH) ou depois de responder."""
         hits = cat.pesquisar(termos, limite=max(limite, 10))
         if hits and fonte.tem_listagens:
+            cats = self._categorias(fonte, hits)
+            if not self.nivel.catalogo_antes:
+                self._por_completar.append((fonte, cat, cats))
+                return hits[:limite]
             try:
-                if self._completar(fonte, cat, hits):
+                if self._completar(fonte, cat, cats, time.monotonic() + ORCAMENTO_LISTAGENS_S, self.progress,
+                                   threading.Event()):
                     hits = cat.pesquisar(termos, limite=max(limite, 10))
             except Exception:  # o índice continua a servir tal como estava
                 pass
         return hits[:limite]
 
-    def _catalog_pages(self, pedido: str, res: "ItemResult", ja: list[str]) -> list[Page]:
+    def _catalog_pages(self, pedido: str, res: "ItemResult") -> list[Page]:
         """Páginas dos melhores produtos do catálogo de cada site (fontes extra para o motor)."""
         termos = simplify_query(pedido)
         if looks_like_code(termos):
             return []
         out = []
         for site in self.cfg.sites:
-            cat = self._catalogo(fonte_para(site, self.web), res)
+            fonte = fonte_para(site, self.web)
+            cat = self._catalogo(fonte, res)
             if cat is None:
                 continue
-            for h in self._catalog_hits(fonte_para(site, self.web), cat, termos, self.cfg.web.paginas_por_site):
-                if h["url"] in ja:
-                    continue
-                self.progress(f"A ler {h['url']}")
-                p = self.web.fetch_page(h["url"])
+            urls = [h["url"] for h in self._catalog_hits(fonte, cat, termos, self.paginas)]
+            for url, p in zip(urls, self.web.ler_paginas(urls, self.progress)):
                 if not p.erro:
                     out.append(p)
                 elif p.erro in ("HTTP 404", "HTTP 410"):
-                    cat.marcar_inexistente(h["url"])
+                    cat.marcar_inexistente(url)
         return out
 
     # ------------------------------------------------------------------ uma pesquisa
@@ -212,7 +238,7 @@ class Searcher:
                 sites_web.append(site)
                 continue
             else:
-                hits = self._catalog_hits(fonte, cat, termos, self.cfg.web.paginas_por_site + 2)
+                hits = self._catalog_hits(fonte, cat, termos, self.paginas + 2)
                 if not hits:
                     res.avisos.append(f"{site.domain}: nenhum produto do catálogo tem estas palavras.")
             marcas_pedidas = cat.marcas_em(termos) if cat is not None else []
@@ -250,7 +276,8 @@ class Searcher:
                 cands.append(candidate(termos, quantidade, as_written(ref, nome), marca or None, site.domain,
                                        nome, link, datasheet, preco, score, nota=nota))
         if sites_web:
-            pages = self.web.search(res.consultas, progress=self.progress, pedido=termos, sites=sites_web)
+            pages = self.web.search(res.consultas, progress=self.progress, pedido=termos, sites=sites_web,
+                                    paginas=self.paginas)
             n_pag += len(pages)
             res.avisos += [a for a in self.web.avisos if a not in res.avisos]
             cands += page_candidates(pages, termos, quantidade)
@@ -264,6 +291,29 @@ class Searcher:
             res.resultados = [not_found(pedido, quantidade, motivo, None)]
         res.tempo_total_s = round(time.perf_counter() - t0, 2)
         return res
+
+    def _termos(self, pedido: str, call, ex: ThreadPoolExecutor, res: "ItemResult") -> list[str]:
+        """Termos a pesquisar nos sites: o pedido e, conforme o nível, os que o motor propõe."""
+        consultas = [pedido]
+
+        def juntar(q) -> None:
+            q = " ".join(str(q).split())[:80]
+            if q and q.lower() not in [c.lower() for c in consultas]:
+                consultas.append(q)
+
+        if not self.nivel.termos_do_motor:
+            juntar(simplify_query(pedido))
+            return consultas
+        adiantado = ex.submit(self.web.adiantar, pedido)  # o pedido pesquisa-se sempre: não espera pelo motor
+        try:
+            self.progress("A preparar termos de pesquisa…")
+            for q in call(prompts.system(), prompts.render("consultas", pedido=pedido), QUERIES_SCHEMA,
+                          simples=True).get("consultas", []):
+                juntar(q)
+        except LLMError as e:
+            res.avisos.append(f"Termos de pesquisa: {e}")
+        adiantado.exception()  # espera que acabe, para não pedir a mesma página duas vezes
+        return consultas[:MAX_CONSULTAS]
 
     def search_item(self, engine: Engine, pedido: str, quantidade: float | None = None,
                     force_web: bool = False) -> ItemResult:
@@ -281,8 +331,8 @@ class Searcher:
 
         costs: list[float] = []
 
-        def call(system: str, user: str, schema: dict, image: Image | None = None):
-            r = engine.complete_json(system, user, schema, image=image)
+        def call(system: str, user: str, schema: dict, simples: bool = False):
+            r = engine.complete_json(system, user, schema, simples=simples)
             res.tempo_llm_s += r.tempo_s
             res.modelo, res.motor = r.modelo, r.motor
             if r.custo_usd is not None:
@@ -291,21 +341,12 @@ class Searcher:
                 res.avisos.append(r.aviso)
             return r.data
 
-        # termos de pesquisa
-        consultas = [pedido]
-        try:
-            self.progress("A preparar termos de pesquisa…")
-            data = call(prompts.system(), prompts.render("consultas", pedido=pedido), QUERIES_SCHEMA)
-            for q in data.get("consultas", []):
-                q = " ".join(str(q).split())[:80]
-                if q and q.lower() not in [c.lower() for c in consultas]:
-                    consultas.append(q)
-        except LLMError as e:
-            res.avisos.append(f"Termos de pesquisa: {e}")
-        res.consultas = consultas[:MAX_CONSULTAS]
-
-        pages = self.web.search(res.consultas, progress=self.progress, pedido=pedido)
-        pages += self._catalog_pages(pedido, res, [p.url for p in pages])
+        with ThreadPoolExecutor(2) as ex:  # o catálogo só depende do pedido: lê-se enquanto se trata do resto
+            do_catalogo = ex.submit(self._catalog_pages, pedido, res)
+            res.consultas = self._termos(pedido, call, ex, res)
+            pages = self.web.search(res.consultas, progress=self.progress, pedido=pedido, paginas=self.paginas)
+            vistas = {p.url for p in pages}
+            pages += [p for p in do_catalogo.result() if p.url not in vistas]
         res.n_paginas = len(pages)
         res.avisos += [a for a in self.web.avisos if a not in res.avisos]
         sources = self._build_sources(hits, pages, pedido)

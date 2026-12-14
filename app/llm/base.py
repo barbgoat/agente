@@ -47,8 +47,9 @@ class LLMProvider(ABC):
 
     @abstractmethod
     def complete_json(self, system: str, user: str, schema: dict, image: Image | None = None,
-                      max_tokens: int = 8000) -> LLMResult:
-        """Pede uma resposta JSON que cumpra `schema`. Lança LLMError em caso de falha."""
+                      max_tokens: int = 8000, simples: bool = False) -> LLMResult:
+        """Pede uma resposta JSON que cumpra `schema`. Lança LLMError em caso de falha.
+        simples: tarefa fácil (ex: termos de pesquisa), que o motor pode fazer da maneira mais rápida."""
 
     def cost(self, tin: int, tout: int, pin: float, pout: float) -> float | None:
         if not pin and not pout:

@@ -1,0 +1,42 @@
+"""Níveis de pesquisa: quanto esforço pôr em cada pedido, como o nível de esforço do Claude.
+
+LOW responde depressa e gasta pouco; HIGH demora mais, gasta mais e procura mais fundo. Só dados: quem os aplica é
+a pesquisa (search.py) e os motores (llm/).
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+
+@dataclass(frozen=True)
+class Nivel:
+    id: str                  # valor guardado em config.json
+    nome: str                # texto do botão
+    resumo: str              # uma palavra, por baixo do nome
+    descricao: str
+    esforco: str             # raciocínio pedido ao motor para analisar os resultados: low | medium | high
+    modelo_rapido: bool      # analisa com o modelo de reserva (mais rápido), se houver, em vez do principal
+    limite_s: float          # quanto esperar pelo modelo principal antes de passar para a reserva
+    termos_do_motor: bool    # o motor propõe termos de pesquisa (mais um pedido); senão usa as palavras do pedido
+    vezes_paginas: int       # páginas lidas por site = este número x web.paginas_por_site
+    catalogo_antes: bool     # completa o catálogo da loja antes de responder (senão, depois)
+
+
+NIVEIS: dict[str, Nivel] = {n.id: n for n in (
+    Nivel("low", "LOW", "rápida",
+          "LOW: a mais rápida e a que gasta menos. Um só pedido ao motor, com o modelo rápido. "
+          "Boa para códigos e materiais bem descritos.",
+          esforco="low", modelo_rapido=True, limite_s=30, termos_do_motor=False, vezes_paginas=1,
+          catalogo_antes=False),
+    Nivel("medium", "MEDIUM", "média",
+          "MEDIUM: equilibrada. O motor escolhe os termos de pesquisa e o modelo principal analisa os resultados "
+          "(se não responder em 30 s, usa o modelo de reserva).",
+          esforco="medium", modelo_rapido=False, limite_s=30, termos_do_motor=True, vezes_paginas=1,
+          catalogo_antes=False),
+    Nivel("high", "HIGH", "completa",
+          "HIGH: a mais completa, a mais lenta e a que gasta mais. Lê o dobro das páginas, completa o catálogo da "
+          "loja antes de responder e dá mais tempo ao modelo principal (até 90 s).",
+          esforco="high", modelo_rapido=False, limite_s=90, termos_do_motor=True, vezes_paginas=2,
+          catalogo_antes=True),
+)}
+NIVEL_PADRAO = "medium"

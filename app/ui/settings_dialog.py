@@ -136,12 +136,8 @@ class SettingsDialog(QDialog):
         self.c_model.setEditable(True)
         self.c_model.addItems(CLAUDE_MODELS)
         self.c_model.setCurrentText(self.cfg.claude.modelo)
-        self.c_effort = QComboBox()
-        self.c_effort.addItems(["low", "medium", "high"])
-        self.c_effort.setCurrentText(self.cfg.claude.effort)
         self.c_pin, self.c_pout = self._price(self.cfg.claude.preco_input_mtok), self._price(self.cfg.claude.preco_output_mtok)
         f1.addRow("Modelo:", self.c_model)
-        f1.addRow("Esforço:", self.c_effort)
         f1.addRow("Chave da API:", KeyField("claude"))
         f1.addRow("Preço USD / milhão tokens (entrada, saída):", self._pair(self.c_pin, self.c_pout))
         b = QPushButton("Testar ligação")
@@ -158,7 +154,7 @@ class SettingsDialog(QDialog):
         self.o_url = QLineEdit(self.cfg.openai.base_url)
         self.o_model = QLineEdit(self.cfg.openai.modelo)
         self.o_reserva = QLineEdit(self.cfg.openai.modelo_reserva)
-        self.o_reserva.setPlaceholderText("opcional: usado quando o modelo principal está sobrecarregado")
+        self.o_reserva.setPlaceholderText("opcional: modelo rápido, para o nível LOW e se o principal falhar")
         self.o_vmodel = QLineEdit(self.cfg.openai.modelo_visao)
         self.o_vmodel.setPlaceholderText("opcional: modelo com visão, para fotos")
         self.o_vision = QCheckBox("O modelo principal aceita imagens")
@@ -225,7 +221,6 @@ class SettingsDialog(QDialog):
         c.motor_padrao = self.default.currentData()
         c.fallback = self.fallback.isChecked()
         c.claude.modelo = self.c_model.currentText().strip()
-        c.claude.effort = self.c_effort.currentText()
         c.claude.preco_input_mtok, c.claude.preco_output_mtok = self.c_pin.value(), self.c_pout.value()
         o = c.openai
         o.nome, o.base_url, o.modelo = self.o_name.text().strip(), self.o_url.text().strip(), self.o_model.text().strip()
@@ -279,7 +274,9 @@ class SettingsDialog(QDialog):
     def _test(self, motor: str, botao: QPushButton) -> None:
         """Faz um pedido mínimo ao motor."""
         self._collect()
-        p = make_provider(copy.deepcopy(self.cfg), motor)  # cópia: pode-se continuar a editar durante o teste
+        cfg = copy.deepcopy(self.cfg)  # cópia: pode-se continuar a editar durante o teste
+        cfg.nivel = "medium"  # testa o modelo principal, mesmo com o nível LOW escolhido (que usa a reserva)
+        p = make_provider(cfg, motor)
         self._em_segundo_plano(
             botao,
             lambda: p.complete_json("Responde só com JSON.", 'Devolve {"ok": true}.',

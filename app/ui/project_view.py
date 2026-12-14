@@ -4,6 +4,7 @@ from __future__ import annotations
 import html
 import mimetypes
 import re
+import threading
 import time
 from pathlib import Path
 
@@ -20,10 +21,12 @@ from ..db import NAO_ENCONTRADO, Project, ProjectStore
 from ..export import export
 from ..familias import MAX_PESQUISAS
 from ..llm import Engine, Image, LLMError
+from ..niveis import NIVEIS
 from ..postprocess import not_found
 from ..search import ItemResult, Searcher
 from ..validacao import reject, validate
 from ..web import WebSearcher
+from .nivel import SeletorNivel
 from .pesquisa_guiada import AreaGuiada, PainelGuiado
 from .results_table import ResultsTable
 from .theme import ACCENT, ACCENT_HOVER, DANGER, MUTED, TEXT, WARN, icon
@@ -98,6 +101,8 @@ class ProjectView(QWidget):
         self.db = store.db(project.id)
         self.worker: Worker | None = None
         self.last_failed: ItemResult | None = None
+        self._pesquisador: Searcher | None = None     # da última pesquisa, até completar o catálogo
+        self._parar_catalogo = threading.Event()
 
         tabs = QTabWidget()
         tabs.setDocumentMode(True)
@@ -164,7 +169,10 @@ class ProjectView(QWidget):
         self.btn_photo.clicked.connect(self.photo)
         for b in (self.btn_file, self.btn_photo):
             b.setMinimumHeight(40)
+        self.nivel = SeletorNivel(self.cfg.nivel)
+        self.nivel.escolhido.connect(self.main.mudar_nivel)
         row.addWidget(self.input, 1)
+        row.addWidget(self.nivel)
         for b in (self.btn_send, self.btn_file, self.btn_photo):
             row.addWidget(b)
         cl.addLayout(row)
@@ -245,7 +253,7 @@ class ProjectView(QWidget):
         self._chat_html(papel, texto)
 
     def busy(self, on: bool) -> None:
-        for b in (self.btn_send, self.btn_file, self.input):
+        for b in (self.btn_send, self.btn_file, self.input, self.nivel):
             b.setEnabled(not on)
         self.btn_photo.setEnabled(not on and self._photo_allowed())
         if not on:
@@ -255,18 +263,29 @@ class ProjectView(QWidget):
     def _run(self, fn, on_done, on_item=None) -> None:
         if self.worker and self.worker.isRunning():
             return
+        self._parar_catalogo.set()  # a pesquisa nova tem prioridade no acesso ao site
         self.busy(True)
         self.worker = Worker(fn, self)
         self.worker.progress.connect(self.status.setText)
         if on_item:
             self.worker.item.connect(on_item)
-        self.worker.done.connect(lambda res: (self.busy(False), on_done(res)))
+        self.worker.done.connect(lambda res: (self.busy(False), on_done(res), self._completar_catalogo()))
         self.worker.failed.connect(lambda err: (self.busy(False), self.say(err, "erro")))
         self.worker.start()
 
     def _searcher(self, worker: Worker) -> Searcher:
-        return Searcher(self.cfg, self.store, self.project.id, web=self._shared_web(),
-                        progress=worker.progress.emit)
+        self._pesquisador = Searcher(self.cfg, self.store, self.project.id, web=self._shared_web(),
+                                     progress=worker.progress.emit)
+        return self._pesquisador
+
+    def _completar_catalogo(self) -> None:
+        """Com os resultados já à vista, completa o catálogo das lojas para as próximas pesquisas."""
+        if self._pesquisador is None:
+            return
+        self._parar_catalogo = threading.Event()
+        threading.Thread(target=self._pesquisador.completar_catalogo, args=(self._parar_catalogo,),
+                         daemon=True).start()
+        self._pesquisador = None
 
     def _shared_web(self) -> WebSearcher:
         """Um só leitor de páginas por projeto: guarda páginas, robots.txt e a estrutura de cada loja entre
@@ -276,11 +295,13 @@ class ProjectView(QWidget):
         web = getattr(self, "_web", None)
         if web is None or getattr(self, "_web_chave", None) != chave:
             if web is not None:
+                self._parar_catalogo.set()
                 web.close()
             self._web, self._web_chave = WebSearcher(self.cfg), chave
         return self._web
 
     def close_web(self) -> None:
+        self._parar_catalogo.set()
         if getattr(self, "_web", None) is not None:
             self._web.close()
             self._web = None
@@ -446,7 +467,17 @@ class ProjectView(QWidget):
             txt += f". {top['duvida']}"
         return txt
 
+    def _mostrar_tempo(self, feitas: list[ItemResult]) -> None:
+        """Por cima da tabela: nível usado e tempo total; com o rato em cima, o modelo que respondeu."""
+        self.t_main.header.setText(f"Resultados  ·  {NIVEIS[self.cfg.nivel].nome}  ·  "
+                                   f"{sum(r.tempo_total_s for r in feitas):.1f} s")
+        modelos = " e ".join(dict.fromkeys(r.modelo for r in feitas if r.motor and r.modelo)) or "nenhum (sem motor)"
+        self.t_main.header.setToolTip(f"Modelo: {modelos}. Espera pelo motor: "
+                                      f"{sum(r.tempo_llm_s for r in feitas):.1f} s")
+
     def _search_done(self, out) -> None:
+        if out and all(len(x) == 1 for x in out):  # na comparação, cada tabela já mostra o seu tempo
+            self._mostrar_tempo([x[0] for x in out])
         n = sum(len(x) for x in out)
         custo = [r.custo_usd for x in out for r in x if r.custo_usd is not None]
         if len(out) > 1:
@@ -504,6 +535,7 @@ class ProjectView(QWidget):
                      f"A pesquisar: {r.pedido}")
             self.last_failed = None
             self._show_item([r])
+            self._mostrar_tempo([r])
 
         self._run(job, done)
 

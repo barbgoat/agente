@@ -30,6 +30,7 @@ USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) PesquisaReferencias/1.0"
 MAX_BYTES = 4_000_000
 TEXT_LIMIT = 3500
 MIN_INTERVAL_S = 0.3  # entre pedidos ao mesmo site
+PAGINAS_EM_PARALELO = 3  # de cada site (com a pausa acima entre o início de cada pedido)
 CACHE_TTL_S = 900     # páginas reaproveitadas entre pesquisas durante 15 min
 CACHE_MAX = 400       # páginas guardadas no máximo
 RETRIES = 2           # novas tentativas em falhas de rede passageiras
@@ -311,16 +312,26 @@ class WebSearcher:
                    "não encontrei a pesquisa do site (indique o URL de pesquisa nas Definições)")
         self.avisos.append(f"{site.domain}: {msg}.")
 
-    def search(self, queries: list[str], progress=None, pedido: str = "", sites: list[Site] | None = None) -> list[Page]:
+    def adiantar(self, query: str) -> None:
+        """Faz já esta pesquisa em todos os sites (ex: enquanto o motor pensa nos outros termos). As páginas ficam
+        em memória, e o search() seguinte aproveita-as. Os problemas são explicados nesse search()."""
+        with ThreadPoolExecutor(max_workers=4) as ex:
+            for f in [ex.submit(self.search_site, s, query) for s in self.cfg.sites]:
+                f.exception()  # espera; uma falha aqui não interessa
+
+    def search(self, queries: list[str], progress=None, pedido: str = "", sites: list[Site] | None = None,
+               paginas: int | None = None) -> list[Page]:
         """Pesquisa todas as consultas em todos os sites (vários sites em paralelo; cada site com a sua
-        pausa entre pedidos). Devolve páginas (listas de resultados + produtos), pela ordem dos sites."""
+        pausa entre pedidos). Devolve páginas (listas de resultados + produtos), pela ordem dos sites.
+        paginas: páginas de produto a ler por site (por omissão, web.paginas_por_site)."""
         self.avisos = []
+        n = paginas or self.cfg.web.paginas_por_site
         sites = list(self.cfg.sites if sites is None else sites)
         if len(sites) <= 1:
-            por_site = [self._search_one_site(s, queries, progress, pedido) for s in sites]
+            por_site = [self._search_one_site(s, queries, progress, pedido, n) for s in sites]
         else:
             with ThreadPoolExecutor(max_workers=min(4, len(sites))) as ex:
-                por_site = list(ex.map(lambda s: self._search_one_site(s, queries, progress, pedido), sites))
+                por_site = list(ex.map(lambda s: self._search_one_site(s, queries, progress, pedido, n), sites))
         pages, seen = [], set()
         for lst in por_site:
             for p in lst:
@@ -329,20 +340,42 @@ class WebSearcher:
                     pages.append(p)
         return pages
 
-    def _search_one_site(self, site: Site, queries: list[str], progress, pedido: str) -> list[Page]:
+    def _pesquisas(self, site: Site, queries: list[str], ex: ThreadPoolExecutor, progress):
+        """(página, itens) de cada consulta, por ordem. A primeira vai sozinha: é ela que descobre a pesquisa do site
+        e a estrutura da lista, ou que mostra que o site recusa (e aí não se insiste)."""
+        def uma(q: str) -> tuple[Page | None, list[dict]]:
+            if progress:
+                progress(f"A pesquisar em {site.domain}: {q}")
+            return self.search_site(site, q)
+
+        if not queries:
+            return
+        primeira = uma(queries[0])
+        yield primeira
+        if primeira[0] is None and any(a.startswith(site.domain) and "recusou" in a for a in self.avisos):
+            return
+        yield from ex.map(uma, queries[1:])
+
+    def ler_paginas(self, urls: list[str], progress=None) -> list[Page]:
+        """Lê várias páginas ao mesmo tempo e devolve-as pela mesma ordem."""
+        def ler(u: str) -> Page:
+            if progress:
+                progress(f"A ler {u}")
+            return self.fetch_page(u)
+
+        with ThreadPoolExecutor(PAGINAS_EM_PARALELO) as ex:
+            return list(ex.map(ler, urls))
+
+    def _search_one_site(self, site: Site, queries: list[str], progress, pedido: str, n: int) -> list[Page]:
         pages: list[Page] = []
         seen: set[str] = set()
-        n = self.cfg.web.paginas_por_site
         candidates: dict[str, dict] = {}
         n_itens, vazio = 0, False
         try:
-            for qi, q in enumerate(queries):
-                if progress:
-                    progress(f"A pesquisar em {site.domain}: {q}")
-                spage, items = self.search_site(site, q)
+            with ThreadPoolExecutor(PAGINAS_EM_PARALELO) as ex:
+                respostas = list(self._pesquisas(site, queries, ex, progress))
+            for qi, (q, (spage, items)) in enumerate(zip(queries, respostas)):
                 if spage is None:
-                    if any(a.startswith(site.domain) and "recusou" in a for a in self.avisos):
-                        break
                     continue
                 vazio = vazio or spage.sem_resultados
                 n_itens += len(items)
@@ -356,15 +389,8 @@ class WebSearcher:
             if not n_itens:
                 self._aviso_sem_produtos(site, queries, vazio)
             ranked = sorted(candidates.values(), key=lambda c: -c["score"])
-            for c in ranked[:n]:
-                if c["url"] in seen or c["score"] <= 0:
-                    continue
-                seen.add(c["url"])
-                if progress:
-                    progress(f"A ler {c['url']}")
-                p = self.fetch_page(c["url"])
-                if not p.erro:
-                    pages.append(p)
+            urls = [c["url"] for c in ranked[:n] if c["url"] not in seen and c["score"] > 0]
+            pages += [p for p in self.ler_paginas(urls, progress) if not p.erro]
         except Exception as e:  # um site com problemas não estraga a pesquisa nos outros
             self.avisos.append(f"{site.domain}: erro inesperado ({type(e).__name__}: {str(e)[:120]}).")
         return pages

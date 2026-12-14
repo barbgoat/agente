@@ -24,8 +24,10 @@ class ClaudeProvider(LLMProvider):
     motor = "claude"
     nome = "Claude"
 
-    def __init__(self, cfg: ClaudeConfig, api_key: str | None, client: anthropic.Anthropic | None = None):
+    def __init__(self, cfg: ClaudeConfig, api_key: str | None, client: anthropic.Anthropic | None = None,
+                 esforco: str = "low"):
         self.cfg = cfg
+        self.esforco = esforco
         self.modelo = cfg.modelo
         self.api_key = api_key
         self._client = client
@@ -49,7 +51,7 @@ class ClaudeProvider(LLMProvider):
         return self._client
 
     def complete_json(self, system: str, user: str, schema: dict, image: Image | None = None,
-                      max_tokens: int = 8000) -> LLMResult:
+                      max_tokens: int = 8000, simples: bool = False) -> LLMResult:
         client = self.client  # antes de carregar o SDK: sem chave, falha logo
         import anthropic
         content: list[dict] = []
@@ -59,12 +61,13 @@ class ClaudeProvider(LLMProvider):
                 "data": base64.standard_b64encode(image.data).decode("utf-8")}})
         content.append({"type": "text", "text": user})
 
+        esforco = "low" if simples else self.esforco
         params = dict(
             model=self.modelo,
-            max_tokens=max_tokens,
+            max_tokens=2 * max_tokens if esforco == "high" else max_tokens,  # o raciocínio também conta
             system=system,
             messages=[{"role": "user", "content": content}],
-            output_config={"effort": self.cfg.effort,
+            output_config={"effort": esforco,
                            "format": {"type": "json_schema", "schema": strict_schema(schema)}},
         )
         t0 = time.perf_counter()

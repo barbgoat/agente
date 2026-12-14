@@ -141,6 +141,12 @@ QPushButton#Chip {{ border-radius: 14px; padding: 5px 14px; color: {MUTED}; }}
 QPushButton#Chip:hover {{ color: {TEXT}; }}
 QPushButton#Chip:checked {{ background: {ACCENT_SOFT}; border-color: {ACCENT}; color: {TEXT}; font-weight: 600; }}
 QPushButton#Ghost:hover {{ color: {TEXT}; background: {SURFACE_2}; }}
+#Segmentos {{ background: {SURFACE_2}; border: 1px solid {BORDER}; border-radius: 10px; }}
+QPushButton#Segmento {{ background: transparent; border: 1px solid transparent; border-radius: 8px; padding: 2px 10px;
+    color: {MUTED}; font-size: 8pt; }}
+QPushButton#Segmento:hover {{ color: {TEXT}; border-color: {BORDER}; }}
+QPushButton#Segmento:checked {{ background: {ACCENT_SOFT}; border-color: {ACCENT}; color: {TEXT}; }}
+QPushButton#Segmento:checked:disabled {{ border-color: {BORDER}; color: {MUTED}; }}
 
 /* campos */
 QLineEdit, QPlainTextEdit, QTextEdit, QSpinBox, QDoubleSpinBox, QComboBox {{

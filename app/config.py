@@ -5,6 +5,8 @@ import json
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
+from .niveis import NIVEIS, NIVEL_PADRAO
+
 ROOT = Path(__file__).resolve().parent.parent
 CONFIG_PATH = ROOT / "config.json"
 DATA_DIR = ROOT / "data"
@@ -40,7 +42,7 @@ class OpenAIConfig:
     modelo: str = "qwen/qwen-2.5-72b-instruct"
     visao: bool = False                 # o modelo aceita imagens?
     modelo_visao: str = ""              # opcional: outro modelo só para fotos
-    modelo_reserva: str = ""            # opcional: usado quando o principal está sobrecarregado (erro 503)
+    modelo_reserva: str = ""            # opcional: mais rápido; nível LOW, e quando o principal falha ou demora
     json_schema: bool = True            # endpoint suporta response_format json_schema?
     preco_input_mtok: float = 0.0
     preco_output_mtok: float = 0.0
@@ -49,7 +51,6 @@ class OpenAIConfig:
 @dataclass
 class ClaudeConfig:
     modelo: str = "claude-opus-5-5"
-    effort: str = "low"
     visao: bool = True
     preco_input_mtok: float = 4.0
     preco_output_mtok: float = 20.0
@@ -74,6 +75,7 @@ class SyncConfig:
 class Config:
     sites: list[Site] = field(default_factory=list)
     motor_padrao: str = "claude"
+    nivel: str = NIVEL_PADRAO           # nível de pesquisa (ver niveis.py)
     fallback: bool = True
     openai: OpenAIConfig = field(default_factory=OpenAIConfig)
     claude: ClaudeConfig = field(default_factory=ClaudeConfig)
@@ -104,6 +106,7 @@ class Config:
         cfg = Config(
             sites=sites,
             motor_padrao=raw.get("motor_padrao") if raw.get("motor_padrao") in MOTORES else "claude",
+            nivel=raw.get("nivel") if raw.get("nivel") in NIVEIS else NIVEL_PADRAO,
             fallback=bool(raw.get("fallback", True)),
             openai=sub(OpenAIConfig, "openai"),
             claude=sub(ClaudeConfig, "claude"),

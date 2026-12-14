@@ -238,3 +238,85 @@ def test_both_models_overloaded_message(monkeypatch):
     p = OpenAICompatProvider(cfg, "k", transport=httpx.MockTransport(lambda r: httpx.Response(503)))
     with pytest.raises(LLMError, match="os modelos a e b estão sobrecarregados"):
         p.complete_json("s", "u", {})
+
+
+@pytest.fixture
+def servidor_lento():
+    """Servidor local verdadeiro (o tempo limite só conta com uma ligação a sério): cada modelo demora o que
+    estiver em demora e responde com o estado que estiver em estado. pedidos: os modelos pedidos, por ordem."""
+    import json as _json
+    import threading
+    import time
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    class Servidor(ThreadingHTTPServer):
+        daemon_threads = True
+        block_on_close = False  # os pedidos abandonados não atrasam o fim do teste
+        demora: dict = {}
+        estado: dict = {}
+
+    class Pedido(BaseHTTPRequestHandler):
+        def do_POST(self):
+            m = _json.loads(self.rfile.read(int(self.headers["Content-Length"])))["model"]
+            self.server.pedidos.append(m)
+            time.sleep(self.server.demora.get(m, 0))
+            corpo = _json.dumps({"model": m, "choices": [{"message": {"content": '{"ok": true}'}}]}).encode()
+            try:
+                self.send_response(self.server.estado.get(m, 200))
+                self.send_header("Content-Length", str(len(corpo)))
+                self.end_headers()
+                self.wfile.write(corpo)
+            except OSError:
+                pass  # o programa já desistiu deste pedido
+
+        def log_message(self, *a):
+            pass
+
+    srv = Servidor(("127.0.0.1", 0), Pedido)
+    srv.pedidos = []
+    srv.url = f"http://127.0.0.1:{srv.server_port}/v1"
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    yield srv
+    srv.shutdown()
+    srv.server_close()
+
+
+def test_reserve_model_used_when_main_is_slow(monkeypatch, servidor_lento):
+    import app.llm.openai_compat as oc
+    assert oc.LIMITE_COM_RESERVA_S == 30.0  # pedido do utilizador
+    monkeypatch.setattr(oc, "LIMITE_COM_RESERVA_S", 0.5)
+    monkeypatch.setattr(oc, "_CHEIO", {})
+    servidor_lento.demora = {"lento": 5}
+    cfg = OpenAIConfig(nome="X", base_url=servidor_lento.url, modelo="lento", modelo_reserva="rapido")
+    r = OpenAICompatProvider(cfg, "k").complete_json("s", "u", {})
+    assert r.data == {"ok": True} and r.modelo == "rapido"
+    assert 0.5 <= r.tempo_s < 2.5  # o tempo mostrado inclui a espera pelo principal
+    r = OpenAICompatProvider(cfg, "k").complete_json("s", "u", {})  # o 2.º pedido da mesma pesquisa não volta a esperar
+    assert r.modelo == "rapido" and r.tempo_s < 0.5
+    assert servidor_lento.pedidos == ["lento", "rapido", "rapido"]
+
+
+def test_time_limit_covers_the_retries(monkeypatch, servidor_lento):
+    """Erro de sobrecarga e nova tentativa contam para o mesmo limite, em vez de o recomeçarem."""
+    import app.llm.openai_compat as oc
+    monkeypatch.setattr(oc, "LIMITE_COM_RESERVA_S", 1.0)
+    monkeypatch.setattr(oc, "ESPERAS_COM_RESERVA_S", (0.0, 0.0, 0.0, 0.0, 0.0))
+    monkeypatch.setattr(oc, "_CHEIO", {})
+    servidor_lento.demora, servidor_lento.estado = {"cheio": 0.7}, {"cheio": 503}
+    cfg = OpenAIConfig(nome="X", base_url=servidor_lento.url, modelo="cheio", modelo_reserva="rapido")
+    r = OpenAICompatProvider(cfg, "k").complete_json("s", "u", {})
+    assert r.modelo == "rapido" and servidor_lento.pedidos == ["cheio", "cheio", "rapido"]
+    assert r.tempo_s < 2
+
+
+def test_without_reserve_a_slow_model_is_waited_for(monkeypatch, servidor_lento):
+    import app.llm.openai_compat as oc
+    monkeypatch.setattr(oc, "LIMITE_COM_RESERVA_S", 0.2)
+    monkeypatch.setattr(oc, "_CHEIO", {})
+    servidor_lento.demora = {"lento": 0.8}
+    cfg = OpenAIConfig(nome="X", base_url=servidor_lento.url, modelo="lento")
+    assert OpenAICompatProvider(cfg, "k").complete_json("s", "u", {}).modelo == "lento"
+    # a própria reserva também não tem este limite: já não há outra a seguir
+    servidor_lento.demora = {"lento": 5, "reserva": 0.8}
+    cfg.modelo_reserva = "reserva"
+    assert OpenAICompatProvider(cfg, "k").complete_json("s", "u", {}).modelo == "reserva"

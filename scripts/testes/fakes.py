@@ -89,7 +89,7 @@ class FakeProvider(LLMProvider):
     def configured(self):
         return True
 
-    def complete_json(self, system, user, schema, image=None, max_tokens=8000):
+    def complete_json(self, system, user, schema, image=None, max_tokens=8000, simples=False):
         if self.fail:
             raise LLMError(f"{self.nome}: falha simulada")
         props = schema.get("properties", {})

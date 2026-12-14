@@ -1,6 +1,7 @@
 """Módulos de fontes (um por site) e índice local do catálogo, com uma Sonepar simulada (sem internet)."""
 import json
 import sqlite3
+import threading
 import zlib
 
 import httpx
@@ -271,7 +272,11 @@ def test_search_without_engine_uses_site_catalog(store, project, tmp_path, monke
     n = len(log)
     s.search_without_engine("tomada schuko branca")
     assert not any("sitemap" in p for p in log[n:])  # o catálogo já estava feito: não volta a descarregar
-    assert any(p.startswith("/produtos/w02/01/01") and "_" not in p for p in log)  # leu a listagem
+    def leu_listagem():
+        return any(p.startswith("/produtos/w02/01/01") and "_" not in p for p in log)
+    assert not leu_listagem()  # não faz esperar pela resposta: fica para depois
+    s.completar_catalogo(threading.Event())
+    assert leu_listagem()
     r = s.search_without_engine("disjuntor 25A curva C")  # o de 25 A já não está na listagem
     assert all(x.get("referencia") != "2CDS211001R0254" for x in r.resultados)
     r = s.search_without_engine("2CDS211001R0164")  # código: o índice conhece a referência

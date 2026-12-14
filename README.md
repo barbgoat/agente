@@ -30,7 +30,10 @@ Primeira utilização: menu **Definições** (em cima, à esquerda, ou `Ctrl+,`)
      (`http://SERVIDOR:11434/v1`, sem chave).
    - *Google Gemini (gratuito)*: escolha a predefinição "Google Gemini (gratuito)", que preenche o endereço e
      o modelo (`gemini-3.8-flash`, lê também fotos) com o modelo de reserva `gemini-3.5-flash-lite`, usado
-     sozinho quando o principal está sobrecarregado (erro 503, comum no plano gratuito). Crie a chave em <https://aistudio.google.com/apikey>
+     sozinho quando o principal está sobrecarregado (erro 503, comum no plano gratuito) ou não responde em 30 s;
+     durante os 2 minutos seguintes vai logo à reserva. O plano gratuito dá poucos pedidos por dia ao modelo
+     principal (20 em dezembro de 2026); quando acabam, a app passa sozinha para a reserva, que tem um limite à
+     parte. Crie a chave em <https://aistudio.google.com/apikey>
      (conta Google, sem cartão), cole-a em "Chave da API", Guardar e Testar ligação. No plano gratuito há
      limite de pedidos por minuto, e a Google pode usar o texto enviado para melhorar os seus produtos
      (vai o pedido, o texto das páginas lidas nas lojas e até 5 referências parecidas já guardadas nos
@@ -44,13 +47,35 @@ Primeira utilização: menu **Definições** (em cima, à esquerda, ou `Ctrl+,`)
    indique-o com `{q}` (ex: `https://www.efapel.pt/pesquisa?q={q}`). Use **Testar site selecionado**.
 3. **Rede local** (opcional): ligue e ponha o mesmo token em todos os PCs.
 
+## Níveis de pesquisa: LOW, MEDIUM, HIGH
+
+Os três botões ao lado de **Pesquisar** escolhem quanto esforço pôr em cada pesquisa. O nível vale para todos os
+projetos, fica guardado e não muda a meio de uma pesquisa. Também está em **Pesquisa > Nível de pesquisa**
+(`Ctrl+Shift+1`, `2` e `3`).
+
+| | LOW (rápida) | MEDIUM (média, por omissão) | HIGH (completa) |
+|---|---|---|---|
+| Pedidos ao motor por material | 1 | 2 | 2 |
+| Termos de pesquisa | as palavras do pedido | propostos pelo motor | propostos pelo motor |
+| Modelo que analisa os resultados | o de reserva (rápido) | o principal | o principal |
+| Raciocínio pedido ao modelo | baixo | médio | alto |
+| Espera pelo modelo principal | não espera | 30 s | 90 s |
+| Páginas lidas por site | normal | normal | o dobro |
+| Completa o catálogo da loja | depois de responder | depois de responder | antes de responder |
+
+LOW serve para códigos e materiais bem descritos; se a referência não convencer, repita em MEDIUM ou HIGH. Os termos
+de pesquisa e a reserva usam sempre raciocínio baixo. Sem modelo de reserva, os três níveis usam o modelo principal. O
+raciocínio só é pedido ao Claude e ao Gemini. Por cima dos resultados aparecem o nível e o tempo que a pesquisa
+demorou; com o rato em cima, o modelo usado e o tempo à espera do motor.
+
 ## Como funciona uma pesquisa
 
 1. **Base de dados local primeiro** (FTS5 + semelhança por n-gramas, sem IA). Se houver uma referência
    validada parecida (≥ `limiar_local`), responde logo, sem IA e sem web.
 2. O motor de IA gera até 4 termos de pesquisa curtos (ex: 1/2" → 12 mm) e, se souber, códigos de fabricante
-   prováveis. Estes códigos servem só para pesquisar: só são aceites se o site os mostrar.
-3. **A app** pesquisa em cada site permitido:
+   prováveis. Estes códigos servem só para pesquisar: só são aceites se o site os mostrar. Enquanto o motor
+   pensa, a app já está a pesquisar o pedido no site. Em LOW este passo não usa o motor.
+3. **A app** pesquisa em cada site permitido, a ler 3 páginas de cada vez:
    - deteta a lista de resultados (o bloco cujos itens partilham termos com a pesquisa, ignorando menus e banners);
    - reordena-a por relevância própria, porque muitas lojas fazem "OU" entre palavras;
    - abre as melhores páginas de produto e lê os dados schema.org, as especificações e os PDFs com nome
@@ -73,7 +98,7 @@ datasheet · página de origem · confiança (exato / provável / alternativa / 
 |---|---|
 | Projetos | "Caixas" à esquerda, cada uma com o seu chat e a sua base `data\projetos\<id>\projeto.db` |
 | Pesquisa guiada | Caixa **Pesquisa guiada** (ligada por omissão): marque o **Tipo** (Elétrico, Automação, Pneumático / mecânico), escolha o **Material** e marque **Medidas**, **Requisitos** e **Marca** (cada material tem as suas). Várias opções no mesmo grupo dão várias pesquisas (até 12 de uma vez); o texto a pesquisar aparece antes de carregar em Pesquisar. A caixa de texto continua: serve para detalhes e quantidade (`10 x`). Sem material escolhido, as marcas marcadas juntam-se ao texto escrito. Com uma marca pedida, os produtos de outras marcas descem para alternativa |
-| Menus e atalhos | Barra no topo, à esquerda, como no VS Code: **Ficheiro** (projetos, importar orçamento, exportar), **Pesquisa** (nova pesquisa, foto, opções), **Resultados** (guardar, rejeitar, pedidos de preço), **Ver** (separadores, lista de projetos, ecrã inteiro), **Definições** (motores, sites, rede local, motor a usar) e **Ajuda**. Atalhos: `Ctrl+N` novo projeto, `Ctrl+O` importar orçamento, `Ctrl+E` exportar, `Ctrl+F` nova pesquisa, `Ctrl+G` pesquisa guiada, `Ctrl+S` guardar marcadas, `Ctrl+1` a `Ctrl+4` separadores, `Ctrl+B` lista de projetos, `F11` ecrã inteiro, `Ctrl+,` Definições, `F1` lista de atalhos. `Alt` abre os menus pelo teclado |
+| Menus e atalhos | Barra no topo, à esquerda, como no VS Code: **Ficheiro** (projetos, importar orçamento, exportar), **Pesquisa** (nova pesquisa, foto, opções), **Resultados** (guardar, rejeitar, pedidos de preço), **Ver** (separadores, lista de projetos, ecrã inteiro), **Definições** (motores, sites, rede local, motor a usar) e **Ajuda**. Atalhos: `Ctrl+N` novo projeto, `Ctrl+O` importar orçamento, `Ctrl+E` exportar, `Ctrl+F` nova pesquisa, `Ctrl+G` pesquisa guiada, `Ctrl+S` guardar marcadas, `Ctrl+1` a `Ctrl+4` separadores, `Ctrl+Shift+1` a `Ctrl+Shift+3` nível de pesquisa, `Ctrl+B` lista de projetos, `F11` ecrã inteiro, `Ctrl+,` Definições, `F1` lista de atalhos. `Alt` abre os menus pelo teclado |
 | Ecrã | Abre maximizada; `F11` ecrã inteiro. Quando falta altura, o painel guiado desliza (nunca esmaga as linhas) e mostra logo o material escolhido; ao carregar em Pesquisar, os resultados ganham altura. A barra entre a pesquisa e os resultados arrasta-se |
 | Motor | Seletor sempre visível na barra superior (e em **Definições > Motor a usar**). Fallback opcional para o outro motor, com aviso no chat |
 | Comparação | Marque **Comparar os dois motores**: correm lado a lado, com tempo e custo. O registo e a taxa de acerto ficam no separador **Comparações** |
@@ -98,15 +123,17 @@ Cada parte é um módulo independente; a pesquisa só os coordena.
 | `app/extrator.py` | Lê referência de fabricante, marca e datasheet das páginas, sem IA, e ordena os candidatos. Se a página não mostrar a referência, procura-a na ficha técnica (só com rótulo, ou se for o mesmo código do nome/endereço). |
 | `app/pdf_texto.py` | Texto das fichas técnicas em PDF, só com o Python base (usa o `pypdf` se estiver instalado). |
 | `app/llm/` | Motores (Claude, compatível OpenAI). |
+| `app/niveis.py` | O que muda em LOW, MEDIUM e HIGH (só dados: para afinar um nível basta mexer aqui). |
 | `app/search.py` | Coordena: base local → catálogo/site → (motor) → resultados. |
 | `app/db.py`, `sync.py`, `export.py`, `emails.py`, `orcamento.py` | Projetos, rede local, exportação, rascunhos, orçamento.txt. |
 | `app/familias.py` | Pesquisa guiada: tipos, materiais e as suas medidas, requisitos e marcas (só dados; para juntar um material novo basta acrescentar aqui). |
 | `app/instancia.py` | Uma só janela: um cadeado (`data/programa.lock`) e um canal local, por onde o segundo arranque pede à janela aberta que venha para a frente. |
-| `app/ui/` | Interface (`main_window.py`: janela, menus e atalhos; `pesquisa_guiada.py`: o painel das caixas de seleção e a área que desliza). |
+| `app/ui/` | Interface (`main_window.py`: janela, menus e atalhos; `pesquisa_guiada.py`: o painel das caixas de seleção e a área que desliza; `nivel.py`: os botões LOW, MEDIUM e HIGH). |
 
 Sonepar: o catálogo vem do mapa do site público (cerca de 124 mil produtos, ~15 s na 1.ª vez). O mapa abrevia os nomes
-e ainda lista produtos que já não existem; por isso, em cada pesquisa, a app lê também as listagens das categorias
-dos melhores candidatos (até 8 s por pesquisa, 3 páginas de cada vez). As listagens trazem o nome completo, a marca
+e ainda lista produtos que já não existem; por isso a app lê também as listagens das categorias dos melhores
+candidatos, 3 páginas de cada vez: em LOW e MEDIUM depois de mostrar os resultados, em segundo plano (até 20 s, e pára
+se começar outra pesquisa); em HIGH antes de responder (até 8 s). As listagens trazem o nome completo, a marca
 e a referência do fabricante. Uma categoria lida até ao fim fica válida uma semana, e os produtos que não aparecem
 nela deixam de ser sugeridos. Com o uso, o índice fica completo nas categorias que interessam.
 
@@ -118,11 +145,12 @@ scripts\correr_testes.bat ui         # só os que têm "ui" no nome
 scripts\correr_testes.bat -x         # para no primeiro erro (aceita opções do pytest)
 ```
 
-146 testes em `scripts\testes`: um ficheiro por fase (`test_fase1…6_*.py`), avisos e motores
+172 testes em `scripts\testes`: um ficheiro por fase (`test_fase1…6_*.py`), avisos e motores
 (`test_avisos_motor.py`), robustez (`test_robustez.py`), catálogo e fontes (`test_catalogo_fontes.py`), pesquisa
 guiada (`test_pesquisa_guiada.py`), janela (`test_janela.py`: abre maximizada, F11, menus, nada esmagado em ecrãs
 de portátil), uma só janela de cada vez (`test_instancia_unica.py`), testes de ligação e de
-sites sem prender a janela, arranque rápido (`test_teste_ligacao.py`) e a interface (`test_ui.py`).
+sites sem prender a janela, arranque rápido (`test_teste_ligacao.py`), níveis de pesquisa (`test_niveis.py`) e a
+interface (`test_ui.py`).
 Usam sites e motores simulados, por isso não gastam créditos nem precisam de rede.
 
 ## Sites testados

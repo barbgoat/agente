@@ -13,6 +13,7 @@ from ..config import MOTORES, Config
 from ..db import ProjectStore
 from ..icon import ICON_PNG
 from ..llm import Engine, make_provider, outro_motor
+from ..niveis import NIVEIS
 from .project_view import ABAS, ProjectView
 from .settings_dialog import PAGINAS, SettingsDialog
 from .theme import ACCENT, MUTED, icon
@@ -214,6 +215,15 @@ class MainWindow(QMainWindow):
                 partes.append(f"{self.engine_name(m)}: {p.falta() or 'não configurado'}")
         return " · ".join(partes)
 
+    def mudar_nivel(self, nivel: str) -> None:
+        """Nível de pesquisa (LOW, MEDIUM, HIGH): vale para todos os projetos e fica guardado."""
+        self.cfg.nivel = nivel
+        self.cfg.save()
+        for v in self.views.values():
+            v.nivel.mostrar(nivel)
+        self.statusBar().showMessage(NIVEIS[nivel].descricao, 8000)
+        self._atualizar_menus()
+
     def set_busy(self, on: bool) -> None:
         self.engine_box.setEnabled(not on)
         self.plist.setEnabled(not on)
@@ -274,6 +284,14 @@ class MainWindow(QMainWindow):
                                         "Ctrl+G", "Escolher o material e marcar as características", True))
         proj(self._acao(m, "Limpar escolhas da pesquisa guiada", lambda: na(lambda v: v.guiado.limpar(), 0)))
         m.addSeparator()
+        self.menu_nivel = m.addMenu("Nível de pesquisa")
+        grupo = QActionGroup(self)  # só um marcado de cada vez
+        self.a_niveis: dict[str, QAction] = {}
+        for i, n in enumerate(NIVEIS.values()):
+            a = self._acao(self.menu_nivel, f"{n.nome} ({n.resumo})", lambda i=n.id: self.mudar_nivel(i),
+                           f"Ctrl+Shift+{i + 1}", n.descricao, True)
+            grupo.addAction(a)
+            self.a_niveis[n.id] = a
         self.a_comparar = proj(self._acao(m, "Comparar os dois motores lado a lado",
                                           lambda: na(lambda v: v.chk_compare.toggle(), 0), marcavel=True))
         self.a_web = proj(self._acao(m, "Procurar nos sites mesmo que já exista na base local",
@@ -337,6 +355,9 @@ class MainWindow(QMainWindow):
             a.setText(self.engine_name(mo))  # o nome muda se trocar de predefinição nas Definições
             a.setChecked(mo == atual)
         self.menu_motor.setEnabled(self.engine_box.isEnabled())
+        for n, a in self.a_niveis.items():
+            a.setChecked(n == self.cfg.nivel)
+            a.setEnabled(self.engine_box.isEnabled())  # a meio de uma pesquisa não muda
 
     def vista(self) -> ProjectView | None:
         w = self.stack.currentWidget()

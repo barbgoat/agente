@@ -6,6 +6,7 @@
     }
   ],
   "motor_padrao": "openai",
+  "nivel": "low",
   "fallback": true,
   "openai": {
     "nome": "Google Gemini",
@@ -20,7 +21,6 @@
   },
   "claude": {
     "modelo": "claude-opus-5-5",
-    "effort": "low",
     "visao": true,
     "preco_input_mtok": 4.0,
     "preco_output_mtok": 20.0
