@@ -49,11 +49,11 @@ def test_rejected_not_suggested_again(store, project):
 def test_local_db_first_without_ai(store, project):
     cfg = make_cfg()
     db = store.db(project.id)
-    validate(db, REF)
+    validate(db, dict(REF, link="https://www.fornecedor1.pt/p/tubo-pneumatico-pu-12mm-azul"))
     prov = FakeProvider()
     s = Searcher(cfg, store, project.id, ligacoes(), web=WebSearcher(cfg, transport=fake_site_transport()))
     res = s.search_item(Engine(prov), "tubo pneumatico PU 12mm Festo")
-    assert prov.calls == []  # resolvido só com a base local: sem IA, sem web
+    assert prov.calls == []  # resolvido com a base local, sem IA; a página só se lê para confirmar
     assert res.resultados[0]["origem"] == "local" and res.resultados[0]["referencia"] == "PUN-12X2-BL"
 
 

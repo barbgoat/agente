@@ -71,7 +71,12 @@ demorou; com o rato em cima, o modelo usado e o tempo à espera do motor.
 ## Como funciona uma pesquisa
 
 1. **Base de dados local primeiro** (FTS5 + semelhança por n-gramas, sem IA). Se houver uma referência
-   validada parecida (≥ `limiar_local`), responde logo, sem IA e sem web.
+   validada parecida (≥ `limiar_local`), responde sem IA, depois de abrir a página dela na loja:
+   - se a página já não existe, a referência guardada não é usada, há um aviso e a pesquisa continua nos sites;
+   - se o preço mudou, mostra o novo, com a data de hoje, e avisa qual estava guardado;
+   - se não consegue confirmar (sem rede, sem link, ou mais de 8 s à espera), responde com o que está guardado e
+     di-lo na coluna da dúvida.
+   A base não é alterada: para guardar o preço novo, volte a gravar a referência.
 2. O motor de IA gera até 4 termos de pesquisa curtos (ex: 1/2" → 12 mm) e, se souber, códigos de fabricante
    prováveis. Estes códigos servem só para pesquisar: só são aceites se o site os mostrar. Enquanto o motor
    pensa, a app já está a pesquisar o pedido no site. Em LOW este passo não usa o motor.
@@ -91,7 +96,7 @@ demorou; com o rato em cima, o modelo usado e o tempo à espera do motor.
    - **Preço, marca e descrição** também têm de estar na página. O preço tem de lá estar com a moeda (numa lista de
      resultados, na linha desse produto). Se só a unidade ou o IVA não se confirmarem, fica o valor. O que não se confirma
      é retirado, com aviso na coluna da dúvida. Uma descrição com medidas que a página não mostra é trocada pelo nome que a
-     loja dá ao produto. Da base local vale o que está guardado, com a data em que foi guardado.
+     loja dá ao produto. Da base local vale o que está guardado, confirmado na loja como no passo 1.
    - Links e datasheets só ficam se forem de domínios permitidos e estiverem na fonte.
    - As rejeitadas nunca voltam, e há no máximo 3 alternativas.
 
@@ -182,12 +187,12 @@ scripts\correr_testes.bat ui         # só os que têm "ui" no nome
 scripts\correr_testes.bat -x         # para no primeiro erro (aceita opções do pytest)
 ```
 
-307 testes em `scripts\testes`: um ficheiro por fase (`test_fase1…6_*.py`), avisos e motores
+337 testes em `scripts\testes`: um ficheiro por fase (`test_fase1…6_*.py`), avisos e motores
 (`test_avisos_motor.py`), robustez (`test_robustez.py`), catálogo e fontes (`test_catalogo_fontes.py`), pesquisa
 guiada (`test_pesquisa_guiada.py`), janela (`test_janela.py`: abre maximizada, F11, menus, nada esmagado em ecrãs
 de portátil), uma só janela de cada vez (`test_instancia_unica.py`), testes de ligação e de
 sites sem prender a janela, arranque rápido (`test_teste_ligacao.py`), níveis de pesquisa (`test_niveis.py`), pasta do programa e camadas (`test_arquitetura.py`), regras de dependência entre camadas (`test_dependencias.py`), serviços de projetos e de definições (`test_servicos.py`), registo de erros e métricas (`test_logs.py`), falha do motor a meio da pesquisa (`test_motor_falha.py`), confirmação do preço, da marca e da descrição
-(`test_confirmacao.py`) e a
+(`test_confirmacao.py`), referências guardadas confirmadas na loja (`test_local_confirmado.py`) e a
 interface (`test_ui.py`).
 Usam sites e motores simulados, por isso não gastam créditos nem precisam de rede.
 

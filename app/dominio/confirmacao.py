@@ -85,6 +85,28 @@ def confirmar_preco(preco: str | None, texto: str) -> tuple[str | None, bool]:
     return preco, True
 
 
+_TAXAS_IVA = (1.23, 1.22, 1.16, 1.13, 1.12, 1.09, 1.06, 1.05, 1.04)  # continente, Madeira e Açores
+
+
+def comparar_preco(guardado: str | None, da_loja: str | None, texto: str) -> str:
+    """O preço guardado face à página do produto, lida agora: "igual", "mudou", "novo" (não havia nenhum guardado) ou
+    "sem preço" (a página não o mostra). da_loja: o dos dados do produto; texto: o da página."""
+    tem = bool(re.search(r"\d", guardado or ""))
+    if not da_loja:
+        return "igual" if tem and confirmar_preco(guardado, texto)[0] else "sem preço"
+    if not tem:
+        return "novo"
+
+    def lidos(p: str) -> set[float]:
+        return _valores((_montantes(p) or re.findall(_NUM, p))[0])
+    antes, agora = lidos(guardado), lidos(da_loja)
+    if antes & agora:
+        return "igual"
+    com_iva = any(abs(max(a, b) / min(a, b) - t) < 0.005 for a in antes for b in agora if min(a, b) > 0 for t in _TAXAS_IVA)
+    # a página mostra os dois, com e sem IVA; fora disso, o antigo pode lá estar riscado
+    return "igual" if com_iva and confirmar_preco(guardado, texto)[0] else "mudou"
+
+
 def _palavras(s: str) -> str:
     return f" {' '.join(re.findall(r'[a-z0-9]+', normalize_text(s)))} "
 

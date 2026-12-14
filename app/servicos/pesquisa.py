@@ -1,6 +1,6 @@
 """Pipeline de pesquisa (igual para todos os motores):
 
-1. base de dados local (FTS5 + embeddings) - sempre primeiro, sem IA;
+1. base de dados local (FTS5 + embeddings) - sempre primeiro, sem IA; o que se aproveita confirma-se na página da loja;
 2. motor de IA gera termos de pesquisa (exceto no nível LOW), enquanto a app já pesquisa o pedido nos sites;
 3. a app pesquisa nos sites permitidos e lê as páginas de produto;
 4. motor de IA escolhe as referências, citando a fonte;
@@ -16,14 +16,16 @@ import logging
 import threading
 import time
 import uuid
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, wait
 from dataclasses import dataclass, field
 from typing import Callable
 
+from ..dominio.confirmacao import comparar_preco
+from ..dominio.dominios_web import matching_domain
 from ..dominio.modelos import NAO_ENCONTRADO, today
 from ..dominio.texto import as_written, code_norm, looks_like_code, norm_ref, terms
 from ..dominio.medidas import chave_marca, PENAL_OUTRA_MARCA, simplify_query
-from ..dominio.regras import (candidate, EXTRACTION_SCHEMA, not_found, PHOTO_SCHEMA, postprocess, QUERIES_SCHEMA,
+from ..dominio.regras import (candidate, code_in_text, EXTRACTION_SCHEMA, not_found, PHOTO_SCHEMA, postprocess, QUERIES_SCHEMA,
                               rank_candidates)
 from ..dominio.portas import (Catalogo, Definicoes, Image, LeitorWeb, Ligacoes, LLMError, MetricaPesquisa, Motor,
                               Pagina, Repositorio)
@@ -34,6 +36,7 @@ log = logging.getLogger("articlab.pesquisa")
 Progress = Callable[[str], None]
 MAX_CONSULTAS = 5  # pedido original + até 4 termos gerados (incl. códigos prováveis, a confirmar no site)
 CATEGORIAS_POR_PESQUISA = 3
+LIMITE_CONFIRMAR_S = 8.0  # espera máxima pela loja para confirmar o que está guardado; depois responde-se na mesma
 
 
 def _seguro(fn, *a):
@@ -98,6 +101,69 @@ class Searcher:
             })
         return out
 
+    def _confirmar_na_loja(self, guardadas: list[dict], avisos: list[str]) -> list[dict]:
+        """As referências guardadas que a loja ainda tem, com o preço de agora e o resultado da confirmação em "nota".
+        Só sai da lista a que a loja diz que já não existe: sem rede, fica como estava guardada. Não altera a base."""
+        def ler(r: dict):
+            dominio = matching_domain(r.get("link") or "", self.cfg.allowed_domains)
+            if not dominio:
+                return None
+            site = next(s for s in self.cfg.sites if s.domain == dominio)
+            return self.lig.fonte_para(site, self.web).ler_produto(r["link"])
+
+        if not guardadas:
+            return []
+        self.progress("A confirmar na loja o que está guardado…")
+        ex = ThreadPoolExecutor(PAGINAS_EM_PARALELO)
+        futuros = [ex.submit(_seguro, ler, r) for r in guardadas]
+        wait(futuros, timeout=LIMITE_CONFIRMAR_S)
+        ex.shutdown(wait=False, cancel_futures=True)
+        out = []
+        for r, f in zip(guardadas, futuros):
+            prod = f.result() if f.done() and not f.cancelled() else None
+            if prod is not None and prod.inexistente:
+                aviso = f"{r['referencia']}: a página guardada já não existe em {prod.fonte}."
+                if aviso not in avisos:
+                    avisos.append(aviso)
+                continue
+            r = dict(r)
+            nref = norm_ref(r["referencia"])
+            if prod is None:
+                r["nota"] = ("Não foi possível confirmar na loja." if r.get("link") else
+                             "Sem página da loja para confirmar.")
+            elif nref != norm_ref(prod.referencia or "") and not code_in_text(nref, f"{prod.nome} {prod.texto}"):
+                r["nota"] = "A página da loja já não mostra esta referência: confirme no link."
+            else:
+                r["nota"] = "Confirmada na loja."
+                antes, data = r.get("preco"), r.get("data")
+                estado = comparar_preco(antes, prod.preco, prod.texto)
+                if estado in ("mudou", "novo"):
+                    r["preco"] = prod.preco
+                if estado == "mudou":
+                    r["nota"] += f" O preço mudou: estava guardado {antes} ({data})."
+                    avisos.append(f"{r['referencia']}: o preço mudou de {antes} ({data}) para {prod.preco}.")
+                if estado == "sem preço":
+                    r["nota"] += f" A página não mostra o preço: é o de {data}." if antes else ""
+                else:
+                    r["data"] = today()
+            out.append(r)
+        return out
+
+    def _da_base_local(self, res: ItemResult, metrica: MetricaPesquisa, hits: list[dict]) -> list[dict]:
+        """Responde com as referências guardadas parecidas com o pedido, se a loja ainda as tiver (res.resultados fica
+        preenchido). Devolve os hits sem as que já não existem, para a pesquisa continuar com eles."""
+        fortes = [h for h in hits if h["score"] >= self.cfg.limiar_local][: 1 + self.cfg.max_alternativas]
+        vivas = self._confirmar_na_loja(fortes, res.avisos)
+        if vivas:
+            res.resultados = self._local_results(res.pedido, res.quantidade, vivas)
+            for r, h in zip(res.resultados, vivas):
+                r["duvida"] += f" {h['nota']}"
+            metrica.n_fontes = len(vivas)
+            res.motor = None
+            res.resumo = "Encontrado na base de dados local."
+        ids = {h["id"] for h in vivas}
+        mortas = {h["id"] for h in fortes} - ids
+        return [h for h in hits if h["id"] not in mortas]
 
     # ------------------------------------------------------------------ catálogos dos sites
     @staticmethod
@@ -180,11 +246,9 @@ class Searcher:
         t0 = time.perf_counter()
         res = ItemResult(pedido=pedido, quantidade=quantidade, motor=None, modelo="")
         self.progress(f"Base local: {pedido}")
-        strong = [h for h in self.local_candidates(pedido) if h["score"] >= self.cfg.limiar_local]
-        if strong and not force_web:
-            res.resultados = self._local_results(pedido, quantidade, strong)
-            metrica.n_fontes = len(strong)
-            res.resumo = "Encontrado na base de dados local."
+        if not force_web:
+            self._da_base_local(res, metrica, self.local_candidates(pedido))
+        if res.resultados:
             res.tempo_total_s = round(time.perf_counter() - t0, 2)
             return res
         termos = simplify_query(pedido)  # "disjuntor de um polo de 16 amperes" -> "disjuntor 1P 16A"
@@ -290,12 +354,9 @@ class Searcher:
         res = ItemResult(pedido=pedido, quantidade=quantidade, motor=engine.motor, modelo=engine.primary.modelo)
         self.progress(f"Base local: {pedido}")
         hits = self.local_candidates(pedido)
-        strong = [h for h in hits if h["score"] >= self.cfg.limiar_local]
-        if strong and not force_web:
-            res.resultados = self._local_results(pedido, quantidade, strong)
-            metrica.n_fontes = len(strong)
-            res.motor = None
-            res.resumo = "Encontrado na base de dados local."
+        if not force_web:
+            hits = self._da_base_local(res, metrica, hits)
+        if res.resultados:
             res.tempo_total_s = round(time.perf_counter() - t0, 2)
             return res
 
@@ -345,6 +406,7 @@ class Searcher:
                 data.get("resultados", []), pedido=pedido, quantidade=quantidade, sources=sources,
                 allowed=self.cfg.allowed_domains, rejected=self.db.rejected_set(),
                 max_alt=self.cfg.max_alternativas, motor=res.motor)
+            self._confirmar_locais(res)
         except LLMError as e:
             metrica.motor_falhou = True
             res.erro = str(e)
@@ -354,6 +416,21 @@ class Searcher:
         res.custo_usd = round(sum(costs), 6) if costs else None
         res.tempo_total_s = round(time.perf_counter() - t0, 2)
         return res
+
+    def _confirmar_locais(self, res: ItemResult) -> None:
+        """O motor também pode escolher referências guardadas: confirma-as na loja, como as da resposta direta."""
+        locais = [r for r in res.resultados if r["origem"] == "local"]
+        vivas = {r["referencia"]: r for r in self._confirmar_na_loja(locais, res.avisos)}
+        out = []
+        for r in res.resultados:
+            if r["origem"] == "local":
+                r = vivas.get(r["referencia"])
+                if r is None:
+                    continue
+                r["duvida"] = " ".join(x for x in (f"Da base local. {r.pop('nota')}", r["duvida"]) if x)
+            out.append(r)
+        res.resultados = out or [not_found(res.pedido, res.quantidade, "A página guardada já não existe na loja.",
+                                           res.motor)]
 
     def _recuperar(self, metrica: MetricaPesquisa, res: ItemResult) -> None:
         """O motor falhou com as páginas já lidas (ficam em memória): lê delas as referências sem ele. Se nada se
