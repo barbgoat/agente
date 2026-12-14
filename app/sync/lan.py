@@ -72,7 +72,7 @@ class _State:
         self.path.write_text(json.dumps(self.data, indent=1), encoding="utf-8")
 
 
-def make_handler(store: Repositorio, token: str, node_id: str, lock: threading.Lock):
+def make_handler(store: Repositorio, token: str, node_id: str):
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *a):  # silencioso
             pass
@@ -92,9 +92,8 @@ def make_handler(store: Repositorio, token: str, node_id: str, lock: threading.L
             q = parse_qs(u.query)
             now = time.time()
             if u.path == "/sync/projetos":
-                with lock:
-                    return self._send(200, {"node": node_id, "agora": now,
-                                            "projetos": [{"id": p.id, "nome": p.nome} for p in store.list()]})
+                return self._send(200, {"node": node_id, "agora": now,
+                                        "projetos": [{"id": p.id, "nome": p.nome} for p in store.list()]})
             if u.path == "/sync/alteracoes":
                 pid = (q.get("projeto") or [""])[0]
                 try:
@@ -103,9 +102,8 @@ def make_handler(store: Repositorio, token: str, node_id: str, lock: threading.L
                     return self._send(400, {"erro": "desde inválido"})
                 if not store.exists(pid):
                     return self._send(404, {"erro": "projeto"})
-                with lock:
-                    return self._send(200, {"node": node_id, "agora": now,
-                                            "alteracoes": store.db(pid).changes_since(since)})
+                return self._send(200, {"node": node_id, "agora": now,
+                                        "alteracoes": store.db(pid).changes_since(since)})
             return self._send(404, {"erro": "caminho"})
     return Handler
 
@@ -118,7 +116,6 @@ class SyncService:
         self.state = _State(state_path)
         self.on_event = on_event or (lambda msg: None)
         self.use_mdns = use_mdns
-        self.lock = threading.Lock()          # acesso às bases de dados
         self.peers: dict[str, tuple[str, int]] = {}   # node_id -> (ip, porta)
         self._httpd: ThreadingHTTPServer | None = None
         self._zc = None
@@ -137,7 +134,7 @@ class SyncService:
         if not self.cfg.token:
             raise ValueError("Defina um token de sincronização (igual em todos os PCs).")
         self._httpd = ThreadingHTTPServer(("0.0.0.0", self.cfg.port),
-                                          make_handler(self.store, self.cfg.token, self.node_id, self.lock))
+                                          make_handler(self.store, self.cfg.token, self.node_id))
         self.port = self._httpd.server_address[1]
         threading.Thread(target=self._httpd.serve_forever, daemon=True).start()
         if self.use_mdns:
@@ -213,10 +210,9 @@ class SyncService:
                 continue
             since = self.state.cursor(peer, pid)
             data = self._get(host, port, f"/sync/alteracoes?projeto={pid}&desde={since}")
-            with self.lock:
-                db = self.store.db(pid)  # cria a base vazia se não existir; o nome chega em "projetos"
-                for table in SYNC_TABLES:
-                    total += db.merge_rows(table, data["alteracoes"].get(table, []))
+            db = self.store.db(pid)  # cria a base vazia se não existir; o nome chega em "projetos"
+            for table in SYNC_TABLES:
+                total += db.merge_rows(table, data["alteracoes"].get(table, []))
             self.state.set_cursor(peer, pid, data["agora"] - 1.0)  # margem de 1 s
         return total
 

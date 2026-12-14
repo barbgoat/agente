@@ -11,6 +11,7 @@ import ast
 import base64
 import copy
 import csv
+import inspect
 import json
 import logging
 import os
@@ -873,6 +874,57 @@ def test_fase6_sync__no_token_no_sync(tmp_path):
                       use_mdns=False)
     with pytest.raises(ValueError):
         svc.start()
+
+
+def ao_mesmo_tempo(*operacoes, vezes=40) -> list[Exception]:
+    """Corre cada operação(i) na sua thread, todas ao mesmo tempo. Devolve os erros."""
+    erros, partida = [], threading.Barrier(len(operacoes))
+
+    def correr(op):
+        partida.wait(10)
+        for i in range(vezes):
+            try:
+                op(i)
+            except Exception as e:  # noqa: BLE001
+                erros.append(e)
+
+    ts = [threading.Thread(target=correr, args=(op,)) for op in operacoes]
+    for t in ts:
+        t.start()
+    for t in ts:
+        t.join(60)
+    assert not any(t.is_alive() for t in ts)
+    return erros
+
+
+def test_fase6_sync__janela_pesquisa_e_rede_local_ao_mesmo_tempo(store, project):
+    """Antes davam erros do SQLite, referências repetidas e mensagens perdidas."""
+    db, outra = store.db(project.id), store.db(store.create("Outro PC").id)
+    for i in range(20):
+        outra.save_reference({"referencia": f"P-{i}", "fornecedor": "z"})
+    recebidas = outra.changes_since(0)["referencias"]
+    erros = ao_mesmo_tempo(
+        *[lambda i: db.save_reference({"referencia": f"A-{i}", "fornecedor": "f"})] * 2,
+        *[lambda i: db.reject({"referencia": f"R-{i}"})] * 2,
+        lambda i: db.add_chat("utilizador", str(i)), lambda i: store.search_all("A-1"),
+        lambda i: db.merge_rows("referencias", recebidas), lambda i: db.changes_since(0))
+    assert erros == []
+    refs = [r["referencia"] for r in db.references()]
+    assert len(refs) == len(set(refs)) == 60 and len(db.rejected()) == 40
+    assert [m["texto"] for m in db.chat_history()] == [str(i) for i in range(40)]
+
+
+def test_fase6_sync__abrir_a_mesma_base_ao_mesmo_tempo_da_uma_so_ligacao(tmp_path, project, store):
+    store.close_all()
+    dbs = []
+    assert ao_mesmo_tempo(*[lambda i: dbs.append(store.db(project.id))] * 8, vezes=1) == []
+    assert len(set(map(id, dbs))) == 1
+
+
+@pytest.mark.parametrize("classe", [ProjectDB, ProjectStore])
+def test_fase6_sync__todas_as_operacoes_esperam_pela_sua_vez(classe):
+    metodos = [n for n, f in vars(classe).items() if inspect.isfunction(f) and not n.startswith("__")]
+    assert len(metodos) > 5 and [n for n in metodos if not hasattr(vars(classe)[n], "__wrapped__")] == []
 
 
 TOKEN = "palavra-passe-da-obra"

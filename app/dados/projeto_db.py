@@ -4,13 +4,19 @@ Tabelas: projetos, referencias, rejeitadas, pedidos, comparacoes (+ chat local e
 Cada linha sincronizável tem:
   updated_at - hora do autor da alteração (decide conflitos: last-writer-wins)
   changed_at - hora local em que a linha mudou nesta máquina (cursor da sincronização)
+
+A janela, as pesquisas e a rede local usam as mesmas bases ao mesmo tempo, cada uma na sua thread. Por isso cada
+operação de ProjectDB e de ProjectStore corre até ao fim antes de outra começar (um_de_cada_vez).
 """
 from __future__ import annotations
 
+import functools
+import inspect
 import json
 import re
 import shutil
 import sqlite3
+import threading
 import time
 import uuid
 from pathlib import Path
@@ -125,8 +131,25 @@ def _ref_text(r: dict) -> str:
     return " ".join(str(r.get(k) or "") for k in ("referencia", "marca", "descricao", "pedido_original", "fornecedor"))
 
 
+def um_de_cada_vez(cls):
+    """Cada método da classe espera pela sua vez (self._vez). Vale para todos, para nenhum novo ficar esquecido."""
+    def com_vez(f):
+        @functools.wraps(f)
+        def g(self, *args, **kw):
+            with self._vez:
+                return f(self, *args, **kw)
+        return g
+
+    for nome, f in list(vars(cls).items()):
+        if inspect.isfunction(f) and not nome.startswith("__"):
+            setattr(cls, nome, com_vez(f))
+    return cls
+
+
+@um_de_cada_vez
 class ProjectDB:
     def __init__(self, db_path: Path):
+        self._vez = threading.RLock()  # RLock: uns métodos chamam outros
         self.path = Path(db_path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.conn = sqlite3.connect(self.path, check_same_thread=False)
@@ -398,10 +421,12 @@ class ProjectDB:
         return applied
 
 
+@um_de_cada_vez
 class ProjectStore:
     """Gere as "caixas" de projeto: cada uma tem a sua pasta e base de dados."""
 
     def __init__(self, base: Path = PROJECTS_DIR):
+        self._vez = threading.RLock()
         self.base = Path(base)
         self.base.mkdir(parents=True, exist_ok=True)
         self._dbs: dict[str, ProjectDB] = {}
