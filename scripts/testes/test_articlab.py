@@ -927,6 +927,78 @@ def test_fase6_sync__todas_as_operacoes_esperam_pela_sua_vez(classe):
     assert len(metodos) > 5 and [n for n in metodos if not hasattr(vars(classe)[n], "__wrapped__")] == []
 
 
+@pytest.fixture
+def apagado_em_b(nodes):
+    """Projeto de A, já recebido em B e lá apagado: devolve (A, B, projeto)."""
+    a, b = nodes("A"), nodes("B")
+    p = a.store.create("Obra Partilhada")
+    validate(a.store.db(p.id), REF_SYNC)
+    b.pull_from("127.0.0.1", a.port)
+    Projetos(b.store).apagar(p.id)
+    return a, b, p
+
+
+def test_fase6_sync__projeto_apagado_nao_volta(apagado_em_b):
+    a, b, p = apagado_em_b
+    assert b.pull_from("127.0.0.1", a.port) == 0 and b.store.list() == []
+    validate(a.store.db(p.id), dict(REF_SYNC, referencia="NOVA-1"))  # nem com alterações novas no outro PC
+    assert b.pull_from("127.0.0.1", a.port) == 0 and b.store.list() == []
+    assert not (b.store.base / p.id).exists()
+    assert ProjectStore(b.store.base).deleted(p.id)  # e continua assim depois de reabrir o programa
+    outro = a.store.create("Obra Nova")  # os outros projetos continuam a chegar
+    b.pull_from("127.0.0.1", a.port)
+    assert [x.id for x in b.store.list()] == [outro.id]
+
+
+def test_fase6_sync__apagar_num_pc_nao_apaga_nos_outros(apagado_em_b):
+    a, b, p = apagado_em_b
+    a.pull_from("127.0.0.1", b.port)
+    assert len(a.store.db(p.id).references()) == 1 and [x.nome for x in a.store.list()] == ["Obra Partilhada"]
+
+
+def test_fase6_sync__projeto_que_se_quer_de_volta_chega_completo(apagado_em_b):
+    a, b, p = apagado_em_b
+    (b.store.base / "apagados.json").unlink()
+    b.pull_from("127.0.0.1", a.port)
+    assert [x.nome for x in b.store.list()] == ["Obra Partilhada"]
+    assert [r["referencia"] for r in b.store.db(p.id).references()] == ["PUN-12X2-BL"]
+
+
+@pytest.mark.parametrize("quando", ["antes de abrir", "a meio de gravar"])
+def test_fase6_sync__apagado_enquanto_estava_a_ser_recebido(nodes, monkeypatch, quando):
+    a, b = nodes("A"), nodes("B")
+    p = a.store.create("Obra")
+    b.pull_from("127.0.0.1", a.port)
+    receber = b.store.receive
+
+    def apagar_entretanto(pid):
+        if quando == "antes de abrir":
+            b.store.delete(pid)
+            return receber(pid)
+        db = receber(pid)
+        b.store.delete(pid)
+        return db
+    monkeypatch.setattr(b.store, "receive", apagar_entretanto)
+    b.peers = {a.node_id: ("127.0.0.1", a.port)}
+    b.sync_now()  # não rebenta: a sincronização continua viva
+    assert b.store.list() == [] and not (b.store.base / p.id).exists()
+
+
+def test_fase6_sync__pesquisa_a_meio_nao_ressuscita_o_projeto_apagado(store, project):
+    store.delete(project.id)
+    with pytest.raises(LookupError):
+        store.db(project.id)
+    assert store.list() == [] and not (store.base / project.id).exists()
+
+
+@pytest.mark.parametrize("conteudo", ["", "{partido", "[]"])
+def test_fase6_sync__lista_de_apagados_estragada_nao_impede_nada(store, project, conteudo):
+    (store.base / "apagados.json").write_text(conteudo, encoding="utf-8")
+    assert not store.deleted(project.id) and len(store.list()) == 1
+    store.delete(project.id)
+    assert store.deleted(project.id) and store.list() == []
+
+
 TOKEN = "palavra-passe-da-obra"
 
 

@@ -13,6 +13,7 @@ from __future__ import annotations
 import functools
 import inspect
 import json
+import logging
 import re
 import shutil
 import sqlite3
@@ -25,6 +26,8 @@ from ..dominio import texto as embeddings
 from ..infra.config import PROJECTS_DIR
 from ..dominio.modelos import NAO_ENCONTRADO, Projeto, SYNC_TABLES, today
 from ..dominio.texto import norm_ref
+
+log = logging.getLogger(__name__)
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS projetos (
@@ -423,7 +426,10 @@ class ProjectDB:
 
 @um_de_cada_vez
 class ProjectStore:
-    """Gere as "caixas" de projeto: cada uma tem a sua pasta e base de dados."""
+    """Gere as "caixas" de projeto: cada uma tem a sua pasta e base de dados.
+
+    Os projetos apagados ficam anotados em apagados.json, para a rede local não os trazer de volta dos outros PCs.
+    """
 
     def __init__(self, base: Path = PROJECTS_DIR):
         self._vez = threading.RLock()
@@ -449,20 +455,57 @@ class ProjectStore:
             raise ValueError("id de projeto inválido")
         path = self.base / pid
         path.mkdir(parents=True, exist_ok=True)
-        self.db(pid).set_project(pid, nome)
+        self._abrir(pid).set_project(pid, nome)
         return Projeto(pid, nome, path)
 
     def exists(self, pid: str) -> bool:
         return self.valid_id(pid) and (self.base / pid / "projeto.db").exists()
 
     def db(self, pid: str) -> ProjectDB:
+        """Dados de um projeto que existe. Não o cria: uma pesquisa a meio não pode ressuscitar um projeto apagado."""
         if not self.valid_id(pid):
             raise ValueError("id de projeto inválido")
+        if pid not in self._dbs and not self.exists(pid):
+            raise LookupError("O projeto já não existe neste PC.")
+        return self._abrir(pid)
+
+    def receive(self, pid: str) -> ProjectDB | None:
+        """Dados de um projeto que vem de outro PC: cria-o se for novo. None se foi apagado neste PC."""
+        if not self.valid_id(pid) or self.deleted(pid):
+            return None
+        return self._abrir(pid)
+
+    def _abrir(self, pid: str) -> ProjectDB:
         if pid not in self._dbs:
             self._dbs[pid] = ProjectDB(self.base / pid / "projeto.db")
         return self._dbs[pid]
 
+    # ---------------------------------------------------------------- apagados
+    def _apagados(self) -> dict[str, str]:
+        """id -> data em que foi apagado."""
+        try:
+            dados = json.loads((self.base / "apagados.json").read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return {}
+        except (OSError, ValueError) as e:
+            log.warning("não consegui ler a lista de projetos apagados: %s", type(e).__name__)
+            return {}
+        return dados if isinstance(dados, dict) else {}
+
+    def deleted(self, pid: str) -> bool:
+        return pid in self._apagados()
+
+    def _anotar_apagado(self, pid: str) -> None:
+        novo = self.base / "apagados.json.tmp"
+        try:
+            novo.write_text(json.dumps({**self._apagados(), pid: today()}, indent=1), encoding="utf-8")
+            novo.replace(self.base / "apagados.json")  # troca de uma vez: nunca fica meio escrito
+        except OSError as e:
+            log.error("não consegui anotar o projeto apagado: %s", type(e).__name__)
+
     def delete(self, pid: str) -> None:
+        """Apaga neste PC. Os outros PCs ficam com a sua cópia."""
+        self._anotar_apagado(pid)
         db = self._dbs.pop(pid, None)
         if db:
             db.close()

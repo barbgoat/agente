@@ -4,6 +4,7 @@
 - Cada PC tem a sua cópia de todas as bases de projeto e expõe um pequeno servidor HTTP.
 - Cada PC puxa dos pares as linhas alteradas desde a última sincronização (cursor = changed_at
   no relógio do par) e aplica-as com last-writer-wins (updated_at). Sem servidor central, sem cloud.
+- Apagar um projeto vale só para o PC onde se apaga: não volta a ser recebido, e os outros ficam com a sua cópia.
 - Autenticação: token partilhado (cfg.sync.token, guardado encriptado) - cada pedido leva um HMAC com hora,
   e o token nunca circula na rede. Sem token configurado, a sincronização não arranca.
 """
@@ -13,6 +14,7 @@ import hashlib
 import hmac
 import json
 import socket
+import sqlite3
 import threading
 import time
 import uuid
@@ -66,6 +68,12 @@ class _State:
         with self.lock:
             self.data["cursores"].setdefault(peer, {})[pid] = value
             self.save()
+
+    def forget(self, pid: str) -> None:
+        """Esquece até onde se recebeu o projeto, de todos os pares: na próxima vez vem completo."""
+        with self.lock:
+            for cursores in self.data["cursores"].values():
+                cursores.pop(pid, None)
 
     def save(self) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -206,11 +214,15 @@ class SyncService:
         total = 0
         for p in info["projetos"]:
             pid = p["id"]
-            if not self.store.valid_id(pid):
+            if not self.store.valid_id(pid) or self.store.deleted(pid):
                 continue
+            if not self.store.exists(pid):
+                self.state.forget(pid)
             since = self.state.cursor(peer, pid)
             data = self._get(host, port, f"/sync/alteracoes?projeto={pid}&desde={since}")
-            db = self.store.db(pid)  # cria a base vazia se não existir; o nome chega em "projetos"
+            db = self.store.receive(pid)  # cria a base vazia se não existir; o nome chega em "projetos"
+            if db is None:  # apagado entretanto
+                continue
             for table in SYNC_TABLES:
                 total += db.merge_rows(table, data["alteracoes"].get(table, []))
             self.state.set_cursor(peer, pid, data["agora"] - 1.0)  # margem de 1 s
@@ -224,7 +236,7 @@ class SyncService:
                 total += n
                 if n:
                     self.on_event(f"Recebidas {n} alterações de {host}")
-            except (httpx.HTTPError, ValueError, KeyError) as e:
+            except (httpx.HTTPError, ValueError, LookupError, sqlite3.Error) as e:  # sqlite3: projeto apagado a meio
                 self.on_event(f"Falha a sincronizar com {host}: {type(e).__name__}")
         return total
 

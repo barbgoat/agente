@@ -47,6 +47,8 @@ Primeira utilização: menu **Definições** (em cima, à esquerda, ou `Ctrl+,`)
    indique-o com `{q}` (ex: `https://www.efapel.pt/pesquisa?q={q}`). Use **Testar site selecionado**.
 3. **Rede local** (opcional): ligue e ponha o mesmo token em todos os PCs. O token fica encriptado em
    `data\chave_partilha.bin`, como as chaves; nunca vai para o `config.json`, que está no Git.
+   Apagar um projeto vale só para esse PC: os outros ficam com a sua cópia, e ele não volta a aparecer. Se o quiser de
+   volta, apague a linha dele em `data\projetos\apagados.json` e ele chega completo na sincronização seguinte.
 
 ## Níveis de pesquisa: LOW, MEDIUM, HIGH
 
@@ -190,7 +192,7 @@ scripts\correr_testes.bat ui         # só os que têm "ui" no nome (ver as áre
 scripts\correr_testes.bat -x         # para no primeiro erro (aceita opções do pytest)
 ```
 
-351 testes, todos em `scripts\testes\test_articlab.py`, com os sites e motores falsos que usam. O ficheiro está dividido
+360 testes, todos em `scripts\testes\test_articlab.py`, com os sites e motores falsos que usam. O ficheiro está dividido
 por áreas, e o nome de cada teste começa pela área (`test_<área>__…`), por isso `correr_testes.bat niveis` corre só essa:
 
 | Área | Testa |
