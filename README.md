@@ -16,6 +16,10 @@ A janela abre maximizada, a ocupar o ecrã todo (também pelo atalho do ambiente
 ecrã inteiro, sem barra de título nem barra de tarefas, e volta. Em ecrãs baixos (portátil) nada fica
 esmagado: o painel da pesquisa guiada desliza.
 
+Só há uma janela de cada vez: abrir o atalho outra vez traz para a frente a que já está aberta (ou espera por
+ela, se ainda estiver a abrir). Depois de alterar o código, feche a janela antes de voltar a abrir; senão
+continua a ver a versão antiga.
+
 Primeira utilização: menu **Definições** (em cima, à esquerda, ou `Ctrl+,`)
 1. **Motores de IA**: escolha o motor padrão e cole a chave de cada motor (fica encriptada com a conta do
    Windows, em `data\chave_*.bin`; a app nunca volta a mostrar a chave, só "guardada").
@@ -31,7 +35,8 @@ Primeira utilização: menu **Definições** (em cima, à esquerda, ou `Ctrl+,`)
      limite de pedidos por minuto, e a Google pode usar o texto enviado para melhorar os seus produtos
      (vai o pedido, o texto das páginas lidas nas lojas e até 5 referências parecidas já guardadas nos
      projetos; nunca o resto dos projetos, as chaves ou ficheiros).
-   - Use **Testar ligação** para confirmar.
+   - Use **Testar ligação** para confirmar. O botão conta os segundos (o plano gratuito do Gemini já demorou mais de
+     um minuto) e pode continuar a usar as Definições enquanto espera.
    - Sem nenhuma chave, a app pesquisa na base local e nos sites e lê a referência tal como a loja a
      escreve ("Ref. fabricante", dados schema.org), sem interpretar o pedido. Com chave, os resultados são
      mais certeiros (termos de pesquisa melhores e escolha do produto certo).
@@ -96,6 +101,7 @@ Cada parte é um módulo independente; a pesquisa só os coordena.
 | `app/search.py` | Coordena: base local → catálogo/site → (motor) → resultados. |
 | `app/db.py`, `sync.py`, `export.py`, `emails.py`, `orcamento.py` | Projetos, rede local, exportação, rascunhos, orçamento.txt. |
 | `app/familias.py` | Pesquisa guiada: tipos, materiais e as suas medidas, requisitos e marcas (só dados; para juntar um material novo basta acrescentar aqui). |
+| `app/instancia.py` | Uma só janela: um cadeado (`data/programa.lock`) e um canal local, por onde o segundo arranque pede à janela aberta que venha para a frente. |
 | `app/ui/` | Interface (`main_window.py`: janela, menus e atalhos; `pesquisa_guiada.py`: o painel das caixas de seleção e a área que desliza). |
 
 Sonepar: o catálogo vem do mapa do site público (cerca de 124 mil produtos, ~15 s na 1.ª vez). O mapa abrevia os nomes
@@ -112,10 +118,11 @@ scripts\correr_testes.bat ui         # só os que têm "ui" no nome
 scripts\correr_testes.bat -x         # para no primeiro erro (aceita opções do pytest)
 ```
 
-122 testes em `scripts\testes`: um ficheiro por fase (`test_fase1…6_*.py`), avisos e motores
+146 testes em `scripts\testes`: um ficheiro por fase (`test_fase1…6_*.py`), avisos e motores
 (`test_avisos_motor.py`), robustez (`test_robustez.py`), catálogo e fontes (`test_catalogo_fontes.py`), pesquisa
 guiada (`test_pesquisa_guiada.py`), janela (`test_janela.py`: abre maximizada, F11, menus, nada esmagado em ecrãs
-de portátil) e a interface (`test_ui.py`).
+de portátil), uma só janela de cada vez (`test_instancia_unica.py`), testes de ligação e de
+sites sem prender a janela, arranque rápido (`test_teste_ligacao.py`) e a interface (`test_ui.py`).
 Usam sites e motores simulados, por isso não gastam créditos nem precisam de rede.
 
 ## Sites testados

@@ -5,9 +5,9 @@ import html
 
 from PySide6.QtCore import QEvent, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QAction, QActionGroup, QGuiApplication, QKeySequence, QPixmap
-from PySide6.QtWidgets import (QComboBox, QHBoxLayout, QInputDialog, QLabel, QListWidget, QListWidgetItem,
-                               QMainWindow, QMenu, QMenuBar, QMessageBox, QPushButton, QSizePolicy, QSplitter,
-                               QStackedWidget, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QApplication, QComboBox, QHBoxLayout, QInputDialog, QLabel, QListWidget,
+                               QListWidgetItem, QMainWindow, QMenu, QMenuBar, QMessageBox, QPushButton,
+                               QSizePolicy, QSplitter, QStackedWidget, QVBoxLayout, QWidget)
 
 from ..config import MOTORES, Config
 from ..db import ProjectStore
@@ -359,6 +359,21 @@ class MainWindow(QMainWindow):
     def abrir(self) -> None:
         """Arranque (atalho do ambiente de trabalho): maximizada, a ocupar o ecrã todo."""
         self.showMaximized()
+
+    def trazer_para_a_frente(self) -> bool:
+        """O atalho foi aberto outra vez: mostra esta janela, tal como estava. False se já foi fechada."""
+        if not self.isVisible():
+            return False
+        if self.isMinimized():
+            self.setWindowState(self.windowState() & ~Qt.WindowMinimized)  # volta a maximizada ou em janela
+        # com uma caixa aberta (Definições, avisos) é nela que se pode escrever. As de escolher ficheiros são do
+        # Windows: o Qt só lhes conhece uma janela invisível, por isso aí ativa-se a principal, que as traz consigo
+        caixa = QApplication.activeModalWidget()
+        alvo = self if caixa is None or caixa.testAttribute(Qt.WA_DontShowOnScreen) else caixa
+        self.raise_()
+        alvo.raise_()
+        alvo.activateWindow()
+        return True
 
     def alternar_ecra_inteiro(self) -> None:
         """F11: ecrã inteiro, sem barras; F11 outra vez volta ao que estava (maximizada ou em janela)."""

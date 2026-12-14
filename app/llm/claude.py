@@ -1,13 +1,19 @@
-"""Motor Claude (API da Anthropic, pago por uso) - SDK oficial `anthropic`."""
+"""Motor Claude (API da Anthropic, pago por uso) - SDK oficial `anthropic`.
+
+O SDK só é carregado no primeiro pedido: são milhares de ficheiros e era quase todo o tempo de arranque da
+aplicação, mesmo para quem usa outro motor.
+"""
 from __future__ import annotations
 
 import base64
 import time
-
-import anthropic
+from typing import TYPE_CHECKING
 
 from ..config import ClaudeConfig
 from .base import Image, LLMError, LLMProvider, LLMResult, parse_json_text
+
+if TYPE_CHECKING:
+    import anthropic
 
 # Opus 5.5 / Sonnet 5.5 / Fable aceitam "fallbacks": se o modelo recusar por política,
 # a API repete o pedido noutro modelo dentro da mesma chamada.
@@ -38,11 +44,14 @@ class ClaudeProvider(LLMProvider):
         if self._client is None:
             if not self.api_key:
                 raise LLMError("Claude: falta a chave da API (abra as Definições).")
+            import anthropic
             self._client = anthropic.Anthropic(api_key=self.api_key, timeout=180.0, max_retries=2)
         return self._client
 
     def complete_json(self, system: str, user: str, schema: dict, image: Image | None = None,
                       max_tokens: int = 8000) -> LLMResult:
+        client = self.client  # antes de carregar o SDK: sem chave, falha logo
+        import anthropic
         content: list[dict] = []
         if image is not None:
             content.append({"type": "image", "source": {
@@ -61,10 +70,10 @@ class ClaudeProvider(LLMProvider):
         t0 = time.perf_counter()
         try:
             if self.modelo in _FALLBACK_MODELS:
-                resp = self.client.beta.messages.create(
+                resp = client.beta.messages.create(
                     betas=["server-side-fallback-2026-07-01"], fallbacks="default", **params)
             else:
-                resp = self.client.messages.create(**params)
+                resp = client.messages.create(**params)
         except anthropic.AuthenticationError as e:
             raise LLMError("Claude: chave da API inválida ou revogada.") from e
         except anthropic.PermissionDeniedError as e:

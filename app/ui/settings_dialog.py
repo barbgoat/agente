@@ -2,16 +2,19 @@
 from __future__ import annotations
 
 import copy
+import threading
+import time
+from typing import Callable
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QColor, QGuiApplication
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QFormLayout,
-                               QApplication, QFrame, QGroupBox, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMessageBox,
+                               QFrame, QGroupBox, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMessageBox,
                                QPushButton, QScrollArea, QSpinBox, QTableWidget, QTableWidgetItem, QTabWidget,
                                QVBoxLayout, QWidget)
 
 from ..config import MOTORES, Config, Site, normalize_domain
-from ..llm import LLMError, make_provider
+from ..llm import LLMError, LLMResult, make_provider
 from ..secure_store import delete_api_key, load_api_key, save_api_key
 from ..web import WebSearcher
 from .theme import DANGER, OK, WARN
@@ -142,7 +145,7 @@ class SettingsDialog(QDialog):
         f1.addRow("Chave da API:", KeyField("claude"))
         f1.addRow("Preço USD / milhão tokens (entrada, saída):", self._pair(self.c_pin, self.c_pout))
         b = QPushButton("Testar ligação")
-        b.clicked.connect(lambda: self._test("claude"))
+        b.clicked.connect(lambda: self._test("claude", b))
         f1.addRow("", b)
         lay.addWidget(g1)
 
@@ -178,7 +181,7 @@ class SettingsDialog(QDialog):
         f2.addRow("Chave da API:", KeyField("openai"))
         f2.addRow("Preço USD / milhão tokens (entrada, saída):", self._pair(self.o_pin, self.o_pout))
         b2 = QPushButton("Testar ligação")
-        b2.clicked.connect(lambda: self._test("openai"))
+        b2.clicked.connect(lambda: self._test("openai", b2))
         f2.addRow("", b2)
         lay.addWidget(g2)
         lay.addStretch()
@@ -241,21 +244,56 @@ class SettingsDialog(QDialog):
         c.sync.token = self.s_token.text().strip()
         c.sync.interval_s = self.s_int.value()
 
-    def _test(self, motor: str) -> None:
+    def _em_segundo_plano(self, botao: QPushButton, tarefa: Callable[[], object],
+                          ao_acabar: Callable[[object], None]) -> None:
+        """Corre tarefa() fora da janela (um serviço ou um site pode levar minutos a responder) e entrega o resultado,
+        ou a exceção, a ao_acabar. O botão conta os segundos; fechar as Definições abandona o teste."""
+        resultado: list[object] = []
+
+        def correr() -> None:
+            try:
+                resultado.append(tarefa())
+            except Exception as e:  # noqa: BLE001 - mostrado ao utilizador
+                resultado.append(e)
+
+        texto, inicio = botao.text(), time.monotonic()
+        relogio = QTimer(self)
+
+        def ver() -> None:
+            if not resultado:
+                botao.setText(f"A testar… {int(time.monotonic() - inicio)} s")
+                return
+            relogio.stop()
+            botao.setText(texto)
+            botao.setEnabled(True)
+            ao_acabar(resultado[0])
+
+        relogio.timeout.connect(ver)
+        self.finished.connect(relogio.stop)
+        botao.setEnabled(False)
+        ver()
+        relogio.start(200)
+        # daemon: um teste ainda à espera não impede o programa de fechar
+        threading.Thread(target=correr, daemon=True).start()
+
+    def _test(self, motor: str, botao: QPushButton) -> None:
+        """Faz um pedido mínimo ao motor."""
         self._collect()
-        p = make_provider(self.cfg, motor)
-        QApplication.setOverrideCursor(Qt.WaitCursor)  # pode demorar (se o serviço estiver cheio, tenta de novo)
-        try:
-            r = p.complete_json("Responde só com JSON.", 'Devolve {"ok": true}.',
-                                {"type": "object", "properties": {"ok": {"type": "boolean"}}, "required": ["ok"]},
-                                max_tokens=2000)
-        except LLMError as e:
-            QApplication.restoreOverrideCursor()
-            QMessageBox.warning(self, "Teste", f"Falhou: {e}")
+        p = make_provider(copy.deepcopy(self.cfg), motor)  # cópia: pode-se continuar a editar durante o teste
+        self._em_segundo_plano(
+            botao,
+            lambda: p.complete_json("Responde só com JSON.", 'Devolve {"ok": true}.',
+                                    {"type": "object", "properties": {"ok": {"type": "boolean"}}, "required": ["ok"]},
+                                    max_tokens=2000),
+            lambda r: self._mostrar_teste(p.nome, r))
+
+    def _mostrar_teste(self, nome: str, r: LLMResult | Exception) -> None:
+        if isinstance(r, Exception):
+            erro = str(r) if isinstance(r, LLMError) else f"{type(r).__name__}: {r}"
+            QMessageBox.warning(self, "Teste", f"Falhou: {erro}")
             return
-        QApplication.restoreOverrideCursor()
         custo = f", custo {r.custo_usd:.5f} USD" if r.custo_usd else ""
-        QMessageBox.information(self, "Teste", f"{p.nome} respondeu em {r.tempo_s:.1f} s ({r.modelo}{custo}).")
+        QMessageBox.information(self, "Teste", f"{nome} respondeu em {r.tempo_s:.1f} s ({r.modelo}{custo}).")
 
     # ------------------------------------------------------------------ sites
     def _sites_tab(self) -> QWidget:
@@ -275,7 +313,7 @@ class SettingsDialog(QDialog):
         b_del = QPushButton("Remover")
         b_del.clicked.connect(lambda: self.sites.removeRow(self.sites.currentRow()))
         b_test = QPushButton("Testar site selecionado")
-        b_test.clicked.connect(self._test_site)
+        b_test.clicked.connect(lambda: self._test_site(b_test))
         for b in (b_add, b_del, b_test):
             row.addWidget(b)
         row.addStretch()
@@ -291,7 +329,7 @@ class SettingsDialog(QDialog):
         self.sites.setItem(i, 1, QTableWidgetItem(url))
         self.sites.setItem(i, 2, QTableWidgetItem(""))
 
-    def _test_site(self) -> None:
+    def _test_site(self, botao: QPushButton) -> None:
         i = self.sites.currentRow()
         if i < 0:
             return
@@ -302,16 +340,28 @@ class SettingsDialog(QDialog):
             return
         cfg = copy.deepcopy(self.cfg)
         cfg.sites = [site]
-        web = WebSearcher(cfg)
-        try:
-            msg = web.test_site(site)
-        finally:
-            web.close()
-        it = QTableWidgetItem(msg)
-        it.setToolTip(msg)
-        color = OK if msg.startswith("OK") else WARN if msg.startswith("Atenção") else DANGER
-        it.setForeground(QColor(color))
-        self.sites.setItem(i, 2, it)
+
+        def testar() -> str:
+            web = WebSearcher(cfg)
+            try:
+                return web.test_site(site)
+            finally:
+                web.close()
+
+        self.sites.setItem(i, 2, QTableWidgetItem("A testar…"))
+        self._em_segundo_plano(botao, testar, lambda r: self._estado_site(dom, r))
+
+    def _estado_site(self, dom: str, r: str | Exception) -> None:
+        """Escreve o resultado na linha do site, que pode ter mudado de lugar ou sido removida durante o teste."""
+        msg = f"Falhou: {type(r).__name__}: {r}" if isinstance(r, Exception) else r
+        for i in range(self.sites.rowCount()):
+            if normalize_domain((self.sites.item(i, 0) or QTableWidgetItem("")).text()) == dom:
+                it = QTableWidgetItem(msg)
+                it.setToolTip(msg)
+                color = OK if msg.startswith("OK") else WARN if msg.startswith("Atenção") else DANGER
+                it.setForeground(QColor(color))
+                self.sites.setItem(i, 2, it)
+                return
 
     # ------------------------------------------------------------------ sincronização
     def _sync_tab(self) -> QWidget:
