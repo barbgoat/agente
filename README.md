@@ -82,7 +82,9 @@ demorou; com o rato em cima, o modelo usado e o tempo à espera do motor.
      (ex: "Ficha técnica").
    Qualquer outro domínio é bloqueado, incluindo redirecionamentos. O robots.txt é respeitado e há uma pausa
    entre pedidos.
-4. O motor escolhe as referências e tem de **citar a fonte** de cada uma.
+4. O motor escolhe as referências e tem de **citar a fonte** de cada uma. Se o motor falhar (sem rede, sem quota,
+   sobrecarregado), a app lê as referências diretamente das páginas, como quando não há chave, e avisa no chat. Na
+   comparação dos dois motores não o faz: a falha conta como erro desse motor.
 5. Validação automática:
    - **Um código que não está escrito, como termo inteiro, numa página consultada é descartado**: nunca se
      inventam códigos. Se nada se confirma, aparece "não encontrado".
@@ -155,13 +157,14 @@ Fica em `data\logs\articlab.log`, só neste PC (a pasta `data` não vai para o G
 
 | Linha | Contém |
 |---|---|
-| `pesquisa` | Uma por material: `id`, nível, material (até 80 caracteres), tempo total, do motor e do resto (`web`), modelo, `fallback`, tokens de entrada e de saída (`tin`, `tout`), custo estimado em USD, número de fontes e confiança do primeiro resultado (ou `erro`) |
+| `pesquisa` | Uma por material: `id`, nível, material (até 80 caracteres), tempo total, do motor e do resto (`web`), modelo, `fallback`, `falhou`, tokens de entrada e de saída (`tin`, `tout`), custo estimado em USD, número de fontes e confiança do primeiro resultado (ou `erro`) |
 | `motor` | Uma por tentativa: `id` da pesquisa, modelo, tempo, tokens, tipo de erro e código HTTP. As repetições e o modelo de reserva têm a sua linha, porque também contam para a quota. No Claude é uma por pedido: as repetições são feitas pela biblioteca |
 | Erros | Exceções, tratadas ou não, com o sítio do código onde aconteceram |
 
 `-` quer dizer que não se aplica ou não se sabe (ex: sem preços nas Definições não há custo). `web` é o tempo em que não se
 esteve à espera do motor; parte da leitura dos sites acontece enquanto o motor pensa. `fallback=sim` quer dizer que
-respondeu o outro motor; o uso do modelo de reserva vê-se em `modelo`.
+respondeu o outro motor; o uso do modelo de reserva vê-se em `modelo`. `falhou=sim` quer dizer que nenhum motor
+analisou as páginas: o resultado, se houver, foi lido sem motor.
 
 **Contém os materiais pesquisados**: tenha isso em conta antes de enviar o ficheiro a alguém. Não contém chaves, cabeçalhos
 de autorização, páginas, respostas dos motores nem as mensagens de erro deles. Uma máscara tapa ainda o que pareça uma
@@ -175,11 +178,11 @@ scripts\correr_testes.bat ui         # só os que têm "ui" no nome
 scripts\correr_testes.bat -x         # para no primeiro erro (aceita opções do pytest)
 ```
 
-234 testes em `scripts\testes`: um ficheiro por fase (`test_fase1…6_*.py`), avisos e motores
+249 testes em `scripts\testes`: um ficheiro por fase (`test_fase1…6_*.py`), avisos e motores
 (`test_avisos_motor.py`), robustez (`test_robustez.py`), catálogo e fontes (`test_catalogo_fontes.py`), pesquisa
 guiada (`test_pesquisa_guiada.py`), janela (`test_janela.py`: abre maximizada, F11, menus, nada esmagado em ecrãs
 de portátil), uma só janela de cada vez (`test_instancia_unica.py`), testes de ligação e de
-sites sem prender a janela, arranque rápido (`test_teste_ligacao.py`), níveis de pesquisa (`test_niveis.py`), pasta do programa e camadas (`test_arquitetura.py`), regras de dependência entre camadas (`test_dependencias.py`), serviços de projetos e de definições (`test_servicos.py`), registo de erros e métricas (`test_logs.py`) e a
+sites sem prender a janela, arranque rápido (`test_teste_ligacao.py`), níveis de pesquisa (`test_niveis.py`), pasta do programa e camadas (`test_arquitetura.py`), regras de dependência entre camadas (`test_dependencias.py`), serviços de projetos e de definições (`test_servicos.py`), registo de erros e métricas (`test_logs.py`), falha do motor a meio da pesquisa (`test_motor_falha.py`) e a
 interface (`test_ui.py`).
 Usam sites e motores simulados, por isso não gastam créditos nem precisam de rede.
 

@@ -6,10 +6,13 @@
 4. motor de IA escolhe as referências, citando a fonte;
 5. validação anti-invenção (postprocess).
 
+Se o motor falhar no passo 4, as referências leem-se diretamente das páginas, como quando não há motor.
+
 O nível escolhido (niveis.py) decide quanto esforço se põe em cada passo.
 """
 from __future__ import annotations
 
+import logging
 import threading
 import time
 import uuid
@@ -25,6 +28,8 @@ from ..dominio.regras import (candidate, EXTRACTION_SCHEMA, not_found, PHOTO_SCH
 from ..dominio.portas import (Catalogo, Definicoes, Image, LeitorWeb, Ligacoes, LLMError, MetricaPesquisa, Motor,
                               Pagina, Repositorio)
 from ..dominio.niveis import NIVEIS, PAGINAS_EM_PARALELO
+
+log = logging.getLogger("articlab.pesquisa")
 
 Progress = Callable[[str], None]
 MAX_CONSULTAS = 5  # pedido original + até 4 termos gerados (incl. códigos prováveis, a confirmar no site)
@@ -110,11 +115,12 @@ class Searcher:
         para as próximas. Pára quando `parar` for ligado (ex: começou outra pesquisa)."""
         self.lig.catalogos.completar_depois(self._por_completar, parar)
 
-    def _catalog_hits(self, fonte, cat: Catalogo, termos: str, limite: int) -> list[dict]:
+    def _catalog_hits(self, fonte, cat: Catalogo, termos: str, limite: int,
+                      completar: bool = True) -> list[dict]:
         """Melhores produtos do índice. Se a fonte souber listar categorias, completa o índice nas categorias deles:
-        já (nível HIGH) ou depois de responder."""
+        já (nível HIGH) ou depois de responder. completar=False: só consulta."""
         hits = cat.pesquisar(termos, limite=max(limite, 10))
-        if hits and fonte.tem_listagens:
+        if hits and completar and fonte.tem_listagens:
             cats = self._categorias(fonte, hits)
             if not self.nivel.catalogo_antes:
                 self._por_completar.append((fonte, cat, cats))
@@ -167,9 +173,10 @@ class Searcher:
         return self._registada(pedido, lambda m: self._sem_motor(m, pedido, quantidade, force_web))
 
     def _sem_motor(self, metrica: MetricaPesquisa, pedido: str, quantidade: float | None,
-                   force_web: bool) -> ItemResult:
-        """Sem motor configurado: base local e depois os sites, lendo as referências tal como as lojas as
-        escrevem nas páginas de produto ("Ref. fabricante", schema.org). Não adivinha nada."""
+                   force_web: bool, completar: bool = True) -> ItemResult:
+        """Sem motor (nenhum configurado, ou falhou): base local e depois os sites, lendo as referências tal como as
+        lojas as escrevem nas páginas de produto ("Ref. fabricante", schema.org). Não adivinha nada.
+        completar: ver _catalog_hits."""
         t0 = time.perf_counter()
         res = ItemResult(pedido=pedido, quantidade=quantidade, motor=None, modelo="")
         self.progress(f"Base local: {pedido}")
@@ -194,7 +201,7 @@ class Searcher:
                 sites_web.append(site)
                 continue
             else:
-                hits = self._catalog_hits(fonte, cat, termos, self.paginas + 2)
+                hits = self._catalog_hits(fonte, cat, termos, self.paginas + 2, completar)
                 if not hits:
                     res.avisos.append(f"{site.domain}: nenhum produto do catálogo tem estas palavras.")
             marcas_pedidas = cat.marcas_em(termos) if cat is not None else []
@@ -268,15 +275,17 @@ class Searcher:
                 juntar(q)
         except LLMError as e:
             res.avisos.append(f"Termos de pesquisa: {e}")
+            juntar(simplify_query(pedido))  # sem os termos do motor, pelo menos as palavras como as lojas escrevem
         adiantado.exception()  # espera que acabe, para não pedir a mesma página duas vezes
         return consultas[:MAX_CONSULTAS]
 
     def search_item(self, engine: Motor, pedido: str, quantidade: float | None = None,
-                    force_web: bool = False) -> ItemResult:
-        return self._registada(pedido, lambda m: self._com_motor(m, engine, pedido, quantidade, force_web))
+                    force_web: bool = False, recuperar: bool = True) -> ItemResult:
+        """recuperar: se o motor falhar, dá os resultados que se leem das páginas sem ele."""
+        return self._registada(pedido, lambda m: self._com_motor(m, engine, pedido, quantidade, force_web, recuperar))
 
     def _com_motor(self, metrica: MetricaPesquisa, engine: Motor, pedido: str, quantidade: float | None,
-                   force_web: bool) -> ItemResult:
+                   force_web: bool, recuperar: bool) -> ItemResult:
         t0 = time.perf_counter()
         res = ItemResult(pedido=pedido, quantidade=quantidade, motor=engine.motor, modelo=engine.primary.modelo)
         self.progress(f"Base local: {pedido}")
@@ -337,11 +346,31 @@ class Searcher:
                 allowed=self.cfg.allowed_domains, rejected=self.db.rejected_set(),
                 max_alt=self.cfg.max_alternativas, motor=res.motor)
         except LLMError as e:
+            metrica.motor_falhou = True
             res.erro = str(e)
             res.resultados = [not_found(pedido, quantidade, f"Erro do motor: {e}", engine.motor)]
+            if recuperar:
+                self._recuperar(metrica, res)
         res.custo_usd = round(sum(costs), 6) if costs else None
         res.tempo_total_s = round(time.perf_counter() - t0, 2)
         return res
+
+    def _recuperar(self, metrica: MetricaPesquisa, res: ItemResult) -> None:
+        """O motor falhou com as páginas já lidas (ficam em memória): lê delas as referências sem ele. Se nada se
+        encontrar, res fica como estava, com o erro do motor."""
+        self.progress("O motor falhou. A ler as referências diretamente das páginas…")
+        try:
+            sem = self._sem_motor(metrica, res.pedido, res.quantidade, force_web=True, completar=False)
+        except Exception:  # a falha a mostrar continua a ser a do motor
+            log.error("pesquisa sem motor, depois de ele falhar", exc_info=True)
+            return
+        res.avisos += [a for a in sem.avisos if a not in res.avisos]
+        if not sem.encontrado:
+            return
+        res.avisos.append(f"O motor falhou: {(res.erro or '').rstrip('. ')}. Os resultados de \"{res.pedido}\" foram lidos "
+                          "diretamente das páginas, sem motor: confirme-os no link.")
+        res.resultados, res.n_paginas = sem.resultados, sem.n_paginas
+        res.erro, res.motor, res.modelo = None, None, ""
 
     def _build_sources(self, hits: list[dict], pages: list[Pagina], pedido: str = "") -> list[dict]:
         sources = []
@@ -373,14 +402,14 @@ class Searcher:
 
     # ------------------------------------------------------------------ comparação
     def compare_item(self, engines: list[Motor], pedido: str, quantidade: float | None = None) -> list[ItemResult]:
-        """Mesma pesquisa em cada motor (sem fallback). As páginas web ficam em cache, por isso
+        """Mesma pesquisa em cada motor (sem fallback, nem para o modo sem motor). As páginas web ficam em cache, por isso
         o tempo de resposta comparado é o tempo do motor de IA (tempo_llm_s)."""
         grupo = str(uuid.uuid4())
         out = []
         for eng in engines:
             eng = eng.sem_alternativa()
             self.progress(f"Comparação: {eng.primary.nome}")
-            r = self.search_item(eng, pedido, quantidade, force_web=True)
+            r = self.search_item(eng, pedido, quantidade, force_web=True, recuperar=False)
             r.comparacao_id = self.db.save_comparison(grupo, pedido, eng.primary.motor, r.modelo or "",
                                                       r.tempo_llm_s, r.custo_usd, r.resultados, r.erro)
             for x in r.resultados:

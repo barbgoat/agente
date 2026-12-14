@@ -154,9 +154,9 @@ class RegistoMetricas:
                 _curto(_v(m.modelo), 80), m.tempo_s, _v(m.tokens_in), _v(m.tokens_out), _v(m.erro), _v(m.http))
 
     def pesquisa(self, m: MetricaPesquisa) -> None:
-        log.info('pesquisa id=%s nivel=%s material="%s" total=%.2fs motor=%.2fs web=%.2fs modelo=%s fallback=%s '
+        log.info('pesquisa id=%s nivel=%s material="%s" total=%.2fs motor=%.2fs web=%.2fs modelo=%s fallback=%s falhou=%s '
                  "tin=%s tout=%s custo=%s fontes=%d resultado=%s", _v(m.id), m.nivel,
                  _curto(m.material, MAX_MATERIAL).replace('"', "'"), m.tempo_total_s, m.tempo_motor_s,
                  max(0.0, m.tempo_total_s - m.tempo_motor_s), _curto(_v(m.modelo), 80),
-                 "sim" if m.fallback else "não", _v(m.tokens_in), _v(m.tokens_out),
+                 "sim" if m.fallback else "não", "sim" if m.motor_falhou else "não", _v(m.tokens_in), _v(m.tokens_out),
                  "-" if m.custo_usd is None else f"{m.custo_usd:.6f}", m.n_fontes, _v(m.resultado))

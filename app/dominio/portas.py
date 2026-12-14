@@ -54,6 +54,7 @@ class MetricaPesquisa:
     tempo_motor_s: float = 0.0   # à espera do motor, incluindo tentativas falhadas; o resto é web e base local
     modelo: str | None = None    # None: não se usou o motor
     fallback: bool = False
+    motor_falhou: bool = False   # não analisou as páginas: o resultado, se houver, foi lido sem ele
     tokens_in: int | None = None
     tokens_out: int | None = None
     custo_usd: float | None = None

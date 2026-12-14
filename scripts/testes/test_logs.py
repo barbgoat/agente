@@ -192,8 +192,8 @@ def test_mensagens_dos_motores_nao_se_registam(registo):
 def test_resumo_da_pesquisa(registo, store, project):
     r = pesquisador(store, project).search_item(Engine(FakeProvider(cost=0.01)), "tubo pneumático\n1/2 " + "z" * 100)
     (l,) = linhas(registo(), "pesquisa")
-    assert list(l) == ["id", "nivel", "material", "total", "motor", "web", "modelo", "fallback", "tin", "tout", "custo",
-                       "fontes", "resultado"]
+    assert list(l) == ["id", "nivel", "material", "total", "motor", "web", "modelo", "fallback", "falhou", "tin", "tout",
+                       "custo", "fontes", "resultado"]
     assert re.fullmatch(r"[0-9a-f]{8}", l["id"]) and l["nivel"] == "medium"
     assert l["material"].startswith("tubo pneumático 1/2 zz") and len(l["material"]) == 80
     assert (l["tin"], l["tout"], l["custo"]) == ("200", "100", "0.020000")  # 2 pedidos ao motor
@@ -204,14 +204,16 @@ def test_resumo_da_pesquisa(registo, store, project):
     assert "3,20" not in registo() and "Tubo PU" not in registo()  # nem respostas nem páginas
 
 
-def test_resumo_com_o_outro_motor_e_com_erro(registo, store, project):
+def test_resumo_com_o_outro_motor_e_com_falha(registo, store, project):
     s = pesquisador(store, project, "low")
     s.search_item(Engine(FakeProvider(fail=True), FakeProvider("openai", "B"), fallback=True), "tubo 12 mm")
     s.search_item(Engine(FakeProvider(fail=True)), "tubo 12 mm")
-    a, b = linhas(registo(), "pesquisa")
-    assert a["fallback"] == "sim" and a["resultado"] != "erro"
-    assert b["fallback"] == "não" and b["resultado"] == "erro" and b["tin"] == "-"
-    assert a["id"] != b["id"]
+    s.search_item(Engine(FakeProvider(fail=True)), "tubo 12 mm", recuperar=False)
+    a, b, c = linhas(registo(), "pesquisa")
+    assert a["fallback"] == "sim" and a["falhou"] == "não" and a["resultado"] != "erro"
+    assert b["falhou"] == "sim" and b["resultado"] != "erro" and b["tin"] == "-"  # lido das páginas, sem motor
+    assert c["falhou"] == "sim" and c["resultado"] == "erro"
+    assert len({a["id"], b["id"], c["id"]}) == 3
 
 
 def test_resumo_sem_motor_da_base_local_e_de_uma_excecao(registo, store, project, monkeypatch):
