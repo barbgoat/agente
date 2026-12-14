@@ -26,8 +26,8 @@ def main() -> int:
         return 0  # já estava aberto: a janela veio para a frente
 
     # só agora: carregar a interface demora alguns segundos, e um segundo clique não precisa dela
-    from app.config import Config
-    from app.db import ProjectStore
+    from app.infra.config import Config
+    from app.dados.projeto_db import ProjectStore
     from app.ui import theme
     from app.ui.main_window import MainWindow
     theme.apply(app)

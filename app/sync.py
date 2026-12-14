@@ -22,8 +22,8 @@ from urllib.parse import parse_qs, urlparse
 
 import httpx
 
-from .config import DATA_DIR, SyncConfig
-from .db import SYNC_TABLES, ProjectStore
+from .infra.config import DATA_DIR, SyncConfig
+from .dados.projeto_db import ProjectStore, SYNC_TABLES
 
 SERVICE = "_refsync._tcp.local."
 MAX_SKEW_S = 300

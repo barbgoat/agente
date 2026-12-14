@@ -10,7 +10,7 @@ import time
 
 import httpx
 
-from ..config import OpenAIConfig
+from ..infra.config import OpenAIConfig
 from ..dominio.dominios_web import domain_allowed, host_of
 from ..dominio.portas import Image, LLMError, LLMResult, MotorLLM
 from .base import parse_json_text

@@ -13,10 +13,10 @@ import httpx2  # noqa: E402
 import pytest  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
-import app.catalogo as catalogo_mod  # noqa: E402
+import app.dados.catalogo_db as catalogo_mod  # noqa: E402
 import app.llm.openai_compat as oc  # noqa: E402
 import app.search as search_mod  # noqa: E402
-from app.config import ClaudeConfig, Config, OpenAIConfig  # noqa: E402
+from app.infra.config import ClaudeConfig, Config, OpenAIConfig  # noqa: E402
 from app.dominio.portas import Image, LLMError  # noqa: E402
 from app.llm import Engine, make_provider  # noqa: E402
 from app.llm.claude import ClaudeProvider  # noqa: E402
@@ -24,7 +24,7 @@ from app.dominio.niveis import NIVEIS  # noqa: E402
 from app.search import Searcher  # noqa: E402
 from app.ui.main_window import MainWindow  # noqa: E402
 from app.ui.project_view import ProjectView  # noqa: E402
-from app.web import Page, WebSearcher  # noqa: E402
+from app.infra.http import Page, WebSearcher  # noqa: E402
 
 from .fakes import FakeProvider, fake_site_transport, make_cfg  # noqa: E402
 from .test_catalogo_fontes import sonepar_cfg, sonepar_transport  # noqa: E402

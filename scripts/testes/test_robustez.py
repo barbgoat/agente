@@ -2,7 +2,7 @@
 import httpx
 
 from app.extrator import _last_brand, extract_without_engine
-from app.web import Page, WebSearcher
+from app.infra.http import Page, WebSearcher
 
 from .fakes import fake_site_transport, make_cfg
 
@@ -50,7 +50,7 @@ def test_pages_are_reused_between_searches():
 
 def test_one_broken_site_does_not_break_the_others():
     cfg = make_cfg()
-    from app.config import Site
+    from app.infra.config import Site
     cfg.sites.append(Site("fabricante2.com", "https://fabricante2.com/s?q={q}"))
     w = WebSearcher(cfg, transport=fake_site_transport())
     pages = w.search(["tubo pneumático 12 mm"], pedido="tubo pneumático 12 mm")

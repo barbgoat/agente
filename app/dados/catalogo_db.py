@@ -22,7 +22,7 @@ import time
 from pathlib import Path
 from typing import Iterable
 
-from ..config import DATA_DIR
+from ..infra.config import DATA_DIR
 from ..dominio.medidas import (_variantes, _variantes_sem_virgula, chave_marca, MARCAS_COMUNS, PENAL_OUTRA_MARCA,
                                PESO_MARCA_DESCONHECIDA, pontuar, ref_norm, termos_de, tokens)
 

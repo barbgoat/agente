@@ -12,12 +12,12 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 import pytest  # noqa: E402
 from PySide6.QtWidgets import QApplication, QMessageBox, QPushButton  # noqa: E402
 
-from app.config import ClaudeConfig, Config, Site  # noqa: E402
+from app.infra.config import ClaudeConfig, Config, Site  # noqa: E402
 from app.dominio.portas import LLMError, LLMResult  # noqa: E402
 from app.llm.claude import ClaudeProvider  # noqa: E402
 from app.ui import settings_dialog  # noqa: E402
 from app.ui.settings_dialog import SettingsDialog  # noqa: E402
-from app.web import WebSearcher  # noqa: E402
+from app.infra.http import WebSearcher  # noqa: E402
 
 from .fakes import fake_site_transport, make_cfg  # noqa: E402
 
@@ -210,8 +210,8 @@ def test_erro_inesperado_no_site_aparece_no_estado(sites):
 # ---------------------------------------------------------------- arranque e motor Claude
 def test_arranque_nao_carrega_o_sdk_do_claude():
     """Era quase todo o tempo de arranque, mesmo com outro motor escolhido. Sem chave, também não é preciso."""
-    codigo = ("import sys; import app.ui.main_window; from app.config import Config; from app.llm import make_provider; "
-              "make_provider(Config(), 'claude', api_key='k'); sys.exit('anthropic' in sys.modules)")
+    codigo = ("import sys; import app.ui.main_window; from app.infra.config import Config; "
+              "from app.llm import make_provider; make_provider(Config(), 'claude', api_key='k'); sys.exit('anthropic' in sys.modules)")
     assert subprocess.run([sys.executable, "-c", codigo], cwd=RAIZ, timeout=60).returncode == 0
 
 

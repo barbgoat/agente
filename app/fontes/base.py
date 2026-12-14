@@ -17,8 +17,8 @@ from __future__ import annotations
 
 from typing import Iterator
 
-from ..config import Site
-from ..web import Page, WebSearcher
+from ..infra.config import Site
+from ..infra.http import Page, WebSearcher
 from ..dominio.modelos import EntradaCatalogo, Produto
 
 

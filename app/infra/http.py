@@ -23,8 +23,8 @@ import httpx
 from bs4 import BeautifulSoup, Tag
 
 from .config import Config, Site
-from .dominio.dominios_web import host_of, matching_domain, url_allowed
-from .dominio.texto import code_norm, looks_like_code, normalize_text, relevance, terms
+from ..dominio.dominios_web import host_of, matching_domain, url_allowed
+from ..dominio.texto import code_norm, looks_like_code, normalize_text, relevance, terms
 
 USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) PesquisaReferencias/1.0"
 MAX_BYTES = 4_000_000

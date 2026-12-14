@@ -5,8 +5,8 @@ import json
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
-from .dominio.niveis import NIVEIS, NIVEL_PADRAO
-from .dominio.dominios_web import normalize_domain
+from ..dominio.niveis import NIVEIS, NIVEL_PADRAO
+from ..dominio.dominios_web import normalize_domain
 
 
 def raiz(ficheiro: str | Path = __file__) -> Path:

@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from functools import lru_cache
 
-from .config import PROMPTS_DIR
+from .infra.config import PROMPTS_DIR
 
 
 @lru_cache(maxsize=None)

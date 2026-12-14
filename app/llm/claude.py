@@ -9,7 +9,7 @@ import base64
 import time
 from typing import TYPE_CHECKING
 
-from ..config import ClaudeConfig
+from ..infra.config import ClaudeConfig
 from ..dominio.portas import Image, LLMError, LLMResult, MotorLLM
 from .base import parse_json_text
 

@@ -16,8 +16,8 @@ from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QFileDialog, QFrame
                                QWidget)
 
 from .. import emails, orcamento
-from ..config import Config
-from ..db import ProjectStore
+from ..infra.config import Config
+from ..dados.projeto_db import ProjectStore
 from ..dominio.modelos import NAO_ENCONTRADO, Projeto
 from ..export import export
 from ..familias import MAX_PESQUISAS
@@ -26,7 +26,7 @@ from ..dominio.niveis import NIVEIS
 from ..dominio.regras import not_found
 from ..search import ItemResult, Searcher
 from ..validacao import reject, validate
-from ..web import WebSearcher
+from ..infra.http import WebSearcher
 from .nivel import SeletorNivel
 from .pesquisa_guiada import AreaGuiada, PainelGuiado
 from .results_table import ResultsTable

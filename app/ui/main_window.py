@@ -9,8 +9,8 @@ from PySide6.QtWidgets import (QApplication, QComboBox, QHBoxLayout, QInputDialo
                                QListWidgetItem, QMainWindow, QMenu, QMenuBar, QMessageBox, QPushButton,
                                QSizePolicy, QSplitter, QStackedWidget, QVBoxLayout, QWidget)
 
-from ..config import MOTORES, Config
-from ..db import ProjectStore
+from ..infra.config import Config, MOTORES
+from ..dados.projeto_db import ProjectStore
 from ..icon import ICON_PNG
 from ..llm import Engine, make_provider, outro_motor
 from ..dominio.niveis import NIVEIS

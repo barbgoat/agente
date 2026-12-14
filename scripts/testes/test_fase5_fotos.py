@@ -4,7 +4,7 @@ import pytest
 from app.dominio.portas import Image, LLMError
 from app.llm import Engine
 from app.search import Searcher
-from app.web import WebSearcher
+from app.infra.http import WebSearcher
 
 from .fakes import FakeProvider, fake_site_transport, make_cfg
 

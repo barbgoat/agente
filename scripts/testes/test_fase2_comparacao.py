@@ -2,7 +2,7 @@
 from app.llm import Engine
 from app.search import Searcher
 from app.validacao import reject, validate
-from app.web import WebSearcher
+from app.infra.http import WebSearcher
 
 from .fakes import FakeProvider, fake_site_transport, make_cfg
 

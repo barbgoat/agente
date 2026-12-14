@@ -100,7 +100,7 @@ def test_every_brand_in_the_panel_is_recognized_by_the_index():
 
 
 def test_named_brand_pushes_other_brands_down(tmp_path):
-    from app.catalogo import Catalogo
+    from app.dados.catalogo_db import Catalogo
     from app.dominio.modelos import EntradaCatalogo
     cat = Catalogo("loja.teste", tmp_path)
     cat.substituir([EntradaCatalogo("https://x/a_1", "contactor 3P 9A 24VDC", "1", marca="Hager"),
@@ -112,7 +112,7 @@ def test_named_brand_pushes_other_brands_down(tmp_path):
 
 
 def test_unknown_brand_is_neutral_not_punished(tmp_path):
-    from app.catalogo import Catalogo
+    from app.dados.catalogo_db import Catalogo
     from app.dominio.modelos import EntradaCatalogo
     cat = Catalogo("loja.teste", tmp_path)
     cat.substituir([EntradaCatalogo("https://x/a_1", "mcn116 disj 6ka 1p 16a curva c", "1"),     # marca por saber

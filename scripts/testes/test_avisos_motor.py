@@ -4,14 +4,14 @@ import httpx
 import httpx2
 import pytest
 
-from app.config import ClaudeConfig, OpenAIConfig
+from app.infra.config import ClaudeConfig, OpenAIConfig
 from app.dominio.modelos import NAO_ENCONTRADO
 from app.dominio.portas import LLMError
 from app.llm import Engine
 from app.llm.claude import ClaudeProvider
 from app.llm.openai_compat import OpenAICompatProvider
 from app.search import Searcher
-from app.web import WebSearcher, clean_query
+from app.infra.http import clean_query, WebSearcher
 
 from .fakes import fake_site_transport, make_cfg
 
@@ -133,7 +133,7 @@ def test_without_engine_not_found(store, project):
 
 def test_manufacturer_ref_never_uses_shop_codes():
     from app.extrator import manufacturer_ref
-    from app.web import Page
+    from app.infra.http import Page
     p = Page("https://loja.sonepar.pt/produtos/x", "loja.sonepar.pt",
              titulo="Disjuntor 40 A, curva C | Sonepar Portugal | ABB - Disjuntor 40 A",
              texto="Ref. fabricante 2CDS212001R0404 Ref. Sonepar 100061 GTIN 4016779631181")

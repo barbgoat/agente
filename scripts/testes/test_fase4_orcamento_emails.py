@@ -4,7 +4,7 @@ from app.llm import Engine
 from app.orcamento import parse_line, parse_text, read_file
 from app.search import Searcher
 from app.validacao import validate
-from app.web import WebSearcher
+from app.infra.http import WebSearcher
 
 from .fakes import FakeProvider, fake_site_transport, make_cfg
 

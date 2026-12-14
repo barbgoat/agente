@@ -76,7 +76,7 @@ def icon(name: str, color: str = TEXT) -> QIcon:
 
 def _asset(name: str, svg: bytes) -> str:
     """Grava um SVG auxiliar do QSS (setas, visto) e devolve o caminho em formato url()."""
-    from ..config import ROOT
+    from ..infra.config import ROOT
     d = ROOT / "assets" / "ui"
     d.mkdir(parents=True, exist_ok=True)
     f = d / f"{name}.svg"

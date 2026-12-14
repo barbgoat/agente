@@ -5,8 +5,8 @@ Sites sem módulo próprio usam a Fonte genérica (detecção automática da pes
 """
 from __future__ import annotations
 
-from ..config import Site
-from ..web import WebSearcher
+from ..infra.config import Site
+from ..infra.http import WebSearcher
 from .base import Fonte
 from .sonepar import Sonepar
 

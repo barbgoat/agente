@@ -4,8 +4,8 @@ import time
 import httpx
 import pytest
 
-from app.config import SyncConfig
-from app.db import ProjectStore
+from app.infra.config import SyncConfig
+from app.dados.projeto_db import ProjectStore
 from app.sync import SyncService, sign, verify
 from app.validacao import reject, validate
 

@@ -12,7 +12,7 @@ from app.llm import Engine  # noqa: E402
 from app.search import Searcher  # noqa: E402
 from app.ui.main_window import MainWindow  # noqa: E402
 from app.ui.project_view import ProjectView  # noqa: E402
-from app.web import WebSearcher  # noqa: E402
+from app.infra.http import WebSearcher  # noqa: E402
 
 from .fakes import FakeProvider, fake_site_transport, make_cfg  # noqa: E402
 
@@ -145,7 +145,7 @@ def test_search_without_engine_uses_local_db_and_sites(win, monkeypatch):
 
 
 def test_gemini_preset_fills_free_model(qapp):
-    from app.config import Config
+    from app.infra.config import Config
     from app.ui.settings_dialog import SettingsDialog
     d = SettingsDialog(Config())
     d.o_preset.setCurrentText("Google Gemini (gratuito)")
@@ -162,7 +162,7 @@ def test_gemini_preset_fills_free_model(qapp):
 def test_settings_pages_scroll_and_fit_screen(qapp):
     from PySide6.QtGui import QGuiApplication
     from PySide6.QtWidgets import QScrollArea, QTabWidget
-    from app.config import Config
+    from app.infra.config import Config
     from app.ui.settings_dialog import SettingsDialog
     d = SettingsDialog(Config())
     tabs = d.findChild(QTabWidget)

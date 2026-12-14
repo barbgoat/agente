@@ -12,7 +12,7 @@ import re
 
 from .dominio.texto import code_norm, looks_like_code, norm_ref, relevance
 from .dominio.regras import candidate, code_in_text, rank_candidates
-from .web import Page
+from .infra.http import Page
 
 _CODE = r"([A-Za-z0-9](?:[A-Za-z0-9.\-/+]|,(?=\d)){1,38}[A-Za-z0-9])"  # "XV3G2,5PT" tem vírgula
 REF_LABELS = re.compile(

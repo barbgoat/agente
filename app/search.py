@@ -18,11 +18,11 @@ from dataclasses import dataclass, field
 from typing import Callable
 
 from . import prompts
-from .config import Config
-from .db import ProjectStore
+from .infra.config import Config
+from .dados.projeto_db import ProjectStore
 from .dominio.modelos import NAO_ENCONTRADO, today
 from .dominio.texto import code_norm, looks_like_code, norm_ref, terms
-from .catalogo import Catalogo
+from .dados.catalogo_db import Catalogo
 from .dominio.medidas import chave_marca, PENAL_OUTRA_MARCA, simplify_query
 from .dominio.regras import (candidate, EXTRACTION_SCHEMA, not_found, PHOTO_SCHEMA, postprocess, QUERIES_SCHEMA,
                              rank_candidates)
@@ -31,7 +31,7 @@ from .fontes import fonte_para
 from .dominio.portas import Image, LLMError
 from .llm import Engine
 from .dominio.niveis import NIVEIS
-from .web import Page, PAGINAS_EM_PARALELO, WebSearcher
+from .infra.http import Page, PAGINAS_EM_PARALELO, WebSearcher
 
 Progress = Callable[[str], None]
 MAX_CONSULTAS = 5  # pedido original + até 4 termos gerados (incl. códigos prováveis, a confirmar no site)

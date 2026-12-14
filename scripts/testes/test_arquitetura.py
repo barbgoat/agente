@@ -3,9 +3,9 @@ from pathlib import Path
 
 import pytest
 
-from app import config
-from app.catalogo import Catalogo
-from app.db import ProjectDB, ProjectStore
+from app.infra import config
+from app.dados.catalogo_db import Catalogo
+from app.dados.projeto_db import ProjectDB, ProjectStore
 from app.dominio import portas
 from app.fontes import MODULOS, Fonte
 

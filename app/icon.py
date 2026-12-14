@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import sys
 
-from .config import ROOT
+from .infra.config import ROOT
 
 ASSETS_DIR = ROOT / "assets"
 ICON_ICO = ASSETS_DIR / "icon.ico"

@@ -13,12 +13,12 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, 
                                QPushButton, QScrollArea, QSpinBox, QTableWidget, QTableWidgetItem, QTabWidget,
                                QVBoxLayout, QWidget)
 
-from ..config import Config, MOTORES, Site
+from ..infra.config import Config, MOTORES, Site
 from ..dominio.dominios_web import normalize_domain
 from ..dominio.portas import LLMError, LLMResult
 from ..llm import make_provider
-from ..secure_store import delete_api_key, load_api_key, save_api_key
-from ..web import WebSearcher
+from ..infra.segredos import delete_api_key, load_api_key, save_api_key
+from ..infra.http import WebSearcher
 from .theme import DANGER, OK, WARN
 
 CLAUDE_MODELS = ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5", "claude-fable-5-2"]

@@ -7,7 +7,7 @@ import httpx2
 import pytest
 
 from app import prompts
-from app.config import ClaudeConfig, Config, OpenAIConfig
+from app.infra.config import ClaudeConfig, Config, OpenAIConfig
 from app.dominio.dominios_web import domain_allowed, normalize_domain, url_allowed
 from app.dominio.modelos import NAO_ENCONTRADO
 from app.dominio.portas import LLMError
@@ -18,7 +18,7 @@ from app.llm.openai_compat import OpenAICompatProvider
 from app.dominio.regras import code_in_text, EXTRACTION_SCHEMA, postprocess
 from app.search import Searcher
 from app.dominio.texto import norm_ref, relevance
-from app.web import BlockedURL, find_search_link, item_matches, parse_html, WebSearcher
+from app.infra.http import BlockedURL, find_search_link, item_matches, parse_html, WebSearcher
 
 from .conftest import ALLOWED
 from .fakes import EMPTY_HTML, PRODUCT_HTML, SEARCH_HTML, FakeProvider, fake_site_transport, listing, make_cfg

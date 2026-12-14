@@ -15,10 +15,10 @@ import time
 import uuid
 from pathlib import Path
 
-from .dominio import texto as embeddings
-from .config import PROJECTS_DIR
-from .dominio.modelos import NAO_ENCONTRADO, Projeto, today
-from .dominio.texto import norm_ref
+from ..dominio import texto as embeddings
+from ..infra.config import PROJECTS_DIR
+from ..dominio.modelos import NAO_ENCONTRADO, Projeto, today
+from ..dominio.texto import norm_ref
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS projetos (

@@ -5,8 +5,8 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))  # raiz do projeto (AGENT)
 
-from app.config import Config  # noqa: E402
-from app.db import ProjectStore  # noqa: E402
+from app.infra.config import Config  # noqa: E402
+from app.dados.projeto_db import ProjectStore  # noqa: E402
 
 ALLOWED = ["fornecedor1.pt", "fabricante2.com"]
 

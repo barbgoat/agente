@@ -1,7 +1,7 @@
 """Fábrica de motores + fallback."""
 from __future__ import annotations
 
-from ..config import MOTORES, Config
+from ..infra.config import Config, MOTORES
 from ..dominio.niveis import NIVEIS
 from ..dominio.portas import Image, LLMError, LLMResult, MotorLLM
 from .claude import ClaudeProvider
@@ -12,7 +12,7 @@ __all__ = ["make_provider", "Engine", "outro_motor"]
 
 def make_provider(cfg: Config, motor: str, api_key: str | None = None) -> MotorLLM:
     if api_key is None:
-        from ..secure_store import load_api_key
+        from ..infra.segredos import load_api_key
         api_key = load_api_key(motor)
     n = NIVEIS[cfg.nivel]
     if motor == "claude":
