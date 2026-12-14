@@ -45,6 +45,7 @@ class Page:
     is_search: bool = False
     query: str = ""
     erro: str | None = None
+    estado: str = ""                                  # preenchido pelo módulo do site (ex: "recondicionado")
     sem_resultados: bool = False                      # a loja respondeu "não foram encontrados produtos"
 
     def as_source(self, terms: list[str] | None = None, limit: int = TEXT_LIMIT) -> str:
@@ -99,6 +100,7 @@ def _product_from_jsonld(items: list[dict]) -> dict:
             "marca": brand, "descricao": (it.get("description") or "")[:300],
             "preco": offers.get("price") or offers.get("lowPrice"),
             "moeda": offers.get("priceCurrency"),
+            "categoria": it.get("category") if isinstance(it.get("category"), str) else None,
         }
         return {k: v for k, v in prod.items() if v not in (None, "", [])}
     return {}

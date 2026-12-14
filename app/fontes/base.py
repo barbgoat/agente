@@ -25,6 +25,9 @@ from .leitor import WebSearcher
 class Fonte:
     """Fonte genérica: funciona com qualquer site. Módulos de sites específicos herdam e afinam."""
     tem_catalogo = False           # True se a fonte sabe listar o catálogo inteiro
+    tem_pesquisa = True            # False se o site pede aos programas que não usem a pesquisa dele (robots.txt)
+    semelhanca_minima = 0.0        # produtos do catálogo menos parecidos com o pedido do que isto (0 a 1) ignoram-se
+    catalogo_de_codigos = False    # True se o catálogo só tem códigos: procura-se por eles, não por palavras
     tem_listagens = False          # True se a fonte sabe ler as listagens de categoria
 
     def __init__(self, site: Site, web: WebSearcher):
@@ -40,9 +43,13 @@ class Fonte:
         return self.web.search_site(self.site, termos)
 
     # ---------------------------------------------------------------- página de produto
+    def afinar(self, pagina: Page) -> Page:
+        """Completa os dados de uma página com o que só este site escreve à sua maneira."""
+        return pagina
+
     def ler_produto(self, url: str) -> Produto | None:
         from ..extracao.referencias import datasheet_of, manufacturer_ref, name_and_brand
-        p = self.web.fetch_page(url)
+        p = self.afinar(self.web.fetch_page(url))  # fica em memória: a leitura seguinte já a encontra assim
         if p.erro:
             if p.erro in ("HTTP 404", "HTTP 410"):
                 return Produto(url=url, fonte=self.dominio, inexistente=True)
@@ -50,7 +57,7 @@ class Fonte:
         nome, marca = name_and_brand(p)
         preco = p.produto.get("preco")
         prod = Produto(url=p.url, fonte=self.dominio, nome=nome, marca=marca, referencia=manufacturer_ref(p),
-                       datasheet=datasheet_of(p), texto=p.texto,
+                       datasheet=datasheet_of(p), texto=p.texto, estado=p.estado,
                        preco=f"{preco} {p.produto.get('moeda') or ''}".strip() if preco else None)
         if not prod.referencia and prod.datasheet:
             prod.referencia = self.ref_da_ficha(prod.datasheet, nome, p.url)

@@ -94,6 +94,16 @@ def _one_line(s: str | None, maxlen: int = 140) -> str | None:
     return s if len(s) <= maxlen else s[: maxlen - 1] + "…"
 
 
+def _com_estado(descricao: str | None, duvida: str | None, estado: str) -> tuple[str | None, str | None]:
+    """Uma peça que não é nova tem de se notar em todo o lado: na tabela, na validação e nos emails."""
+    if not estado:
+        return descricao, duvida
+    marca = f"({estado})"
+    if marca not in (descricao or ""):
+        descricao = f"{(descricao or '')[:150 - len(marca)].strip()} {marca}".strip()
+    return descricao, " ".join(x for x in (f"Atenção ao estado do produto: {estado}.", duvida) if x)
+
+
 def not_found(pedido: str, quantidade=None, duvida: str | None = None, motor: str | None = None) -> dict:
     return {"pedido": pedido, "quantidade": quantidade, "referencia": NAO_ENCONTRADO, "marca": None,
             "fornecedor": None, "descricao": None, "preco": None, "data": None, "datasheet": None,
@@ -202,11 +212,12 @@ def postprocess(raw: list[dict], *, pedido: str, quantidade, sources: list[dict]
         if c["retirado"]:
             duvida = " ".join(x for x in (f"Não confirmado na página, por isso retirado: {', '.join(c['retirado'])}.",
                                           duvida) if x)
+        descricao, duvida = _com_estado(_one_line(c["descricao"]), duvida, src.get("estado") or "")
         out.append({
             "pedido": pedido, "quantidade": quantidade, "referencia": ref,
             "marca": c["marca"],
             "fornecedor": (src or {}).get("fornecedor"),
-            "descricao": _one_line(c["descricao"]),
+            "descricao": descricao,
             "preco": c["preco"],
             "data": c["data"],
             "datasheet": datasheet or (local or {}).get("datasheet"),
@@ -223,22 +234,28 @@ def postprocess(raw: list[dict], *, pedido: str, quantidade, sources: list[dict]
 
 
 def candidate(pedido: str, quantidade, ref: str, marca, fornecedor: str, nome: str, link: str,
-              datasheet=None, preco=None, score: float = 0.0, origem: str = "web", nota: str = "") -> dict:
+              datasheet=None, preco=None, score: float = 0.0, origem: str = "web", nota: str = "", estado: str = "") -> dict:
     return {"pedido": pedido, "quantidade": quantidade, "referencia": ref, "marca": marca,
             "fornecedor": fornecedor, "descricao": (nome or "")[:160] or None, "preco": preco,
             "data": today() if preco else None, "datasheet": datasheet, "link": link, "origem": origem,
-            "verificado": True, "motor": None, "_score": score, "_nota": nota}
+            "verificado": True, "motor": None, "_score": score, "_nota": nota, "_estado": estado}
 
 
 def rank_candidates(found: list[dict], pedido: str, max_alt: int = 3, rejected: set[str] | None = None) -> list[dict]:
     """Ordena por semelhança, tira repetidos e rejeitadas, e dá a confiança (nunca "exato" por descrição)."""
     rejected = rejected or set()
-    vistos, unicos = set(), []
+    vistos: dict[str, int] = {}
+    unicos: list[dict] = []
     for r in sorted(found, key=lambda r: -r["_score"]):
         n = norm_ref(r["referencia"])
-        if n in vistos or n in rejected:
+        if n in rejected:
             continue
-        vistos.add(n)
+        if n in vistos:
+            antes = unicos[vistos[n]]
+            if antes.get("_estado") and not r.get("_estado"):  # a mesma referência, nova noutra loja: fica essa
+                unicos[vistos[n]] = {**r, "_score": antes["_score"]}
+            continue
+        vistos[n] = len(unicos)
         unicos.append(r)
     out = []
     n_termos = len(terms(pedido))
@@ -253,5 +270,6 @@ def rank_candidates(found: list[dict], pedido: str, max_alt: int = 3, rejected: 
         r["confianca"] = conf
         r["duvida"] = (f"Sem motor: {nota or 'lido da página da loja'} (semelhança com o pedido "
                        f"{min(score, 1):.0%}). Confirme no link se é o material pedido.")
+        r["descricao"], r["duvida"] = _com_estado(r["descricao"], r["duvida"], r.pop("_estado", ""))
         out.append(r)
     return out

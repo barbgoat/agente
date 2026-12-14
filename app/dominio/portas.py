@@ -120,10 +120,15 @@ class MotorLLM(ABC):
 class Fonte(Protocol):
     """Um site de um fornecedor."""
     tem_catalogo: bool
+    tem_pesquisa: bool
+    semelhanca_minima: float
+    catalogo_de_codigos: bool
     tem_listagens: bool
 
     @property
     def dominio(self) -> str: ...
+
+    def afinar(self, pagina): ...
 
     def ler_produto(self, url: str) -> Produto | None: ...
 
@@ -261,6 +266,7 @@ class Pagina(Protocol):
     titulo: str
     is_search: bool      # lista de resultados da pesquisa do site
     pdfs: list[str]
+    estado: str          # vazio, ou o que o produto tem de diferente de um novo (ex: recondicionado)
     erro: str | None
 
     def as_source(self, terms: list[str] | None = None) -> str: ...
@@ -270,7 +276,7 @@ class LeitorWeb(Protocol):
     """Pesquisa nos sites permitidos e leitura das páginas."""
     avisos: list[str]
 
-    def adiantar(self, query: str) -> None: ...
+    def adiantar(self, query: str, sites: list[Site] | None = None) -> None: ...
 
     def search(self, queries: list[str], progress=None, pedido: str = "", sites: list[Site] | None = None,
                paginas: int | None = None) -> list[Pagina]: ...

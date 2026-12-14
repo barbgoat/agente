@@ -9,6 +9,9 @@ Tarefa: escolhe as referências destas fontes que correspondem ao material pedid
 - "fonte" = número da fonte onde leste o código (ex: 3).
 - referencia = código do fabricante tal como escrito na fonte. Códigos internos da loja (ex: "Código Sonepar",
   "Ref. Sonepar", "Código loja", SKU interno) NÃO são referências de fabricante: não os uses como referencia.
+  Exceção: se a fonte disser "Número de artigo para encomenda", usa esse número como referencia e diz em duvida que é
+  o número de artigo da loja, não o do fabricante.
+- Se uma fonte disser "Estado: recondicionado" e outra tiver a mesma referência nova, cita a nova.
 - Listas de resultados de pesquisa: só servem se o item corresponder claramente ao pedido.
 - Preferir fontes [LOCAL] quando correspondem ao pedido.
 - Se nenhuma fonte serve: um único resultado com referencia "não encontrado", confianca "não encontrado", fonte 0 e a dúvida.

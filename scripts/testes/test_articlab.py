@@ -11,6 +11,7 @@ import ast
 import base64
 import copy
 import csv
+import gzip
 import inspect
 import json
 import logging
@@ -53,18 +54,21 @@ from app.dominio.medidas import pontuar, simplify_query, tokens
 from app.dominio.modelos import EntradaCatalogo, NAO_ENCONTRADO, Site, today
 from app.dominio.niveis import NIVEIS
 from app.dominio.portas import Image, LLMError, LLMResult, MetricaPesquisa, MotorLLM
-from app.dominio.regras import code_in_text, EXTRACTION_SCHEMA, postprocess
-from app.dominio.texto import norm_ref, relevance
+from app.dominio.regras import candidate, code_in_text, EXTRACTION_SCHEMA, postprocess, rank_candidates
+from app.dominio.texto import codigos_em, norm_ref, relevance
 from app.extracao.html import find_search_link, item_matches, Page, parse_html
 from app.extracao.pdf import texto_pdf
 from app.extracao.referencias import _last_brand, extract_without_engine, ref_from_datasheet
 from app.fontes.base import Fonte
 from app.fontes.leitor import clean_query, WebSearcher
-from app.fontes.registo import fonte_para, MODULOS
+from app.fontes.kaiserkraft import Kaiserkraft
+from app.fontes.registo import fonte_para, Leitor, MODULOS
 from app.fontes.sonepar import Sonepar
+from app.fontes.unis import Unis
 from app.infra import config, logs, segredos
 from app.infra.config import ClaudeConfig, Config, OpenAIConfig, SyncConfig
-from app.infra.http import BlockedURL
+from app.infra.http import BlockedURL, PROGRAMA
+from app.infra.robots import Robots
 from app.llm import prompts
 from app.llm.base import parse_json_text
 from app.llm.claude import ClaudeProvider, strict_schema
@@ -1173,6 +1177,225 @@ def test_catalogo_fontes__sonepar_product_reads_manufacturer_ref_brand_and_shop_
     p = Sonepar(sonepar_cfg().sites[0], web).ler_produto(S + "/produtos/w03/02/01/tomada-schuko-branca_804280")
     assert p.referencia == "37131CBR" and p.marca == "Efapel" and p.codigo_loja == "804280"
     assert p.datasheet.endswith("MD22_804280.pdf")
+
+
+# ---------------------------------------------------------------- robots.txt
+@pytest.mark.parametrize("regras, url, permitido", [
+    ("Disallow: /*searchTerm=", "/web/c/?searchTerm=disjuntor", False),  # o leitor do Python ignorava os "*"
+    ("Disallow: /*searchTerm=", "/web/c/?x=1", True),
+    ("Disallow: /cart$", "/cart", False), ("Disallow: /cart$", "/cartoes", True),
+    ("Disallow: /search", "/search?text=x", False), ("Disallow: /search", "/a/search", True),
+    ("Disallow: /*.pdf$", "/fichas/a.pdf", False), ("Disallow: /*.pdf$", "/fichas/a.pdf?v=2", True),
+    ("Disallow: /a\nAllow: /a/b", "/a/b/c", True), ("Allow: /a\nDisallow: /a/b", "/a/b/c", False),  # a mais comprida
+    ("Allow: /a\nDisallow: /a", "/a", True),  # empate: permite
+    ("Disallow:", "/x", True), ("Disallow: /", "/x", False), ("Disallow: /   # tudo", "/x", False),
+    ("Disallow: /preços", "/pre%C3%A7os/1", False), ("Disallow: /a.b", "/axb", True),
+])
+def test_catalogo_fontes__robots_rules_follow_the_standard(regras, url, permitido):
+    assert Robots("User-agent: *\n" + regras).permite(PROGRAMA, "https://x.pt" + url) is permitido
+
+
+def test_catalogo_fontes__robots_groups_by_program_name():
+    r = Robots("\ufeffUser-Agent: outro\nUser-agent: pesquisareferencias/2\nDisallow: /so-nos\n\n"
+               "User-agent: *\nDisallow: /\n\nSitemap: https://x.pt/s.xml")
+    assert r.permite(PROGRAMA, "https://x.pt/livre") and not r.permite(PROGRAMA, "https://x.pt/so-nos/1")
+    assert not r.permite("mais-um", "https://x.pt/livre") and not r.permite("outro", "https://x.pt/so-nos")
+    assert Robots("").permite(PROGRAMA, "https://x.pt/") and Robots("<html>erro</html>").permite(PROGRAMA, "https://x.pt/a")
+
+
+def test_catalogo_fontes__robots_redirect_is_followed_only_inside_allowed_sites():
+    def ler(destino):
+        def handler(req):
+            if req.url.path == "/robots.txt":
+                return httpx.Response(301, headers={"location": destino})
+            return httpx.Response(200, text="User-agent: *\nDisallow: /privado")
+        return WebSearcher(make_cfg(), transport=httpx.MockTransport(handler))._robots_ok("https://fornecedor1.pt/privado/1")
+    assert ler("https://www.fornecedor1.pt/regras.txt") is False
+    assert ler("https://outro-site.pt/regras.txt") is True  # não se sai dos sites permitidos: conta como não existir
+
+
+# ---------------------------------------------------------------- kaiserkraft: só catálogo, sem pesquisa no site
+KK = "https://www.kaiserkraft.pt"
+KK_CARRO = KK + "/carros/carros-de-plataforma/carro-de-plataforma-km731/cxlxa-1000-x-600-x-1000-mm/p/M4955233/"
+KK_QUADRO = KK + "/whiteboard-silva-movel-smit-visual/b/S33581539/"
+
+
+def kk_transport(log):
+    paginas = {KK_CARRO: ("Carro de plataforma KM731 – Kongamek: CxLxA 1000 x 600 x 1000 mm", "527024 49", "1.295,-"),
+               KK_QUADRO: ("Estante em aço", "159638 49", "99,50")}
+
+    def handler(req: httpx.Request):
+        url = str(req.url)
+        log.append(url)
+        if req.url.path == "/robots.txt":
+            return httpx.Response(200, text="User-agent: *\nDisallow: /search\nDisallow: /*?text=")
+        if req.url.path == "/sitemap.xml":
+            return httpx.Response(200, text=f"<loc>{KK}/sitemaps/CATEGORY-pt.xml</loc><loc>{KK}/sitemaps/PRODUCT-pt-0.xml</loc>")
+        if "PRODUCT" in url:
+            return httpx.Response(200, text="".join(f"<url><loc><![CDATA[{u}]]></loc></url>"
+                                                    for u in (KK_CARRO, KK_CARRO, KK_QUADRO, KK + "/ajuda/w/x/")))
+        if url in paginas:
+            titulo, artigo, preco = paginas[url]
+            return httpx.Response(200, headers={"content-type": "text/html"}, text=(
+                f"<html><head><title>{titulo} | kaiserkraft</title></head><body><main><h1>{titulo}</h1>"
+                f"<p>Nº: {artigo}</p><p>Envio gratuito a partir de 150 € (s/IVA)</p>"
+                f"<p>{preco} € Preço / unid. (Preço s/IVA)</p></main></body></html>"))
+        return httpx.Response(404)
+    return httpx.MockTransport(handler)
+
+
+@pytest.fixture
+def kk(monkeypatch, tmp_path):
+    monkeypatch.setattr(catalogo_mod, "CATALOGOS_DIR", tmp_path / "catalogos")
+    monkeypatch.setattr(atualizacao_mod, "_CATALOGOS", {})
+    cfg, log = Config(sites=[Site("kaiserkraft.pt")]), []
+    return cfg, log, Leitor(cfg, transport=kk_transport(log))
+
+
+def test_catalogo_fontes__kaiserkraft_catalog_and_product(kk):
+    cfg, log, web = kk
+    f = fonte_para(cfg.sites[0], web)
+    assert isinstance(f, Kaiserkraft)
+    assert [(e.codigo_loja, e.nome, e.categoria) for e in f.catalogo()] == [
+        ("M4955233", "carro de plataforma km731 cxlxa 1000 x 600 x 1000 mm", "carros carros de plataforma"),
+        ("S33581539", "whiteboard silva movel smit visual", "")]  # sem repetidos nem páginas que não são produtos
+    p = f.ler_produto(KK_CARRO)
+    assert (p.referencia, p.marca, p.preco) == ("527024 49", "Kongamek", "1.295,00 € s/IVA")
+    assert confirmar_preco(p.preco, p.texto) == (p.preco, True)
+    q = f.ler_produto(KK_QUADRO)
+    assert (q.referencia, q.marca, q.preco) == ("159638 49", None, "99,50 € s/IVA")  # sem marca no título: não se inventa
+    assert f.ler_produto(KK_CARRO).texto.count("Número de artigo para encomenda") == 1
+
+
+@pytest.mark.parametrize("com_motor", [False, True])
+def test_catalogo_fontes__kaiserkraft_never_uses_the_forbidden_search(kk, store, project, com_motor):
+    cfg, log, web = kk
+    s = Searcher(cfg, store, project.id, ligacoes(), web=web)
+    motor = Engine(FakeProvider(extraction={"resultados": [{"referencia": "527024 49", "fonte": 1, "marca": "Kongamek",
+                                                            "confianca": "exato"}]}))
+
+    def procurar(q):
+        return s.search_item(motor, q) if com_motor else s.search_without_engine(q)
+    r = procurar("carro de plataforma 1000 x 600")
+    assert r.resultados[0]["referencia"] == "527024 49" and r.avisos == []
+    r = procurar("831803")  # um código: o catálogo não o conhece, e diz-se porquê
+    assert not r.encontrado and any("não por código" in a for a in r.avisos)
+    n = len(log)
+    r = procurar("disjuntor 1P 16A curva C plataforma")  # vagamente parecido: nem abre as páginas
+    assert not r.encontrado and len(log) == n
+    assert not [u for u in log if "search" in u or "text=" in u or "pesquisa" in u]
+
+
+def test_catalogo_fontes__site_test_uses_the_module_when_search_is_forbidden(kk):
+    cfg, log, web = kk
+    assert web.test_site(cfg.sites[0]).startswith("OK: lê o catálogo público")
+    assert "não consegui" in Leitor(cfg, transport=httpx.MockTransport(lambda r: httpx.Response(
+        200 if "PRODUCT" in str(r.url) or r.url.path == "/sitemap.xml" else 404,
+        text=f"<loc>{KK}/sitemaps/PRODUCT-0.xml</loc><loc>{KK_CARRO}</loc>"))).test_site(cfg.sites[0])
+
+
+# ---------------------------------------------------------------- UNIS: catálogo só de códigos, peças recondicionadas
+UNIS = "https://www.unisgroup.com/pt-pt"
+UNIS_PLC, UNIS_NOVO, UNIS_SO_REP = (f"{UNIS}/produtos/{c}" for c in ("6es7138-4ca00-0aa0", "bus3-15-30-31-010", "xvb-l0m4"))
+
+
+def unis_transport(log):
+    usado = "Recondicionados Produto reutilizável, porque foi limpo e testado. Por exemplo, podem faltar manuais. "
+    novo = "Novo Produto novo na caixa com selo original de fábrica. "
+    paginas = {UNIS_PLC: ("6ES7138-4CA00-0AA0", "Siemens", usado + "Preço 12,00 € sem IVA"),
+               UNIS_NOVO: ("BUS3-15/30-31-010", "Diversen", novo + "Preço 1 402,00 € sem IVA"),
+               UNIS_SO_REP: ("XVB L0M4", "Schneider", "")}
+
+    def handler(req: httpx.Request):
+        url = str(req.url)
+        log.append(url)
+        if url.endswith("robots.txt"):
+            return httpx.Response(200, text="User-agent: *\nDisallow: /*?search=*")
+        if url == UNIS + "/sitemap.xml":
+            return httpx.Response(200, text=f"<loc>{UNIS}/sitemap/a-1.xml.gz</loc>")
+        if url.endswith(".xml.gz"):
+            locs = "".join(f"<url><loc>{u}</loc></url>" for u in (UNIS + "/sobre", UNIS_PLC, UNIS_NOVO, UNIS_SO_REP))
+            return httpx.Response(200, content=gzip.compress(locs.encode()),
+                                  headers={"content-type": "application/octet-stream"})
+        if url not in paginas:
+            return httpx.Response(404)
+        ref, marca, venda = paginas[url]
+        dados = {"@type": "Product", "name": ref, "mpn": ref + "-repair", "brand": {"name": marca},
+                 "category": "Home > Produtos > PLC", "offers": [{"price": 999, "priceCurrency": "EUR"}]}
+        return httpx.Response(200, headers={"content-type": "text/html"}, text=(
+            f"<html><head><title>{ref}</title><script type='application/ld+json'>{json.dumps(dados)}</script></head><body>"
+            f"<main><h1>{ref}</h1><p>{marca} Ignorar galeria de imagens {venda} O seu produto tem anomalias? Reparação "
+            f"Iremos proceder à reparação. Preço 135,00 € sem IVA Novo Produtos novos em caixa. {usado}Informações de produto "
+            f'"{ref}" Altura: 119 mm Marca: {marca.upper()} Fechar menu 0 de 0 avaliações</p></main></body></html>'))
+    return httpx.MockTransport(handler)
+
+
+@pytest.fixture
+def unis(monkeypatch, tmp_path):
+    monkeypatch.setattr(catalogo_mod, "CATALOGOS_DIR", tmp_path / "catalogos")
+    monkeypatch.setattr(atualizacao_mod, "_CATALOGOS", {})
+    cfg, log = Config(sites=[Site("unisgroup.com")]), []
+    return cfg, log, Leitor(cfg, transport=unis_transport(log))
+
+
+def test_catalogo_fontes__unis_product_state_and_sale_price(unis):
+    cfg, log, web = unis
+    f = fonte_para(cfg.sites[0], web)
+    assert isinstance(f, Unis) and [e.url for e in f.catalogo()] == [UNIS_PLC, UNIS_NOVO, UNIS_SO_REP]
+    p = f.ler_produto(UNIS_PLC)
+    assert (p.referencia, p.marca, p.preco, p.estado) == ("6ES7138-4CA00-0AA0", "Siemens", "12,00 € s/IVA", "recondicionado")
+    assert p.nome == "PLC 6ES7138-4CA00-0AA0" and "119 mm" in p.texto
+    assert confirmar_preco("12,00 € s/IVA", p.texto)[1] and not confirmar_preco("135,00 €", p.texto)[1]  # o da reparação
+    n = f.ler_produto(UNIS_NOVO)
+    assert (n.referencia, n.marca, n.preco, n.estado) == ("BUS3-15/30-31-010", None, "1.402,00 € s/IVA", "")
+    assert confirmar_preco(n.preco, n.texto) == (n.preco, True) and "DIVERSEN" not in n.texto
+    r = f.ler_produto(UNIS_SO_REP)
+    assert r.preco is None and "só reparação" in r.estado
+    assert f.ler_produto(UNIS_PLC).texto == p.texto  # ler outra vez não estraga
+    assert web.test_site(cfg.sites[0]).startswith("OK: lê o catálogo público")
+
+
+def test_catalogo_fontes__unis_unknown_layout_is_never_shown_as_new():
+    p = Page(url=UNIS_PLC, domain="unisgroup.com", texto="ABC-123 Preço 5 €", produto={"nome": "ABC-123", "preco": 9})
+    p = Unis(Site("unisgroup.com"), None).afinar(p)
+    assert p.estado and "preco" not in p.produto
+
+
+@pytest.mark.parametrize("com_motor", [False, True])
+@pytest.mark.parametrize("pedido", ["6ES7138-4CA00-0AA0", "6es71384ca000aa0", "módulo de potência siemens 6ES7138-4CA00-0AA0 para ET200S"])
+def test_catalogo_fontes__unis_finds_codes_and_flags_refurbished(unis, store, project, com_motor, pedido):
+    cfg, log, web = unis
+    s = Searcher(cfg, store, project.id, ligacoes(), web=web)
+    motor = Engine(FakeProvider(extraction={"resultados": [{"referencia": "6ES7138-4CA00-0AA0", "fonte": 1, "marca": "Siemens",
+                                                            "preco": "12,00 € s/IVA", "confianca": "exato"}]}))
+    res = s.search_item(motor, pedido) if com_motor else s.search_without_engine(pedido)
+    r = res.resultados[0]
+    assert (r["referencia"], r["confianca"], r["preco"]) == ("6ES7138-4CA00-0AA0", "exato", "12,00 € s/IVA")
+    assert "(recondicionado)" in r["descricao"] and "recondicionado" in r["duvida"]  # mesmo que o motor não o diga
+    assert not [u for u in log if "search" in u or "?" in u]
+
+
+def test_catalogo_fontes__unis_says_it_only_knows_codes(unis, store, project):
+    cfg, log, web = unis
+    s = Searcher(cfg, store, project.id, ligacoes(), web=web)
+    r = s.search_without_engine("disjuntor 1P 16A curva C")
+    assert not r.encontrado and any("não por palavras" in a for a in r.avisos)
+    r = s.search_without_engine("6ES7999-9XX99-9XX9")
+    assert not r.encontrado and r.avisos == []  # procurou-se; não existe
+
+
+def test_regras__new_part_wins_over_the_refurbished_one():
+    usada = candidate("X", None, "ABC-123", None, "usados.pt", "ABC-123", "https://usados.pt/1", score=2.0, estado="recondicionado")
+    nova = candidate("X", None, "ABC123", None, "novos.pt", "ABC-123", "https://novos.pt/1", score=1.5)
+    r = rank_candidates([usada, nova], "X")
+    assert len(r) == 1 and r[0]["fornecedor"] == "novos.pt" and "recondicionado" not in r[0]["duvida"]
+    assert r[0]["confianca"] == "exato" and not [k for k in r[0] if k.startswith("_")]
+
+
+def test_texto__codes_inside_a_request():
+    c = codigos_em("autómato siemens 6ES7138-4CA00-0AA0, novo")
+    assert "6ES7138-4CA00-0AA0" in c and not [x for x in codigos_em("cabo 3G2,5 preto") if x == "cabo"]
+    assert "XVB L0M4" in codigos_em("sinalizador XVB L0M4") and "16A" not in codigos_em("disjuntor 16A 10000")
 
 
 # ---------------------------------------------------------------- índice local

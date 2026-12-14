@@ -38,8 +38,8 @@ class AtualizadorCatalogos:
                     cat.atualizar(fonte, progress=progress)
                 except Exception as e:
                     if not cat.total():
-                        avisos.append(f"{fonte.dominio}: não consegui ler o catálogo ({type(e).__name__}); "
-                                      "usei a pesquisa do site.")
+                        avisos.append(f"{fonte.dominio}: não consegui ler o catálogo ({type(e).__name__})"
+                                      + ("; usei a pesquisa do site." if fonte.tem_pesquisa else "."))
                         return None
                     avisos.append(f"{fonte.dominio}: não consegui atualizar o catálogo; usei o anterior.")
         return cat

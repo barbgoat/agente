@@ -20,19 +20,18 @@ def ligacoes():
     from app.dados.catalogo_db import Catalogo
     from app.dominio.portas import Ligacoes
     from app.extracao.referencias import page_candidates
-    from app.fontes.leitor import WebSearcher
-    from app.fontes.registo import fonte_para
+    from app.fontes.registo import fonte_para, Leitor
     from app.infra.logs import RegistoMetricas
     from app.llm import prompts
     from app.sync.catalogo import AtualizadorCatalogos
-    return Ligacoes(novo_leitor=WebSearcher, fonte_para=fonte_para, catalogos=AtualizadorCatalogos(Catalogo),
+    return Ligacoes(novo_leitor=Leitor, fonte_para=fonte_para, catalogos=AtualizadorCatalogos(Catalogo),
                     candidatos_das_paginas=page_candidates, prompts=prompts, metricas=RegistoMetricas())
 
 
 def definicoes(cfg):
     """Definições do programa, ligadas aos motores, às chaves e à rede local verdadeiros."""
     from app.dominio.portas import LigacoesDefinicoes
-    from app.fontes.leitor import WebSearcher
+    from app.fontes.registo import Leitor
     from app.infra import segredos
     from app.infra.logs import RegistoMetricas
     from app.llm.motor import Engine, make_provider
@@ -45,7 +44,7 @@ def definicoes(cfg):
         from app.sync.lan import SyncService  # só se carrega com a rede local ligada
         return SyncService(*args, **kw)
     return ServicoDefinicoes(cfg, LigacoesDefinicoes(novo_motor=novo_motor, com_alternativa=Engine, chaves=segredos,
-                                                     novo_leitor=WebSearcher, nova_partilha=nova_partilha))
+                                                     novo_leitor=Leitor, nova_partilha=nova_partilha))
 
 
 def main() -> int:

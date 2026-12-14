@@ -7,15 +7,16 @@ from __future__ import annotations
 
 import threading
 import time
-import urllib.robotparser
 from urllib.parse import urljoin, urlparse
 
 import httpx
 
 from .config import Config
+from .robots import Robots
 from ..dominio.dominios_web import url_allowed
 
-USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) PesquisaReferencias/1.0"
+PROGRAMA = "PesquisaReferencias"  # o nome a que os sites se podem dirigir no robots.txt
+USER_AGENT = f"Mozilla/5.0 (Windows NT 10.0; Win64; x64) {PROGRAMA}/1.0"
 MAX_BYTES = 4_000_000
 MIN_INTERVAL_S = 0.3  # entre pedidos ao mesmo site
 RETRIES = 2           # novas tentativas em falhas de rede passageiras
@@ -32,7 +33,7 @@ class ClienteHTTP:
         self.allowed = cfg.allowed_domains
         self.client = httpx.Client(timeout=cfg.web.timeout_s, follow_redirects=False, transport=transport,
                                    headers={"User-Agent": USER_AGENT, "Accept-Language": "pt-PT,pt;q=0.9,en;q=0.6"})
-        self._robots: dict[str, urllib.robotparser.RobotFileParser | None] = {}
+        self._robots: dict[str, Robots | None] = {}
         self._last_hit: dict[str, float] = {}
         self._lock = threading.Lock()
         self.delay = MIN_INTERVAL_S if transport is None else 0.0
@@ -47,18 +48,24 @@ class ClienteHTTP:
         p = urlparse(url)
         base = f"{p.scheme}://{p.netloc}"
         if base not in self._robots:
-            rp = urllib.robotparser.RobotFileParser()
             try:
-                r = self.client.get(base + "/robots.txt")
-                if r.status_code == 200:
-                    rp.parse(r.text.splitlines())
-                    self._robots[base] = rp
-                else:
-                    self._robots[base] = None  # sem robots.txt -> permitido
+                r = self._ler_robots(base + "/robots.txt")
+                self._robots[base] = Robots(r.text) if r is not None and r.status_code == 200 else None
             except httpx.HTTPError:
-                self._robots[base] = None
+                self._robots[base] = None  # sem robots.txt -> permitido
         rp = self._robots[base]
-        return rp is None or rp.can_fetch(USER_AGENT, url)
+        return rp is None or rp.permite(PROGRAMA, url)
+
+    def _ler_robots(self, url: str) -> httpx.Response | None:
+        """O robots.txt, seguindo até 5 redirecionamentos (só dentro dos domínios permitidos)."""
+        for _ in range(6):
+            r = self.client.get(url)
+            if not (r.is_redirect and r.headers.get("location")):
+                return r
+            url = urljoin(url, r.headers["location"])
+            if not url_allowed(url, self.allowed):
+                break
+        return None
 
     def _throttle(self, host: str) -> None:
         """Pausa mínima entre pedidos ao mesmo site (segura com vários sites em paralelo)."""

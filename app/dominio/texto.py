@@ -80,6 +80,20 @@ def looks_like_code(q: str) -> bool:
         and len(q.split()) <= 2 and bool(re.search(r"[A-Za-z]", q) or len(q) >= 5)
 
 
+def codigos_em(texto: str) -> list[str]:
+    """Pedaços do pedido que podem ser um código ("autómato siemens 6ES7138-4CA00-0AA0"), dos mais compridos para os mais
+    curtos. Alguns não são: servem para comparar com códigos conhecidos, nunca como resposta."""
+    palavras = [w for w in (p.strip(".,;:()\"'") for p in texto.split()) if w]
+    out = []
+    for n in (3, 2, 1):  # há códigos escritos com espaços ("XVB L0M4")
+        for i in range(len(palavras) - n + 1):
+            c = " ".join(palavras[i:i + n])
+            norma = code_norm(c)
+            if len(norma) >= (6 if norma.isdigit() else 5) and any(x.isdigit() for x in norma) and c not in out:
+                out.append(c)
+    return out
+
+
 def relevance(item_text: str, pedido: str, query: str) -> float:
     """Pontuação 0..2 de um item da lista face ao pedido (e ao código pesquisado, se for um código)."""
     it = set(terms(item_text))

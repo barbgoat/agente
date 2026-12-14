@@ -182,11 +182,11 @@ class WebSearcher(ClienteHTTP):
                    "não encontrei a pesquisa do site (indique o URL de pesquisa nas Definições)")
         self.avisos.append(f"{site.domain}: {msg}.")
 
-    def adiantar(self, query: str) -> None:
-        """Faz já esta pesquisa em todos os sites (ex: enquanto o motor pensa nos outros termos). As páginas ficam
+    def adiantar(self, query: str, sites: list[Site] | None = None) -> None:
+        """Faz já esta pesquisa nos sites (por omissão, todos; ex: enquanto o motor pensa nos outros termos). As páginas ficam
         em memória, e o search() seguinte aproveita-as. Os problemas são explicados nesse search()."""
         with ThreadPoolExecutor(max_workers=4) as ex:
-            for f in [ex.submit(self.search_site, s, query) for s in self.cfg.sites]:
+            for f in [ex.submit(self.search_site, s, query) for s in (self.cfg.sites if sites is None else sites)]:
                 f.exception()  # espera; uma falha aqui não interessa
 
     def search(self, queries: list[str], progress=None, pedido: str = "", sites: list[Site] | None = None,

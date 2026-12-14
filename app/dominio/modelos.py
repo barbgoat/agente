@@ -104,6 +104,7 @@ class Produto:
     texto: str = ""                # texto da página (para confirmar códigos)
     inexistente: bool = False      # a página do produto já não existe (HTTP 404/410)
     ref_da_ficha: bool = False     # a referência foi lida na ficha técnica (PDF)
+    estado: str = ""               # o que o utilizador tem de saber se não for um produto novo (ex: recondicionado)
 
 
 # tabelas de um projeto partilhadas entre PCs (o chat não sai deste)

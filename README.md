@@ -137,8 +137,9 @@ Cada parte é um módulo independente; a pesquisa só os coordena. Dependências
 | Módulo | Faz |
 |---|---|
 | `app/dominio/` | Regras e tipos, sem acesso a ficheiros nem à internet: `regras.py` (nunca inventar códigos, 1 resultado principal e até 3 alternativas), `confirmacao.py` (preço, marca e descrição têm de estar na página), `medidas.py` e `texto.py` (comparar pedidos e produtos), `modelos.py` (tipos de dados), `portas.py` (o que uma fonte, um motor ou uma base têm de saber fazer). |
-| `app/fontes/` | **Um módulo por site.** `base.py` define o contrato (pesquisar, ler produto, catálogo, listagens de categoria) e a `Fonte` genérica, que serve qualquer site; `sonepar.py` só tem o que é da Sonepar. Novo site com regras próprias = novo ficheiro + 1 linha em `MODULOS` (`fontes/registo.py`). |
+| `app/fontes/` | **Um módulo por site.** `base.py` define o contrato (pesquisar, ler produto, catálogo, listagens de categoria) e a `Fonte` genérica, que serve qualquer site; `sonepar.py`, `kaiserkraft.py` e `unis.py` só têm o que é de cada site. Novo site com regras próprias = novo ficheiro + 1 linha em `MODULOS` (`fontes/registo.py`). |
 | `app/dados/catalogo_db.py` | **Índice local do catálogo de cada site** (`data/catalogos/<domínio>.db`): encontra o artigo a partir de palavras, com medidas (16a, 30ma, 2p, 2,5 mm2), secções e tipos de cabo (3G2,5, H07V-K), curvas e abreviaturas das lojas. Atualiza sozinho uma vez por semana. |
+| `app/infra/robots.py` | Regras do `robots.txt` (RFC 9309, com `*` e `$`): o que cada site pede aos programas que não leiam. |
 | `app/infra/http.py` | Acesso à internet: só domínios permitidos, robots.txt, pausas, repetições. |
 | `app/fontes/leitor.py` | Pesquisa nos sites e memória de páginas. |
 | `main.py` | Arranque, e o único sítio que liga os serviços às implementações (`ligacoes`, `definicoes`), indica as pastas à interface e começa o registo. |
@@ -194,7 +195,7 @@ scripts\correr_testes.bat ui         # só os que têm "ui" no nome (ver as áre
 scripts\correr_testes.bat -x         # para no primeiro erro (aceita opções do pytest)
 ```
 
-363 testes, todos em `scripts\testes\test_articlab.py`, com os sites e motores falsos que usam. O ficheiro está dividido
+398 testes, todos em `scripts\testes\test_articlab.py`, com os sites e motores falsos que usam. O ficheiro está dividido
 por áreas, e o nome de cada teste começa pela área (`test_<área>__…`), por isso `correr_testes.bat niveis` corre só essa:
 
 | Área | Testa |
@@ -213,13 +214,17 @@ Usam sites e motores simulados, por isso não gastam créditos nem precisam de r
 | Site | Estado |
 |---|---|
 | loja.sonepar.pt | ✔ Pesquisa e páginas de produto (ref. fabricante, GTIN, especificações, ficha técnica). **Preços só com login**: os itens validados sem preço entram nos rascunhos de email. A pesquisa do site faz "OU" entre palavras e não ordena por relevância, por isso funciona melhor por código ou com termos curtos |
+| kaiserkraft.pt | ✔ Módulo próprio. O site pede aos programas que não usem a pesquisa, por isso procura-se no catálogo guardado no PC (mapa do site, cerca de 16 800 produtos, atualizado uma vez por semana). **Preços sem IVA.** A referência é o número de artigo da loja, porque ela não publica a do fabricante. Só se pesquisa por palavras, não por código |
+| unisgroup.com | ✔ Módulo próprio: peças de automação (Siemens, Fanuc, Schneider, Baumuller…), cerca de 14 500 referências. **A maioria é recondicionada**, o que aparece na descrição e na dúvida. **Preços sem IVA.** O site pede aos programas que não usem a pesquisa, por isso procura-se no catálogo guardado no PC. Só se pesquisa por código completo, que pode vir no meio do pedido |
 | efapel.pt, legrand.pt | ✔ Sites de fabricante |
-| mauser.pt, pt.rs-online.com, leroymerlin.pt | ✖ Recusam pedidos automáticos (HTTP 403) |
+| mauser.pt, leroymerlin.pt | ✖ Recusam pedidos automáticos (HTTP 403) |
+| es.rubix.com | ✖ Recusa pedidos automáticos (HTTP 403), até na página inicial e no mapa do site, e o `robots.txt` pede que não se use a pesquisa |
+| pt.rs-online.com | ✖ O `robots.txt` pede que não se use a pesquisa, e as páginas de produto recusam pedidos automáticos (HTTP 403) |
 
 ## Limitações conhecidas
 
 - **Sites com proteção anti-robô** (Cloudflare, etc.) ou que só mostram produtos com JavaScript **não podem
-  ser pesquisados**. Exemplos testados: mauser.pt, pt.rs-online.com e leroymerlin.pt devolvem HTTP 403.
+  ser pesquisados**. Exemplos testados: mauser.pt, pt.rs-online.com, es.rubix.com e leroymerlin.pt devolvem HTTP 403.
   Sites de fabricantes como efapel.pt e legrand.pt funcionam. A app mostra um aviso por site quando é
   recusada.
 - A pesquisa local por semelhança é lexical (n-gramas), não semântica: "disjuntor" não encontra "MCB".
