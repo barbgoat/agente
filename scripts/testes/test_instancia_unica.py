@@ -12,7 +12,7 @@ from PySide6.QtCore import Qt  # noqa: E402
 from PySide6.QtWidgets import QApplication, QDialog  # noqa: E402
 
 from app.infra.config import Config  # noqa: E402
-from app.instancia import InstanciaUnica  # noqa: E402
+from app.ui.instancia import InstanciaUnica  # noqa: E402
 from app.ui.main_window import MainWindow  # noqa: E402
 from app.ui.settings_dialog import SettingsDialog  # noqa: E402
 from main import ligacoes  # noqa: E402
@@ -54,7 +54,7 @@ def segundo_clique(pasta, durante=lambda s: None) -> bool:
     durante(segundos) corre desde que o outro processo tenta abrir. Devolve o que o arrancar() deu: a espera
     dele (60 s) é maior do que o limite deste teste, por isso nunca abre só por ter desistido de esperar."""
     codigo = ("import sys; from pathlib import Path; from PySide6.QtCore import QCoreApplication; "
-              "a = QCoreApplication([]); from app.instancia import InstanciaUnica; "
+              "a = QCoreApplication([]); from app.ui.instancia import InstanciaUnica; "
               "i = InstanciaUnica(Path(sys.argv[1])); print('pronto', flush=True); "
               "r = i.arrancar(60); i.libertar(); sys.exit(10 if r else 20)")
     p = subprocess.Popen([sys.executable, "-c", codigo, str(pasta)], cwd=RAIZ, stdout=subprocess.PIPE, text=True)
@@ -170,7 +170,7 @@ def test_fechar_a_forca_abre_logo_outra(abrir, tmp_path, com_janela):
     """O processo acabou sem largar o cadeado (falha, ou janela bloqueada fechada pelo Windows) com um clique já à
     espera: esse clique abre a janela nova assim que o outro acaba, sem esperar pelo limite."""
     codigo = ("import os, sys, time; from pathlib import Path; from PySide6.QtCore import QCoreApplication; "
-              "a = QCoreApplication([]); from app.instancia import InstanciaUnica; "
+              "a = QCoreApplication([]); from app.ui.instancia import InstanciaUnica; "
               "i = InstanciaUnica(Path(sys.argv[1])); assert i.arrancar(); "
               "sys.argv[2] == 'True' and i.atender(lambda: True); print('pronto', flush=True); "
               "time.sleep(1.5); os._exit(7)")  # bloqueado: nunca processa eventos

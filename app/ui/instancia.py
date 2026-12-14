@@ -14,7 +14,7 @@ from typing import Callable
 from PySide6.QtCore import QLockFile, QObject
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 
-from .infra.config import DATA_DIR
+from ..infra.config import DATA_DIR
 
 PEDIDO = b"mostrar\n"
 RESPOSTA = b"ok\n"

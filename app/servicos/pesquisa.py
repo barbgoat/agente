@@ -27,8 +27,6 @@ from ..dominio.niveis import NIVEIS, PAGINAS_EM_PARALELO
 
 Progress = Callable[[str], None]
 MAX_CONSULTAS = 5  # pedido original + até 4 termos gerados (incl. códigos prováveis, a confirmar no site)
-ORCAMENTO_LISTAGENS_S = 8.0  # tempo máximo, por pesquisa, a completar o índice com as listagens do site
-ORCAMENTO_FUNDO_S = 20.0  # idem, em segundo plano, depois de mostrar os resultados
 CATEGORIAS_POR_PESQUISA = 3
 
 
@@ -38,10 +36,6 @@ def _seguro(fn, *a):
         return fn(*a)
     except Exception:
         return None
-
-
-_CATALOGOS: dict[str, Catalogo] = {}  # um índice aberto por domínio, partilhado
-_CAT_LOCK = threading.Lock()
 
 
 @dataclass
@@ -100,26 +94,6 @@ class Searcher:
 
 
     # ------------------------------------------------------------------ catálogos dos sites
-    def _catalogo(self, fonte, res: "ItemResult"):
-        """Índice local do site (se o módulo do site o suportar). Constrói/atualiza quando preciso."""
-        if not fonte.tem_catalogo:
-            return None
-        with _CAT_LOCK:
-            cat = _CATALOGOS.get(fonte.dominio)
-            if cat is None:
-                cat = _CATALOGOS[fonte.dominio] = self.lig.abrir_catalogo(fonte.dominio)
-            if cat.precisa_atualizar():
-                self.progress(f"A preparar o catálogo de {fonte.dominio} (na 1.ª vez e uma vez por semana)…")
-                try:
-                    cat.atualizar(fonte, progress=self.progress)
-                except Exception as e:
-                    if not cat.total():
-                        res.avisos.append(f"{fonte.dominio}: não consegui ler o catálogo ({type(e).__name__}); "
-                                          "usei a pesquisa do site.")
-                        return None
-                    res.avisos.append(f"{fonte.dominio}: não consegui atualizar o catálogo; usei o anterior.")
-        return cat
-
     @staticmethod
     def _categorias(fonte, hits: list[dict]) -> dict[str, str]:
         """Categorias dos melhores candidatos {código: nome}, pela ordem deles."""
@@ -130,47 +104,10 @@ class Searcher:
                 cats[c] = h.get("categoria") or c
         return dict(list(cats.items())[:CATEGORIAS_POR_PESQUISA])
 
-    @staticmethod
-    def _completar(fonte, cat: Catalogo, cats: dict[str, str], fim: float, progress: Progress,
-                   parar: threading.Event) -> bool:
-        """Lê as listagens destas categorias (nome completo, marca e referência do fabricante) até à hora fim
-        (time.monotonic). O que ficar por ler continua na próxima pesquisa."""
-        mudou = False
-        with ThreadPoolExecutor(PAGINAS_EM_PARALELO) as ex:
-            for c, nome in cats.items():
-                while time.monotonic() < fim and not parar.is_set():
-                    pag = cat.proxima_pagina(c)
-                    if pag is None:
-                        break
-                    progress(f"A completar o catálogo de {fonte.dominio} ({nome}, página {pag})…")
-                    paginas = list(range(pag, pag + PAGINAS_EM_PARALELO))
-                    futuros = [ex.submit(fonte.listar_categoria, c, n) for n in paginas]
-                    acabou = False
-                    for n, f in zip(paginas, futuros):
-                        try:
-                            entradas, tem_mais = f.result()
-                        except Exception:  # o site falhou: fica para a próxima pesquisa
-                            acabou = True
-                            break
-                        cat.guardar_listagem(c, n, entradas, tem_mais)
-                        mudou = True
-                        if not tem_mais:
-                            acabou = True
-                            break
-                    if acabou and cat.proxima_pagina(c) is not None:
-                        break  # falha: não insiste nesta categoria nesta pesquisa
-        return mudou
-
     def completar_catalogo(self, parar: threading.Event) -> None:
         """Depois de mostrar os resultados, em segundo plano: completa o catálogo nas categorias das pesquisas feitas,
         para as próximas. Pára quando `parar` for ligado (ex: começou outra pesquisa)."""
-        fim = time.monotonic() + ORCAMENTO_FUNDO_S
-        while self._por_completar and not parar.is_set():
-            fonte, cat, cats = self._por_completar.pop(0)
-            try:
-                self._completar(fonte, cat, cats, fim, lambda m: None, parar)
-            except Exception:  # o índice continua a servir tal como estava
-                pass
+        self.lig.catalogos.completar_depois(self._por_completar, parar)
 
     def _catalog_hits(self, fonte, cat: Catalogo, termos: str, limite: int) -> list[dict]:
         """Melhores produtos do índice. Se a fonte souber listar categorias, completa o índice nas categorias deles:
@@ -182,8 +119,7 @@ class Searcher:
                 self._por_completar.append((fonte, cat, cats))
                 return hits[:limite]
             try:
-                if self._completar(fonte, cat, cats, time.monotonic() + ORCAMENTO_LISTAGENS_S, self.progress,
-                                   threading.Event()):
+                if self.lig.catalogos.completar_agora(fonte, cat, cats, self.progress):
                     hits = cat.pesquisar(termos, limite=max(limite, 10))
             except Exception:  # o índice continua a servir tal como estava
                 pass
@@ -197,7 +133,7 @@ class Searcher:
         out = []
         for site in self.cfg.sites:
             fonte = self.lig.fonte_para(site, self.web)
-            cat = self._catalogo(fonte, res)
+            cat = self.lig.catalogos.abrir(fonte, self.progress, res.avisos)
             if cat is None:
                 continue
             urls = [h["url"] for h in self._catalog_hits(fonte, cat, termos, self.paginas)]
@@ -228,7 +164,7 @@ class Searcher:
         e_codigo = looks_like_code(termos)
         for site in self.cfg.sites:
             fonte = self.lig.fonte_para(site, self.web)
-            cat = self._catalogo(fonte, res)
+            cat = self.lig.catalogos.abrir(fonte, self.progress, res.avisos)
             if e_codigo:  # códigos: o índice só ajuda se já conhecer esta referência; a loja pesquisa na mesma
                 sites_web.append(site)
                 hits = cat.por_referencia(termos) if cat is not None else []

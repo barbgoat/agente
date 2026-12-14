@@ -17,7 +17,7 @@ from pathlib import Path
 
 from ..dominio import texto as embeddings
 from ..infra.config import PROJECTS_DIR
-from ..dominio.modelos import NAO_ENCONTRADO, Projeto, today
+from ..dominio.modelos import NAO_ENCONTRADO, Projeto, SYNC_TABLES, today
 from ..dominio.texto import norm_ref
 
 SCHEMA = """
@@ -96,7 +96,6 @@ CREATE VIRTUAL TABLE IF NOT EXISTS referencias_fts USING fts5(
 );
 """
 
-SYNC_TABLES = ("projetos", "referencias", "rejeitadas", "pedidos", "comparacoes")
 REF_FIELDS = ("fornecedor", "marca", "referencia", "descricao", "datasheet", "preco", "data",
               "link", "confianca", "quantidade", "pedido_original", "motor")
 

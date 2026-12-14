@@ -6,7 +6,7 @@ import pytest
 
 from app.infra.config import SyncConfig
 from app.dados.projeto_db import ProjectStore
-from app.sync import SyncService, sign, verify
+from app.sync.lan import sign, SyncService, verify
 from app.servicos.validacao import reject, validate
 
 REF = {"pedido": "p", "referencia": "PUN-12X2-BL", "marca": "Festo", "fornecedor": "fornecedor1.pt",

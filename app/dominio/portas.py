@@ -1,6 +1,7 @@
 """Interfaces que os serviços conhecem. As implementações estão em fontes/, llm/ e dados/."""
 from __future__ import annotations
 
+import threading
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from typing import Callable, Iterator, Protocol
@@ -198,11 +199,22 @@ class Prompts(Protocol):
     def render(self, name: str, **kwargs) -> str: ...
 
 
+class Catalogos(Protocol):
+    """Índices locais dos sites, mantidos em dia."""
+
+    def abrir(self, fonte: Fonte, progress: Callable[[str], None], avisos: list[str]) -> Catalogo | None: ...
+
+    def completar_agora(self, fonte: Fonte, cat: Catalogo, cats: dict[str, str],
+                        progress: Callable[[str], None]) -> bool: ...
+
+    def completar_depois(self, pendentes: list[tuple], parar: threading.Event) -> None: ...
+
+
 @dataclass(frozen=True)
 class Ligacoes:
     """Implementações usadas pela pesquisa. Escolhidas num só sítio: main.py."""
     novo_leitor: Callable[[Definicoes], LeitorWeb]
     fonte_para: Callable[[Site, LeitorWeb], Fonte]
-    abrir_catalogo: Callable[[str], Catalogo]
+    catalogos: Catalogos
     candidatos_das_paginas: Callable[..., list[dict]]
     prompts: Prompts

@@ -132,9 +132,9 @@ Cada parte é um módulo independente; a pesquisa só os coordena.
 | `app/dados/projeto_db.py` | Base de dados de cada projeto. |
 | `app/infra/config.py`, `segredos.py` | Definições (`config.json`) e chaves encriptadas. |
 | `app/servicos/` (`orcamento.py`, `validacao.py`, `pedidos.py`, `exportacao.py`) | orçamento.txt, validar e rejeitar, rascunhos, exportação. |
-| `app/sync.py` | Rede local. |
-| `app/familias.py` | Pesquisa guiada: tipos, materiais e as suas medidas, requisitos e marcas (só dados; para juntar um material novo basta acrescentar aqui). |
-| `app/instancia.py` | Uma só janela: um cadeado (`data/programa.lock`) e um canal local, por onde o segundo arranque pede à janela aberta que venha para a frente. |
+| `app/sync/` | `catalogo.py`: quando atualizar e completar o índice de cada site. `lan.py`: rede local. |
+| `app/ui/familias.py` | Pesquisa guiada: tipos, materiais e as suas medidas, requisitos e marcas (só dados; para juntar um material novo basta acrescentar aqui). |
+| `app/ui/instancia.py` | Uma só janela: um cadeado (`data/programa.lock`) e um canal local, por onde o segundo arranque pede à janela aberta que venha para a frente. |
 | `app/ui/` | Interface (`main_window.py`: janela, menus e atalhos; `pesquisa_guiada.py`: o painel das caixas de seleção e a área que desliza; `nivel.py`: os botões LOW, MEDIUM e HIGH). |
 
 Sonepar: o catálogo vem do mapa do site público (cerca de 124 mil produtos, ~15 s na 1.ª vez). O mapa abrevia os nomes

@@ -20,7 +20,7 @@ from ..infra.config import Config
 from ..dados.projeto_db import ProjectStore
 from ..dominio.modelos import NAO_ENCONTRADO, Projeto
 from ..servicos.exportacao import export
-from ..familias import MAX_PESQUISAS
+from .familias import MAX_PESQUISAS
 from ..dominio.portas import Image, LeitorWeb
 from ..dominio.niveis import NIVEIS
 from ..dominio.regras import not_found

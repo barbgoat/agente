@@ -11,7 +11,7 @@ from PySide6.QtWidgets import (QApplication, QComboBox, QHBoxLayout, QInputDialo
 
 from ..infra.config import Config, MOTORES
 from ..dados.projeto_db import ProjectStore
-from ..icon import ICON_PNG
+from .icon import ICON_PNG
 from ..llm.motor import Engine, make_provider, outro_motor
 from ..dominio.niveis import NIVEIS
 from .project_view import ABAS, ProjectView
@@ -518,7 +518,7 @@ class MainWindow(QMainWindow):
             self._pill(self.sync_label, "Rede local desligada", "Pill",
                        "Ative nas Definições para partilhar projetos com outros PCs.")
             return
-        from ..sync import SyncService
+        from ..sync.lan import SyncService
         try:
             self.sync = SyncService(self.store, self.cfg.sync, on_event=self.sync_event.emit)
             self.sync.start()

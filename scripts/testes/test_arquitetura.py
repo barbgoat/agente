@@ -21,7 +21,8 @@ def test_leitor_motor_e_ligacoes_cumprem_as_portas():
     lig = ligacoes()
     leitor = lig.novo_leitor(config.Config())
     motor = Engine(ClaudeProvider(config.ClaudeConfig(), None))
-    for porta, objeto in ((portas.LeitorWeb, leitor), (portas.Motor, motor), (portas.Definicoes, config.Config())):
+    for porta, objeto in ((portas.LeitorWeb, leitor), (portas.Motor, motor), (portas.Definicoes, config.Config()),
+                           (portas.Catalogos, lig.catalogos)):
         membros = {n for n in vars(porta) if not n.startswith("_")} | set(porta.__annotations__)
         assert not [n for n in membros if not hasattr(objeto, n)]
     assert isinstance(lig.fonte_para(config.Site("loja.sonepar.pt"), leitor), MODULOS["loja.sonepar.pt"])

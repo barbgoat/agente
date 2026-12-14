@@ -22,8 +22,9 @@ from urllib.parse import parse_qs, urlparse
 
 import httpx
 
-from .infra.config import DATA_DIR, SyncConfig
-from .dados.projeto_db import ProjectStore, SYNC_TABLES
+from ..infra.config import DATA_DIR, SyncConfig
+from ..dominio.portas import Repositorio
+from ..dominio.modelos import SYNC_TABLES
 
 SERVICE = "_refsync._tcp.local."
 MAX_SKEW_S = 300
@@ -71,7 +72,7 @@ class _State:
         self.path.write_text(json.dumps(self.data, indent=1), encoding="utf-8")
 
 
-def make_handler(store: ProjectStore, token: str, node_id: str, lock: threading.Lock):
+def make_handler(store: Repositorio, token: str, node_id: str, lock: threading.Lock):
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *a):  # silencioso
             pass
@@ -110,7 +111,7 @@ def make_handler(store: ProjectStore, token: str, node_id: str, lock: threading.
 
 
 class SyncService:
-    def __init__(self, store: ProjectStore, cfg: SyncConfig, state_path: Path = STATE_FILE,
+    def __init__(self, store: Repositorio, cfg: SyncConfig, state_path: Path = STATE_FILE,
                  on_event=None, use_mdns: bool = True):
         self.store = store
         self.cfg = cfg

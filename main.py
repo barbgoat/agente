@@ -8,7 +8,7 @@ from pathlib import Path
 from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import QApplication
 
-from app.instancia import InstanciaUnica
+from app.ui.instancia import InstanciaUnica
 
 
 ICON = Path(__file__).resolve().parent / "assets" / "icon.ico"
@@ -22,7 +22,8 @@ def ligacoes():
     from app.fontes.leitor import WebSearcher
     from app.fontes.registo import fonte_para
     from app.llm import prompts
-    return Ligacoes(novo_leitor=WebSearcher, fonte_para=fonte_para, abrir_catalogo=Catalogo,
+    from app.sync.catalogo import AtualizadorCatalogos
+    return Ligacoes(novo_leitor=WebSearcher, fonte_para=fonte_para, catalogos=AtualizadorCatalogos(Catalogo),
                     candidatos_das_paginas=page_candidates, prompts=prompts)
 
 

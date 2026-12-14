@@ -15,7 +15,7 @@ from PySide6.QtWidgets import QApplication  # noqa: E402
 
 import app.dados.catalogo_db as catalogo_mod  # noqa: E402
 import app.llm.openai_compat as oc  # noqa: E402
-import app.servicos.pesquisa as search_mod  # noqa: E402
+import app.sync.catalogo as atualizacao_mod  # noqa: E402
 from app.infra.config import ClaudeConfig, Config, OpenAIConfig  # noqa: E402
 from app.dominio.portas import Image, LLMError  # noqa: E402
 from app.llm.motor import Engine, make_provider  # noqa: E402
@@ -243,7 +243,7 @@ def test_paginas_lidas_tres_de_cada_vez_e_pela_ordem(monkeypatch):
 @pytest.fixture
 def sonepar(store, project, tmp_path, monkeypatch):
     monkeypatch.setattr(catalogo_mod, "CATALOGOS_DIR", tmp_path / "catalogos")
-    monkeypatch.setattr(search_mod, "_CATALOGOS", {})
+    monkeypatch.setattr(atualizacao_mod, "_CATALOGOS", {})
     log = []
 
     def criar(nivel):

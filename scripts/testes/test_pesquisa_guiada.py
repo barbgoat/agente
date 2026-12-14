@@ -8,8 +8,8 @@ from PySide6.QtCore import Qt  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
 from app.dominio.medidas import pontuar, simplify_query, tokens  # noqa: E402
-from app.familias import (AUTOMACAO, ELETRICO, FAMILIAS, MARCA, MAX_PESQUISAS, MEDIDAS, PNEUMATICO, REQUISITOS,  # noqa: E402
-                          compor, compor_livre, familia, familias_dos_tipos, total)
+from app.ui.familias import (AUTOMACAO, compor, compor_livre, ELETRICO, familia, FAMILIAS, familias_dos_tipos, MARCA,  # noqa: E402
+                             MAX_PESQUISAS, MEDIDAS, PNEUMATICO, REQUISITOS, total)
 from app.ui.pesquisa_guiada import TODOS, PainelGuiado  # noqa: E402
 
 
@@ -93,7 +93,7 @@ def test_panel_brands_join_free_text_and_limit(qapp):
 
 def test_every_brand_in_the_panel_is_recognized_by_the_index():
     from app.dominio.medidas import chave_marca, MARCAS_COMUNS
-    from app.familias import MARCAS_POR_TIPO
+    from app.ui.familias import MARCAS_POR_TIPO
     marcas = {m for f in FAMILIAS for g in f.grupos if g.secao == MARCA for m in g.opcoes}
     marcas |= {m for v in MARCAS_POR_TIPO.values() for m in v}
     assert {m for m in marcas if chave_marca(m) not in MARCAS_COMUNS} == set()

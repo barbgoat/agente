@@ -18,8 +18,8 @@ from PySide6.QtCore import QPoint, QSize, Qt, QTimer, Signal
 from PySide6.QtWidgets import (QCheckBox, QFrame, QGridLayout, QHBoxLayout, QLabel, QPushButton, QScrollArea,
                                QVBoxLayout, QWidget)
 
-from ..familias import (FAMILIAS, MARCAS_POR_TIPO, MAX_PESQUISAS, SECOES, TIPOS, Familia, compor, compor_livre,
-                        familia, total)
+from .familias import (compor, compor_livre, Familia, familia, FAMILIAS, MARCAS_POR_TIPO, MAX_PESQUISAS, SECOES,
+                       TIPOS, total)
 from .theme import MUTED, WARN, icon
 
 TODOS = "Todos"

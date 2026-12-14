@@ -8,7 +8,7 @@ import httpx
 import pytest
 
 import app.dados.catalogo_db as catalogo_mod
-import app.servicos.pesquisa as search_mod
+import app.sync.catalogo as atualizacao_mod
 from app.dados.catalogo_db import Catalogo, EXISTE, INEXISTENTE
 from app.dominio.medidas import pontuar, tokens
 from app.extracao.referencias import ref_from_datasheet
@@ -262,7 +262,7 @@ def test_missing_product_page_is_flagged():
 # ---------------------------------------------------------------- pesquisa sem chave com catálogo
 def test_search_without_engine_uses_site_catalog(store, project, tmp_path, monkeypatch):
     monkeypatch.setattr(catalogo_mod, "CATALOGOS_DIR", tmp_path / "catalogos")
-    monkeypatch.setattr(search_mod, "_CATALOGOS", {})
+    monkeypatch.setattr(atualizacao_mod, "_CATALOGOS", {})
     log = []
     cfg = sonepar_cfg()
     s = Searcher(cfg, store, project.id, ligacoes(), web=WebSearcher(cfg, transport=sonepar_transport(log)))
