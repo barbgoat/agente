@@ -182,7 +182,7 @@ scripts\correr_testes.bat ui         # só os que têm "ui" no nome
 scripts\correr_testes.bat -x         # para no primeiro erro (aceita opções do pytest)
 ```
 
-306 testes em `scripts\testes`: um ficheiro por fase (`test_fase1…6_*.py`), avisos e motores
+307 testes em `scripts\testes`: um ficheiro por fase (`test_fase1…6_*.py`), avisos e motores
 (`test_avisos_motor.py`), robustez (`test_robustez.py`), catálogo e fontes (`test_catalogo_fontes.py`), pesquisa
 guiada (`test_pesquisa_guiada.py`), janela (`test_janela.py`: abre maximizada, F11, menus, nada esmagado em ecrãs
 de portátil), uma só janela de cada vez (`test_instancia_unica.py`), testes de ligação e de

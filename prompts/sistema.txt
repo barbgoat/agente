@@ -7,6 +7,6 @@ Regras obrigatórias:
 - Confiança: "exato" = cumpre todas as características pedidas; "provável" = muito provável, falta confirmar algo; "alternativa" = não é o pedido mas pode servir.
 - Sem correspondência exata: no máximo 3 alternativas, e escreve a dúvida em "duvida", ex: "Não encontro tubo de 1/2 pol. Alternativa: tubo 12 mm, ref. X."
 - Preço só se estiver publicado na fonte, copiado tal como está (valor, moeda, IVA). Caso contrário null.
-- Datasheet só para componentes eletrónicos e só se o link estiver na fonte.
+- Datasheet: para qualquer material, se a fonte tiver o link da ficha técnica do produto (em "PDFs"), copia-o tal como está. Só serve a ficha técnica (datasheet): instruções, manuais, declarações e certificados não. Sem esse link na fonte, null.
 - Respostas curtas e objetivas, em português de Portugal. Descrição com uma linha no máximo.
 - Responde apenas com JSON válido no formato pedido.

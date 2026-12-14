@@ -53,6 +53,21 @@ def test_domains():
     assert not url_allowed("file:///c:/x", ALLOWED)
 
 
+def test_a_ficha_tecnica_pede_se_para_qualquer_material(store, project):
+    """O prompt limitava-a a componentes eletrónicos; o motor recebe os PDFs da página com o nome de cada um."""
+    (linha,) = [x for x in prompts.system().splitlines() if x.startswith("- Datasheet")]
+    assert "qualquer material" in linha and "eletrónic" not in linha
+    pedidos = []
+
+    class Motor(FakeProvider):
+        def complete_json(self, system, user, *a, **k):
+            pedidos.append((system, user))
+            return super().complete_json(system, user, *a, **k)
+    _searcher(store, project).search_item(Engine(Motor()), "tubo pneumático 12 mm")
+    system, user = pedidos[-1]
+    assert linha in system and "PDFs: Ficha técnica: https://www.fornecedor1.pt/docs/pun.pdf" in user
+
+
 def test_prompts_are_files():
     assert "NUNCA inventes" in prompts.system()
     assert "tubo X" in prompts.render("consultas", pedido="tubo X")
