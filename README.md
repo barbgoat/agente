@@ -113,7 +113,8 @@ Os prompts estão em `prompts\*.txt` e são iguais para os dois motores. Pode ed
 
 ## Módulos (arquitetura)
 
-Cada parte é um módulo independente; a pesquisa só os coordena.
+Cada parte é um módulo independente; a pesquisa só os coordena. Dependências: `ui` usa `servicos`, e ambas usam `dominio`;
+`fontes`, `llm`, `dados` e `sync` cumprem as interfaces de `dominio/portas.py`. O teste `test_dependencias.py` verifica-o.
 
 | Módulo | Faz |
 |---|---|
@@ -152,11 +153,11 @@ scripts\correr_testes.bat ui         # só os que têm "ui" no nome
 scripts\correr_testes.bat -x         # para no primeiro erro (aceita opções do pytest)
 ```
 
-185 testes em `scripts\testes`: um ficheiro por fase (`test_fase1…6_*.py`), avisos e motores
+196 testes em `scripts\testes`: um ficheiro por fase (`test_fase1…6_*.py`), avisos e motores
 (`test_avisos_motor.py`), robustez (`test_robustez.py`), catálogo e fontes (`test_catalogo_fontes.py`), pesquisa
 guiada (`test_pesquisa_guiada.py`), janela (`test_janela.py`: abre maximizada, F11, menus, nada esmagado em ecrãs
 de portátil), uma só janela de cada vez (`test_instancia_unica.py`), testes de ligação e de
-sites sem prender a janela, arranque rápido (`test_teste_ligacao.py`), níveis de pesquisa (`test_niveis.py`), pasta do programa e camadas (`test_arquitetura.py`) e a
+sites sem prender a janela, arranque rápido (`test_teste_ligacao.py`), níveis de pesquisa (`test_niveis.py`), pasta do programa e camadas (`test_arquitetura.py`), regras de dependência entre camadas (`test_dependencias.py`) e a
 interface (`test_ui.py`).
 Usam sites e motores simulados, por isso não gastam créditos nem precisam de rede.
 
