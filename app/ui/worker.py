@@ -1,10 +1,14 @@
 """Execução de tarefas longas fora da thread da interface."""
 from __future__ import annotations
 
+import logging
 import traceback
 from typing import Any, Callable
 
 from PySide6.QtCore import QThread, Signal
+
+
+log = logging.getLogger("articlab.ui")
 
 
 class Worker(QThread):
@@ -22,4 +26,5 @@ class Worker(QThread):
             self.done.emit(self._fn(self))
         except Exception as e:  # noqa: BLE001 - mostrado ao utilizador
             traceback.print_exc()
+            log.error("tarefa interrompida", exc_info=True)
             self.failed.emit(f"{type(e).__name__}: {e}")

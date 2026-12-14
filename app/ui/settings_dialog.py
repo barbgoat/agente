@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import copy
+import logging
 import threading
 import time
 from typing import Callable
@@ -18,6 +19,8 @@ from ..dominio.dominios_web import normalize_domain
 from ..dominio.portas import LLMError, LLMResult
 from ..servicos.definicoes import ServicoDefinicoes
 from .theme import DANGER, OK, WARN
+
+log = logging.getLogger("articlab.ui")
 
 CLAUDE_MODELS = ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5", "claude-fable-5-2"]
 OPENAI_PRESETS = {
@@ -251,6 +254,7 @@ class SettingsDialog(QDialog):
             try:
                 resultado.append(tarefa())
             except Exception as e:  # noqa: BLE001 - mostrado ao utilizador
+                log.warning("teste de ligação falhou", exc_info=True)
                 resultado.append(e)
 
         texto, inicio = botao.text(), time.monotonic()

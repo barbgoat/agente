@@ -6,14 +6,17 @@ from __future__ import annotations
 
 import base64
 import json
+import logging
 import time
 
 import httpx
 
 from ..infra.config import OpenAIConfig
 from ..dominio.dominios_web import domain_allowed, host_of
-from ..dominio.portas import Image, LLMError, LLMResult, MotorLLM
+from ..dominio.portas import Image, LLMError, LLMResult, MetricaPedido, Metricas, MotorLLM, SEM_METRICAS
 from .base import parse_json_text
+
+log = logging.getLogger("articlab.llm")
 
 # Serviços em cloud que exigem chave. Um Ollama remoto (URL próprio) pode funcionar sem chave.
 KEY_HOSTS = ["openrouter.ai", "together.xyz", "together.ai", "groq.com", "openai.com", "mistral.ai",
@@ -54,9 +57,11 @@ class OpenAICompatProvider(MotorLLM):
     motor = "openai"
 
     def __init__(self, cfg: OpenAIConfig, api_key: str | None, transport: httpx.BaseTransport | None = None,
-                 esforco: str = "medium", rapido: bool = False, limite_s: float | None = None):
+                 esforco: str = "medium", rapido: bool = False, limite_s: float | None = None,
+                 metricas: Metricas = SEM_METRICAS):
         """rapido: usar o modelo de reserva em primeiro lugar. limite_s: ver LIMITE_COM_RESERVA_S."""
         self.cfg = cfg
+        self.metricas = metricas
         self.esforco, self.rapido, self.limite_s = esforco, rapido, limite_s
         self.nome = cfg.nome or "Compatível OpenAI"
         self.modelo = cfg.modelo
@@ -81,6 +86,22 @@ class OpenAICompatProvider(MotorLLM):
     def supports_vision(self) -> bool:
         return bool(self.cfg.visao or self.cfg.modelo_visao)
 
+    def _registar(self, modelo: str, t0: float, r: httpx.Response | None, erro: str | None = None) -> None:
+        """Uma linha por tentativa: cada uma conta para os limites do serviço."""
+        m = MetricaPedido(modelo, time.perf_counter() - t0, erro=erro)
+        if r is not None:
+            m.http = r.status_code
+            if r.status_code >= 400:
+                m.erro = ("Sobrecarga" if r.status_code in SOBRECARGA else
+                          "Limite" if r.status_code == 429 else "PedidoRecusado")
+            else:
+                try:
+                    uso = r.json().get("usage") or {}
+                    m.tokens_in, m.tokens_out = uso.get("prompt_tokens"), uso.get("completion_tokens")
+                except (ValueError, AttributeError):
+                    m.erro = "RespostaIlegivel"
+        self.metricas.pedido_motor(m)
+
     def _post(self, payload: dict, esperas: tuple = (), fim: float | None = None) -> dict:
         """fim: hora (time.monotonic) a partir da qual já não se espera, e o modelo conta como sobrecarregado."""
         headers = {"Content-Type": "application/json"}
@@ -90,13 +111,16 @@ class OpenAICompatProvider(MotorLLM):
         esperas = esperas or ESPERAS_S
         for tentativa in range(len(esperas) + 1):
             timeout = LIMITE_S if fim is None else max(0.1, fim - time.monotonic())
+            t0 = time.perf_counter()
             try:
                 with httpx.Client(timeout=timeout, transport=self._transport) as c:
                     r = c.post(url, json=payload, headers=headers)
             except httpx.HTTPError as e:
+                self._registar(payload.get("model", ""), t0, None, type(e).__name__)
                 if fim is not None and isinstance(e, httpx.ReadTimeout):  # há ligação, mas o modelo não responde
                     raise _Demora(504, payload.get("model", "")) from e
                 raise LLMError(f"{self.nome}: sem ligação ao endpoint ({type(e).__name__}).") from e
+            self._registar(payload.get("model", ""), t0, r)
             if r.status_code not in SOBRECARGA or tentativa == len(esperas):
                 break
             if fim is not None and time.monotonic() + esperas[tentativa] >= fim:
@@ -172,7 +196,11 @@ class OpenAICompatProvider(MotorLLM):
                                    "e tente de novo).") from e
                 if ultimo:
                     raise LLMError(self._msg_sobrecarga(e.status, [x for x, _ in ordem])) from e
-        return self._resultado(resp, m, time.perf_counter() - t0)
+        try:
+            return self._resultado(resp, m, time.perf_counter() - t0)
+        except LLMError:
+            log.warning("motor modelo=%s: a resposta chegou mas não traz o JSON pedido", m)
+            raise
 
     def _msg_sobrecarga(self, status: int, modelos: list[str]) -> str:
         quais = " e ".join(modelos)

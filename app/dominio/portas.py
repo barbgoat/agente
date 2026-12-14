@@ -3,8 +3,9 @@ from __future__ import annotations
 
 import threading
 from abc import ABC, abstractmethod
+from contextlib import nullcontext
 from dataclasses import dataclass
-from typing import Any, Callable, Iterator, Protocol
+from typing import Any, Callable, ContextManager, Iterator, Protocol
 
 from .modelos import EntradaCatalogo, Produto, Projeto, Referencia, Resultado, Site
 
@@ -29,6 +30,62 @@ class LLMResult:
     tokens_out: int = 0
     custo_usd: float | None = None
     aviso: str | None = None
+    fallback: bool = False   # respondeu o outro motor, porque o escolhido falhou
+
+
+@dataclass
+class MetricaPedido:
+    """Um pedido a um motor. Sem o conteúdo, nem do pedido nem da resposta."""
+    modelo: str
+    tempo_s: float
+    tokens_in: int | None = None
+    tokens_out: int | None = None
+    erro: str | None = None      # tipo do erro, nunca a mensagem
+    http: int | None = None
+
+
+@dataclass
+class MetricaPesquisa:
+    """Resumo de uma pesquisa."""
+    id: str
+    nivel: str
+    material: str
+    tempo_total_s: float = 0.0
+    tempo_motor_s: float = 0.0   # à espera do motor, incluindo tentativas falhadas; o resto é web e base local
+    modelo: str | None = None    # None: não se usou o motor
+    fallback: bool = False
+    tokens_in: int | None = None
+    tokens_out: int | None = None
+    custo_usd: float | None = None
+    n_fontes: int = 0
+    resultado: str = ""          # confiança do primeiro resultado, ou "erro"
+
+
+class Metricas(Protocol):
+    """Para onde vão as métricas. Nunca lança exceções."""
+
+    def em_pesquisa(self) -> ContextManager[str]:
+        """Id da pesquisa em curso: os pedidos ao motor feitos lá dentro ficam associados a ela."""
+
+    def pedido_motor(self, m: MetricaPedido) -> None: ...
+
+    def pesquisa(self, m: MetricaPesquisa) -> None: ...
+
+
+class SemMetricas:
+    """Não regista nada."""
+
+    def em_pesquisa(self) -> ContextManager[str]:
+        return nullcontext("")
+
+    def pedido_motor(self, m: MetricaPedido) -> None:
+        pass
+
+    def pesquisa(self, m: MetricaPesquisa) -> None:
+        pass
+
+
+SEM_METRICAS = SemMetricas()
 
 
 class MotorLLM(ABC):
@@ -256,6 +313,7 @@ class Ligacoes:
     catalogos: Catalogos
     candidatos_das_paginas: Callable[..., list[dict]]
     prompts: Prompts
+    metricas: Metricas = SEM_METRICAS
 
 
 class Chaves(Protocol):

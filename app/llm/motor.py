@@ -3,23 +3,24 @@ from __future__ import annotations
 
 from ..infra.config import Config
 from ..dominio.niveis import NIVEIS
-from ..dominio.portas import Image, LLMError, LLMResult, MotorLLM
+from ..dominio.portas import Image, LLMError, LLMResult, Metricas, MotorLLM, SEM_METRICAS
 from .claude import ClaudeProvider
 from .openai_compat import OpenAICompatProvider
 
 __all__ = ["make_provider", "Engine"]
 
 
-def make_provider(cfg: Config, motor: str, api_key: str | None = None) -> MotorLLM:
+def make_provider(cfg: Config, motor: str, api_key: str | None = None,
+                  metricas: Metricas = SEM_METRICAS) -> MotorLLM:
     if api_key is None:
         from ..infra.segredos import load_api_key
         api_key = load_api_key(motor)
     n = NIVEIS[cfg.nivel]
     if motor == "claude":
-        return ClaudeProvider(cfg.claude, api_key, esforco=n.esforco)
+        return ClaudeProvider(cfg.claude, api_key, esforco=n.esforco, metricas=metricas)
     if motor == "openai":
         return OpenAICompatProvider(cfg.openai, api_key, esforco=n.esforco, rapido=n.modelo_rapido,
-                                    limite_s=n.limite_s)
+                                    limite_s=n.limite_s, metricas=metricas)
     raise ValueError(f"motor desconhecido: {motor}")
 
 
@@ -60,5 +61,6 @@ class Engine:
                 raise
             res = sec.complete_json(system, user, schema, image, max_tokens, simples)
             res.aviso = f"{prim.nome} falhou ({e}). Usado {sec.nome} como alternativa."
+            res.fallback = True
             self.avisos.append(res.aviso)
             return res

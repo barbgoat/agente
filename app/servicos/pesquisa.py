@@ -22,7 +22,8 @@ from ..dominio.texto import as_written, code_norm, looks_like_code, norm_ref, te
 from ..dominio.medidas import chave_marca, PENAL_OUTRA_MARCA, simplify_query
 from ..dominio.regras import (candidate, EXTRACTION_SCHEMA, not_found, PHOTO_SCHEMA, postprocess, QUERIES_SCHEMA,
                               rank_candidates)
-from ..dominio.portas import Catalogo, Definicoes, Image, LeitorWeb, Ligacoes, LLMError, Motor, Pagina, Repositorio
+from ..dominio.portas import (Catalogo, Definicoes, Image, LeitorWeb, Ligacoes, LLMError, MetricaPesquisa, Motor,
+                              Pagina, Repositorio)
 from ..dominio.niveis import NIVEIS, PAGINAS_EM_PARALELO
 
 Progress = Callable[[str], None]
@@ -145,8 +146,28 @@ class Searcher:
         return out
 
     # ------------------------------------------------------------------ uma pesquisa
+    def _registada(self, pedido: str, fazer: Callable[[MetricaPesquisa], ItemResult]) -> ItemResult:
+        """Faz a pesquisa e regista o resumo dela, mesmo que falhe."""
+        metricas = self.lig.metricas
+        with metricas.em_pesquisa() as pid:
+            m = MetricaPesquisa(id=pid, nivel=self.nivel.id, material=pedido, resultado="erro")
+            t0 = time.perf_counter()
+            try:
+                res = fazer(m)
+                if not res.erro and res.resultados:
+                    m.resultado = res.resultados[0]["confianca"]
+                m.custo_usd = res.custo_usd
+                return res
+            finally:
+                m.tempo_total_s = time.perf_counter() - t0
+                metricas.pesquisa(m)
+
     def search_without_engine(self, pedido: str, quantidade: float | None = None,
                               force_web: bool = False) -> ItemResult:
+        return self._registada(pedido, lambda m: self._sem_motor(m, pedido, quantidade, force_web))
+
+    def _sem_motor(self, metrica: MetricaPesquisa, pedido: str, quantidade: float | None,
+                   force_web: bool) -> ItemResult:
         """Sem motor configurado: base local e depois os sites, lendo as referências tal como as lojas as
         escrevem nas páginas de produto ("Ref. fabricante", schema.org). Não adivinha nada."""
         t0 = time.perf_counter()
@@ -155,6 +176,7 @@ class Searcher:
         strong = [h for h in self.local_candidates(pedido) if h["score"] >= self.cfg.limiar_local]
         if strong and not force_web:
             res.resultados = self._local_results(pedido, quantidade, strong)
+            metrica.n_fontes = len(strong)
             res.resumo = "Encontrado na base de dados local."
             res.tempo_total_s = round(time.perf_counter() - t0, 2)
             return res
@@ -215,7 +237,7 @@ class Searcher:
             n_pag += len(pages)
             res.avisos += [a for a in self.web.avisos if a not in res.avisos]
             cands += self.lig.candidatos_das_paginas(pages, termos, quantidade)
-        res.n_paginas = n_pag
+        res.n_paginas = metrica.n_fontes = n_pag
         res.resultados = rank_candidates(cands, termos, self.cfg.max_alternativas, self.db.rejected_set())
         for r in res.resultados:
             r["pedido"] = pedido
@@ -251,6 +273,10 @@ class Searcher:
 
     def search_item(self, engine: Motor, pedido: str, quantidade: float | None = None,
                     force_web: bool = False) -> ItemResult:
+        return self._registada(pedido, lambda m: self._com_motor(m, engine, pedido, quantidade, force_web))
+
+    def _com_motor(self, metrica: MetricaPesquisa, engine: Motor, pedido: str, quantidade: float | None,
+                   force_web: bool) -> ItemResult:
         t0 = time.perf_counter()
         res = ItemResult(pedido=pedido, quantidade=quantidade, motor=engine.motor, modelo=engine.primary.modelo)
         self.progress(f"Base local: {pedido}")
@@ -258,6 +284,7 @@ class Searcher:
         strong = [h for h in hits if h["score"] >= self.cfg.limiar_local]
         if strong and not force_web:
             res.resultados = self._local_results(pedido, quantidade, strong)
+            metrica.n_fontes = len(strong)
             res.motor = None
             res.resumo = "Encontrado na base de dados local."
             res.tempo_total_s = round(time.perf_counter() - t0, 2)
@@ -266,7 +293,14 @@ class Searcher:
         costs: list[float] = []
 
         def call(system: str, user: str, schema: dict, simples: bool = False):
-            r = engine.complete_json(system, user, schema, simples=simples)
+            metrica.modelo, inicio = engine.primary.modelo, time.perf_counter()
+            try:
+                r = engine.complete_json(system, user, schema, simples=simples)
+            finally:
+                metrica.tempo_motor_s += time.perf_counter() - inicio
+            metrica.modelo, metrica.fallback = r.modelo, metrica.fallback or r.fallback
+            metrica.tokens_in = (metrica.tokens_in or 0) + r.tokens_in
+            metrica.tokens_out = (metrica.tokens_out or 0) + r.tokens_out
             res.tempo_llm_s += r.tempo_s
             res.modelo, res.motor = r.modelo, r.motor
             if r.custo_usd is not None:
@@ -284,6 +318,7 @@ class Searcher:
         res.n_paginas = len(pages)
         res.avisos += [a for a in self.web.avisos if a not in res.avisos]
         sources = self._build_sources(hits, pages, pedido)
+        metrica.n_fontes = len(sources)
         if not sources:
             res.resultados = [not_found(pedido, quantidade, "Sem resultados nos sites permitidos.", engine.motor)]
             res.tempo_total_s = round(time.perf_counter() - t0, 2)
@@ -365,6 +400,11 @@ class Searcher:
 
     def search_photo(self, engine: Motor, image: Image, contexto: str = "",
                      quantidade: float | None = None) -> tuple[dict, ItemResult]:
+        with self.lig.metricas.em_pesquisa():  # o pedido da foto e a pesquisa ficam com o mesmo id
+            return self._pela_foto(engine, image, contexto, quantidade)
+
+    def _pela_foto(self, engine: Motor, image: Image, contexto: str,
+                   quantidade: float | None) -> tuple[dict, ItemResult]:
         desc, avisos = self.describe_photo(engine, image, contexto)
         partes = [desc.get("descricao_pesquisa") or desc.get("tipo") or contexto]
         for c in desc.get("codigos") or []:

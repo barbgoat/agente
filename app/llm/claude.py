@@ -10,7 +10,7 @@ import time
 from typing import TYPE_CHECKING
 
 from ..infra.config import ClaudeConfig
-from ..dominio.portas import Image, LLMError, LLMResult, MotorLLM
+from ..dominio.portas import Image, LLMError, LLMResult, MetricaPedido, Metricas, MotorLLM, SEM_METRICAS
 from .base import parse_json_text
 
 if TYPE_CHECKING:
@@ -26,9 +26,10 @@ class ClaudeProvider(MotorLLM):
     nome = "Claude"
 
     def __init__(self, cfg: ClaudeConfig, api_key: str | None, client: anthropic.Anthropic | None = None,
-                 esforco: str = "low"):
+                 esforco: str = "low", metricas: Metricas = SEM_METRICAS):
         self.cfg = cfg
         self.esforco = esforco
+        self.metricas = metricas
         self.modelo = cfg.modelo
         self.api_key = api_key
         self._client = client
@@ -54,6 +55,22 @@ class ClaudeProvider(MotorLLM):
     def complete_json(self, system: str, user: str, schema: dict, image: Image | None = None,
                       max_tokens: int = 8000, simples: bool = False) -> LLMResult:
         client = self.client  # antes de carregar o SDK: sem chave, falha logo
+        m = MetricaPedido(self.modelo, 0.0)
+        t0 = time.perf_counter()
+        try:
+            return self._pedir(client, m, system, user, schema, image, max_tokens, simples)
+        except Exception as e:
+            if m.erro is None:
+                m.erro = "RespostaIlegivel" if m.http == 200 else type(e.__cause__ or e).__name__
+                m.http = m.http or getattr(e.__cause__ or e, "status_code", None)
+            raise
+        finally:
+            m.tempo_s = time.perf_counter() - t0
+            self.metricas.pedido_motor(m)
+
+    def _pedir(self, client: anthropic.Anthropic, m: MetricaPedido, system: str, user: str, schema: dict,
+               image: Image | None, max_tokens: int, simples: bool) -> LLMResult:
+        """m: vai sendo preenchida com o que se souber da resposta."""
         import anthropic
         content: list[dict] = []
         if image is not None:
@@ -96,17 +113,21 @@ class ClaudeProvider(MotorLLM):
             raise LLMError("Claude: sem ligação à API (verifique a internet).") from e
         dt = time.perf_counter() - t0
 
+        u = resp.usage
+        tin = (u.input_tokens or 0) + (getattr(u, "cache_read_input_tokens", 0) or 0) + \
+              (getattr(u, "cache_creation_input_tokens", 0) or 0)
+        tout = u.output_tokens or 0
+        modelo = getattr(resp, "model", self.modelo) or self.modelo
+        m.modelo, m.http, m.tokens_in, m.tokens_out = modelo, 200, tin, tout
+        if resp.stop_reason in ("refusal", "max_tokens"):
+            m.erro = resp.stop_reason
         if resp.stop_reason == "refusal":
             raise LLMError("Claude recusou o pedido.")
         if resp.stop_reason == "max_tokens":
             raise LLMError("Claude: resposta cortada (max_tokens).")
         text = "".join(b.text for b in resp.content if getattr(b, "type", "") == "text")
         data = parse_json_text(text)
-        u = resp.usage
-        tin = (u.input_tokens or 0) + (getattr(u, "cache_read_input_tokens", 0) or 0) + \
-              (getattr(u, "cache_creation_input_tokens", 0) or 0)
-        tout = u.output_tokens or 0
-        return LLMResult(data=data, motor=self.motor, modelo=getattr(resp, "model", self.modelo) or self.modelo,
+        return LLMResult(data=data, motor=self.motor, modelo=modelo,
                          tempo_s=round(dt, 2), tokens_in=tin, tokens_out=tout,
                          custo_usd=self.cost(tin, tout, self.cfg.preco_input_mtok, self.cfg.preco_output_mtok))
 

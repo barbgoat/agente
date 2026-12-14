@@ -22,10 +22,11 @@ def ligacoes():
     from app.extracao.referencias import page_candidates
     from app.fontes.leitor import WebSearcher
     from app.fontes.registo import fonte_para
+    from app.infra.logs import RegistoMetricas
     from app.llm import prompts
     from app.sync.catalogo import AtualizadorCatalogos
     return Ligacoes(novo_leitor=WebSearcher, fonte_para=fonte_para, catalogos=AtualizadorCatalogos(Catalogo),
-                    candidatos_das_paginas=page_candidates, prompts=prompts)
+                    candidatos_das_paginas=page_candidates, prompts=prompts, metricas=RegistoMetricas())
 
 
 def definicoes(cfg):
@@ -33,13 +34,17 @@ def definicoes(cfg):
     from app.dominio.portas import LigacoesDefinicoes
     from app.fontes.leitor import WebSearcher
     from app.infra import segredos
+    from app.infra.logs import RegistoMetricas
     from app.llm.motor import Engine, make_provider
     from app.servicos.definicoes import ServicoDefinicoes
+
+    def novo_motor(cfg, motor):
+        return make_provider(cfg, motor, metricas=RegistoMetricas())
 
     def nova_partilha(*args, **kw):
         from app.sync.lan import SyncService  # só se carrega com a rede local ligada
         return SyncService(*args, **kw)
-    return ServicoDefinicoes(cfg, LigacoesDefinicoes(novo_motor=make_provider, com_alternativa=Engine, chaves=segredos,
+    return ServicoDefinicoes(cfg, LigacoesDefinicoes(novo_motor=novo_motor, com_alternativa=Engine, chaves=segredos,
                                                      novo_leitor=WebSearcher, nova_partilha=nova_partilha))
 
 
@@ -53,6 +58,11 @@ def main() -> int:
     instancia = InstanciaUnica(DATA_DIR)
     if not instancia.arrancar():
         return 0  # já estava aberto: a janela veio para a frente
+
+    # depois de saber que é a única janela: dois programas a escrever no mesmo registo impediam a rotação
+    from app.infra import logs
+    logs.configurar(DATA_DIR / "logs")
+    logs.apanhar_excecoes()
 
     # só agora: carregar a interface demora alguns segundos, e um segundo clique não precisa dela
     from app.infra.config import Config

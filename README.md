@@ -123,7 +123,7 @@ Cada parte é um módulo independente; a pesquisa só os coordena. Dependências
 | `app/dados/catalogo_db.py` | **Índice local do catálogo de cada site** (`data/catalogos/<domínio>.db`): encontra o artigo a partir de palavras, com medidas (16a, 30ma, 2p, 2,5 mm2), secções e tipos de cabo (3G2,5, H07V-K), curvas e abreviaturas das lojas. Atualiza sozinho uma vez por semana. |
 | `app/infra/http.py` | Acesso à internet: só domínios permitidos, robots.txt, pausas, repetições. |
 | `app/fontes/leitor.py` | Pesquisa nos sites e memória de páginas. |
-| `main.py` | Arranque, e o único sítio que liga os serviços às implementações (`ligacoes`, `definicoes`) e indica as pastas à interface. |
+| `main.py` | Arranque, e o único sítio que liga os serviços às implementações (`ligacoes`, `definicoes`), indica as pastas à interface e começa o registo. |
 | `app/extracao/html.py` | Lê o HTML: lista de resultados, dados schema.org, texto e PDFs. |
 | `app/extracao/referencias.py` | Lê referência de fabricante, marca e datasheet das páginas, sem IA, e ordena os candidatos. Se a página não mostrar a referência, procura-a na ficha técnica (só com rótulo, ou se for o mesmo código do nome/endereço). |
 | `app/extracao/pdf.py` | Texto das fichas técnicas em PDF, só com o Python base (usa o `pypdf` se estiver instalado). |
@@ -132,6 +132,7 @@ Cada parte é um módulo independente; a pesquisa só os coordena. Dependências
 | `app/servicos/pesquisa.py` | Coordena: base local → catálogo/site → (motor) → resultados. |
 | `app/dados/projeto_db.py` | Base de dados de cada projeto. |
 | `app/infra/config.py`, `segredos.py` | Definições (`config.json`) e chaves encriptadas. |
+| `app/infra/logs.py` | Registo de erros e métricas: ficheiro, máscara de chaves e exceções não tratadas. |
 | `app/servicos/projetos.py` | Projetos: listar, criar, mudar o nome, apagar e chegar aos dados de cada um. |
 | `app/servicos/definicoes.py` | Guardar definições e chaves, escolher o motor, testes de ligação e rede local. |
 | `app/servicos/` (`orcamento.py`, `validacao.py`, `pedidos.py`, `exportacao.py`) | orçamento.txt, validar e rejeitar, rascunhos, exportação. |
@@ -147,6 +148,25 @@ se começar outra pesquisa); em HIGH antes de responder (até 8 s). As listagens
 e a referência do fabricante. Uma categoria lida até ao fim fica válida uma semana, e os produtos que não aparecem
 nela deixam de ser sugeridos. Com o uso, o índice fica completo nas categorias que interessam.
 
+## Registo de erros e métricas
+
+Fica em `data\logs\articlab.log`, só neste PC (a pasta `data` não vai para o Git). Ao chegar a 5 MB passa a
+`articlab.log.1`, e assim por diante: 5 ficheiros no total, no máximo 25 MB. Pode apagá-los com o programa fechado.
+
+| Linha | Contém |
+|---|---|
+| `pesquisa` | Uma por material: `id`, nível, material (até 80 caracteres), tempo total, do motor e do resto (`web`), modelo, `fallback`, tokens de entrada e de saída (`tin`, `tout`), custo estimado em USD, número de fontes e confiança do primeiro resultado (ou `erro`) |
+| `motor` | Uma por tentativa: `id` da pesquisa, modelo, tempo, tokens, tipo de erro e código HTTP. As repetições e o modelo de reserva têm a sua linha, porque também contam para a quota. No Claude é uma por pedido: as repetições são feitas pela biblioteca |
+| Erros | Exceções, tratadas ou não, com o sítio do código onde aconteceram |
+
+`-` quer dizer que não se aplica ou não se sabe (ex: sem preços nas Definições não há custo). `web` é o tempo em que não se
+esteve à espera do motor; parte da leitura dos sites acontece enquanto o motor pensa. `fallback=sim` quer dizer que
+respondeu o outro motor; o uso do modelo de reserva vê-se em `modelo`.
+
+**Contém os materiais pesquisados**: tenha isso em conta antes de enviar o ficheiro a alguém. Não contém chaves, cabeçalhos
+de autorização, páginas, respostas dos motores nem as mensagens de erro deles. Uma máscara tapa ainda o que pareça uma
+chave, mas é só uma segurança extra. Se não for possível escrever o ficheiro, o programa funciona na mesma.
+
 ## Testes
 
 ```powershell
@@ -155,11 +175,11 @@ scripts\correr_testes.bat ui         # só os que têm "ui" no nome
 scripts\correr_testes.bat -x         # para no primeiro erro (aceita opções do pytest)
 ```
 
-205 testes em `scripts\testes`: um ficheiro por fase (`test_fase1…6_*.py`), avisos e motores
+234 testes em `scripts\testes`: um ficheiro por fase (`test_fase1…6_*.py`), avisos e motores
 (`test_avisos_motor.py`), robustez (`test_robustez.py`), catálogo e fontes (`test_catalogo_fontes.py`), pesquisa
 guiada (`test_pesquisa_guiada.py`), janela (`test_janela.py`: abre maximizada, F11, menus, nada esmagado em ecrãs
 de portátil), uma só janela de cada vez (`test_instancia_unica.py`), testes de ligação e de
-sites sem prender a janela, arranque rápido (`test_teste_ligacao.py`), níveis de pesquisa (`test_niveis.py`), pasta do programa e camadas (`test_arquitetura.py`), regras de dependência entre camadas (`test_dependencias.py`), serviços de projetos e de definições (`test_servicos.py`) e a
+sites sem prender a janela, arranque rápido (`test_teste_ligacao.py`), níveis de pesquisa (`test_niveis.py`), pasta do programa e camadas (`test_arquitetura.py`), regras de dependência entre camadas (`test_dependencias.py`), serviços de projetos e de definições (`test_servicos.py`), registo de erros e métricas (`test_logs.py`) e a
 interface (`test_ui.py`).
 Usam sites e motores simulados, por isso não gastam créditos nem precisam de rede.
 

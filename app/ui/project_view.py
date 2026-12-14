@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import html
+import logging
 import mimetypes
 import re
 import threading
@@ -30,6 +31,8 @@ from .pesquisa_guiada import AreaGuiada, PainelGuiado
 from .results_table import ResultsTable
 from .theme import ACCENT, ACCENT_HOVER, DANGER, MUTED, TEXT, WARN, icon
 from .worker import Worker
+
+log = logging.getLogger("articlab.ui")
 
 EXPORT_FILTER = "Excel (*.xlsx);;CSV (*.csv);;PDF (*.pdf)"
 ABAS = ("Pesquisa", "Base de dados", "Pedidos a fornecedores", "Comparações")
@@ -412,6 +415,7 @@ class ProjectView(QWidget):
                         else:
                             r = [s.search_item(engine, it["descricao"], it.get("quantidade"), force_web)]
                     except Exception as e:  # um material com erro não pára o resto do orçamento
+                        log.error("pesquisa interrompida", exc_info=True)
                         r = [ItemResult(pedido=it["descricao"], quantidade=it.get("quantidade"), motor=None,
                                         modelo="", erro=f"{type(e).__name__}: {str(e)[:200]}",
                                         resultados=[not_found(it["descricao"], it.get("quantidade"),
