@@ -385,7 +385,8 @@ class Searcher:
         for p in pages:
             bloco = p.as_source(qt)
             sources.append({"tipo": "web", "url": p.url, "fornecedor": p.domain, "pdfs": p.pdfs,
-                            "texto": bloco, "ref": None, "bloco": bloco})
+                            "texto": bloco, "ref": None, "bloco": bloco, "lista": p.is_search,
+                            "nome": (p.titulo or "").split("|")[0]})
         return sources
 
     # ------------------------------------------------------------------ várias linhas (orçamento)

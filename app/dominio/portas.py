@@ -252,6 +252,8 @@ class Pagina(Protocol):
     """Uma página lida de um site."""
     url: str
     domain: str
+    titulo: str
+    is_search: bool      # lista de resultados da pesquisa do site
     pdfs: list[str]
     erro: str | None
 

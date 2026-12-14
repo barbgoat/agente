@@ -5,12 +5,14 @@ Aplica as regras independentemente do motor:
 - código tem de estar escrito na fonte citada (senão: marcado "não confirmado", nunca "exato");
 - referências rejeitadas nunca reaparecem;
 - no máximo N alternativas por material;
-- preço sempre com data da consulta.
+- preço, marca e medidas da descrição têm de estar na página (confirmacao.py);
+- preço sempre com data da consulta (ou a data em que foi guardado, se vier da base local).
 """
 from __future__ import annotations
 
 import re
 
+from .confirmacao import confirmar_descricao, confirmar_marca, confirmar_preco, sem_precos
 from .modelos import NAO_ENCONTRADO, today
 from .texto import norm_ref, terms
 from .dominios_web import url_allowed
@@ -99,11 +101,44 @@ def not_found(pedido: str, quantidade=None, duvida: str | None = None, motor: st
             "verificado": True, "motor": motor}
 
 
+def _provas(nref: str, src: dict, sources: list[dict]) -> tuple[str, str]:
+    """(texto onde se confirma o que se diz do produto, nome que a loja lhe dá): a página citada e as linhas dele nas
+    listas do mesmo fornecedor. De uma lista só contam essas linhas: as outras são de outros produtos."""
+    linhas = [ln.lstrip("- ") for s in sources if s.get("lista") and s.get("fornecedor") == src.get("fornecedor")
+              for ln in s.get("texto", "").splitlines()
+              if code_in_text(nref, ln) or (not src.get("lista") and src.get("url") and ln.endswith(f"| {src['url']}"))]
+    if not src.get("lista"):
+        return "\n".join([src.get("texto", ""), *linhas]), src.get("nome") or ""
+    return "\n".join([src.get("fornecedor") or "", *linhas]), sem_precos(linhas[0].rsplit(" | ", 1)[0]) if linhas else ""
+
+
+def _confirmar(r: dict, ref: str, nref: str, src: dict, sources: list[dict]) -> dict:
+    """Marca, descrição e preço do motor, só com o que a fonte confirma. "retirado": o que não se confirmou."""
+    local = src.get("ref") if src.get("tipo") == "local" else None
+    marca, descricao, preco = _s(r.get("marca")), _s(r.get("descricao")), _s(r.get("preco"))
+    if local:  # já validada pelo utilizador: vale o que está guardado, com a data em que se guardou
+        return {"marca": local.get("marca"), "descricao": local.get("descricao") or descricao,
+                "preco": local.get("preco"), "data": local.get("data") if local.get("preco") else None, "retirado": []}
+    provas, nome = _provas(nref, src, sources)
+    retirado = []
+    if marca and not confirmar_marca(marca, provas):
+        marca = None
+        retirado.append("marca")
+    if descricao and not confirmar_descricao(descricao, provas, ref, nome):
+        descricao = _s(nome)
+    visto, certo = confirmar_preco(preco, provas)
+    if not certo:
+        retirado.append("unidade ou IVA do preço" if visto else "preço")
+    return {"marca": marca, "descricao": descricao, "preco": visto, "data": today() if visto else None,
+            "retirado": retirado}
+
+
 def postprocess(raw: list[dict], *, pedido: str, quantidade, sources: list[dict], allowed: list[str],
                 rejected: set[str], max_alt: int = 3, motor: str | None = None) -> list[dict]:
     """
     raw: resultados do motor (com "fonte" = índice 1..N em `sources`).
-    sources: [{"tipo": "web"|"local", "url", "fornecedor", "texto", "pdfs", "ref": dict|None}]
+    sources: [{"tipo": "web"|"local", "url", "fornecedor", "texto", "pdfs", "ref": dict|None,
+               "lista": é uma lista de resultados?, "nome": título da página}]
     """
     out: list[dict] = []
     seen: set[str] = set()
@@ -163,14 +198,17 @@ def postprocess(raw: list[dict], *, pedido: str, quantidade, sources: list[dict]
                 conf, n_alt = "alternativa", n_alt + 1
             main_taken = True
 
-        preco = _s(r.get("preco")) or (local or {}).get("preco")
+        c = _confirmar(r, ref, nref, src, sources)
+        if c["retirado"]:
+            duvida = " ".join(x for x in (f"Não confirmado na página, por isso retirado: {', '.join(c['retirado'])}.",
+                                          duvida) if x)
         out.append({
             "pedido": pedido, "quantidade": quantidade, "referencia": ref,
-            "marca": _s(r.get("marca")) or (local or {}).get("marca"),
+            "marca": c["marca"],
             "fornecedor": (src or {}).get("fornecedor"),
-            "descricao": _one_line(_s(r.get("descricao")) or (local or {}).get("descricao")),
-            "preco": preco,
-            "data": ((local or {}).get("data") if local and not _s(r.get("preco")) else today()) if preco else None,
+            "descricao": _one_line(c["descricao"]),
+            "preco": c["preco"],
+            "data": c["data"],
             "datasheet": datasheet or (local or {}).get("datasheet"),
             "link": link or (local or {}).get("link"),
             "confianca": conf, "duvida": _one_line(duvida, 240), "origem": (src or {}).get("tipo", "web"),
