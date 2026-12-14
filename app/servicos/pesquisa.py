@@ -17,21 +17,13 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import Callable
 
-from . import prompts
-from .infra.config import Config
-from .dados.projeto_db import ProjectStore
-from .dominio.modelos import NAO_ENCONTRADO, today
-from .dominio.texto import code_norm, looks_like_code, norm_ref, terms
-from .dados.catalogo_db import Catalogo
-from .dominio.medidas import chave_marca, PENAL_OUTRA_MARCA, simplify_query
-from .dominio.regras import (candidate, EXTRACTION_SCHEMA, not_found, PHOTO_SCHEMA, postprocess, QUERIES_SCHEMA,
-                             rank_candidates)
-from .extrator import as_written, page_candidates
-from .fontes import fonte_para
-from .dominio.portas import Image, LLMError
-from .llm import Engine
-from .dominio.niveis import NIVEIS
-from .infra.http import Page, PAGINAS_EM_PARALELO, WebSearcher
+from ..dominio.modelos import NAO_ENCONTRADO, today
+from ..dominio.texto import as_written, code_norm, looks_like_code, norm_ref, terms
+from ..dominio.medidas import chave_marca, PENAL_OUTRA_MARCA, simplify_query
+from ..dominio.regras import (candidate, EXTRACTION_SCHEMA, not_found, PHOTO_SCHEMA, postprocess, QUERIES_SCHEMA,
+                              rank_candidates)
+from ..dominio.portas import Catalogo, Definicoes, Image, LeitorWeb, Ligacoes, LLMError, Motor, Pagina, Repositorio
+from ..dominio.niveis import NIVEIS, PAGINAS_EM_PARALELO
 
 Progress = Callable[[str], None]
 MAX_CONSULTAS = 5  # pedido original + até 4 termos gerados (incl. códigos prováveis, a confirmar no site)
@@ -75,13 +67,14 @@ class ItemResult:
 
 
 class Searcher:
-    def __init__(self, cfg: Config, store: ProjectStore, project_id: str, web: WebSearcher | None = None,
-                 progress: Progress | None = None):
+    def __init__(self, cfg: Definicoes, store: Repositorio, project_id: str, ligacoes: Ligacoes,
+                 web: LeitorWeb | None = None, progress: Progress | None = None):
         self.cfg = cfg
         self.store = store
         self.pid = project_id
         self.db = store.db(project_id)
-        self.web = web or WebSearcher(cfg)
+        self.lig = ligacoes
+        self.web = web or ligacoes.novo_leitor(cfg)
         self.progress = progress or (lambda m: None)
         self.nivel = NIVEIS[cfg.nivel]
         self.paginas = cfg.web.paginas_por_site * self.nivel.vezes_paginas
@@ -114,7 +107,7 @@ class Searcher:
         with _CAT_LOCK:
             cat = _CATALOGOS.get(fonte.dominio)
             if cat is None:
-                cat = _CATALOGOS[fonte.dominio] = Catalogo(fonte.dominio)
+                cat = _CATALOGOS[fonte.dominio] = self.lig.abrir_catalogo(fonte.dominio)
             if cat.precisa_atualizar():
                 self.progress(f"A preparar o catálogo de {fonte.dominio} (na 1.ª vez e uma vez por semana)…")
                 try:
@@ -196,14 +189,14 @@ class Searcher:
                 pass
         return hits[:limite]
 
-    def _catalog_pages(self, pedido: str, res: "ItemResult") -> list[Page]:
+    def _catalog_pages(self, pedido: str, res: "ItemResult") -> list[Pagina]:
         """Páginas dos melhores produtos do catálogo de cada site (fontes extra para o motor)."""
         termos = simplify_query(pedido)
         if looks_like_code(termos):
             return []
         out = []
         for site in self.cfg.sites:
-            fonte = fonte_para(site, self.web)
+            fonte = self.lig.fonte_para(site, self.web)
             cat = self._catalogo(fonte, res)
             if cat is None:
                 continue
@@ -234,7 +227,7 @@ class Searcher:
         cands, sites_web, n_pag = [], [], 0
         e_codigo = looks_like_code(termos)
         for site in self.cfg.sites:
-            fonte = fonte_para(site, self.web)
+            fonte = self.lig.fonte_para(site, self.web)
             cat = self._catalogo(fonte, res)
             if e_codigo:  # códigos: o índice só ajuda se já conhecer esta referência; a loja pesquisa na mesma
                 sites_web.append(site)
@@ -285,7 +278,7 @@ class Searcher:
                                     paginas=self.paginas)
             n_pag += len(pages)
             res.avisos += [a for a in self.web.avisos if a not in res.avisos]
-            cands += page_candidates(pages, termos, quantidade)
+            cands += self.lig.candidatos_das_paginas(pages, termos, quantidade)
         res.n_paginas = n_pag
         res.resultados = rank_candidates(cands, termos, self.cfg.max_alternativas, self.db.rejected_set())
         for r in res.resultados:
@@ -312,7 +305,7 @@ class Searcher:
         adiantado = ex.submit(self.web.adiantar, pedido)  # o pedido pesquisa-se sempre: não espera pelo motor
         try:
             self.progress("A preparar termos de pesquisa…")
-            for q in call(prompts.system(), prompts.render("consultas", pedido=pedido), QUERIES_SCHEMA,
+            for q in call(self.lig.prompts.system(), self.lig.prompts.render("consultas", pedido=pedido), QUERIES_SCHEMA,
                           simples=True).get("consultas", []):
                 juntar(q)
         except LLMError as e:
@@ -320,7 +313,7 @@ class Searcher:
         adiantado.exception()  # espera que acabe, para não pedir a mesma página duas vezes
         return consultas[:MAX_CONSULTAS]
 
-    def search_item(self, engine: Engine, pedido: str, quantidade: float | None = None,
+    def search_item(self, engine: Motor, pedido: str, quantidade: float | None = None,
                     force_web: bool = False) -> ItemResult:
         t0 = time.perf_counter()
         res = ItemResult(pedido=pedido, quantidade=quantidade, motor=engine.motor, modelo=engine.primary.modelo)
@@ -363,10 +356,10 @@ class Searcher:
 
         try:
             self.progress("A analisar resultados…")
-            user = prompts.render(
+            user = self.lig.prompts.render(
                 "extracao", pedido=pedido, quantidade=quantidade if quantidade is not None else "não indicada",
                 data=today(), fontes="\n\n".join(f"[{i}] {s['bloco']}" for i, s in enumerate(sources, 1)))
-            data = call(prompts.system(), user, EXTRACTION_SCHEMA)
+            data = call(self.lig.prompts.system(), user, EXTRACTION_SCHEMA)
             res.resumo = str(data.get("resumo") or "")[:300]
             res.resultados = postprocess(
                 data.get("resultados", []), pedido=pedido, quantidade=quantidade, sources=sources,
@@ -379,7 +372,7 @@ class Searcher:
         res.tempo_total_s = round(time.perf_counter() - t0, 2)
         return res
 
-    def _build_sources(self, hits: list[dict], pages: list[Page], pedido: str = "") -> list[dict]:
+    def _build_sources(self, hits: list[dict], pages: list[Pagina], pedido: str = "") -> list[dict]:
         sources = []
         for h in hits[:5]:
             texto = " ".join(str(h.get(k) or "") for k in ("referencia", "marca", "descricao", "fornecedor", "preco"))
@@ -396,7 +389,7 @@ class Searcher:
         return sources
 
     # ------------------------------------------------------------------ várias linhas (orçamento)
-    def search_items(self, engine: Engine, itens: list[dict], force_web: bool = False,
+    def search_items(self, engine: Motor, itens: list[dict], force_web: bool = False,
                      on_item: Callable[[ItemResult], None] | None = None) -> list[ItemResult]:
         out = []
         for i, it in enumerate(itens, 1):
@@ -408,13 +401,13 @@ class Searcher:
         return out
 
     # ------------------------------------------------------------------ comparação
-    def compare_item(self, engines: list[Engine], pedido: str, quantidade: float | None = None) -> list[ItemResult]:
+    def compare_item(self, engines: list[Motor], pedido: str, quantidade: float | None = None) -> list[ItemResult]:
         """Mesma pesquisa em cada motor (sem fallback). As páginas web ficam em cache, por isso
         o tempo de resposta comparado é o tempo do motor de IA (tempo_llm_s)."""
         grupo = str(uuid.uuid4())
         out = []
         for eng in engines:
-            eng = Engine(eng.primary, None, False)
+            eng = eng.sem_alternativa()
             self.progress(f"Comparação: {eng.primary.nome}")
             r = self.search_item(eng, pedido, quantidade, force_web=True)
             r.comparacao_id = self.db.save_comparison(grupo, pedido, eng.primary.motor, r.modelo or "",
@@ -425,16 +418,16 @@ class Searcher:
         return out
 
     # ------------------------------------------------------------------ foto (último recurso)
-    def describe_photo(self, engine: Engine, image: Image, contexto: str = "") -> tuple[dict, list[str]]:
+    def describe_photo(self, engine: Motor, image: Image, contexto: str = "") -> tuple[dict, list[str]]:
         if not engine.supports_vision():
             raise LLMError("O motor selecionado não suporta imagens.")
         self.progress("A analisar a foto…")
-        r = engine.complete_json(prompts.system(), prompts.render("foto", contexto=contexto or "(nenhum)"),
+        r = engine.complete_json(self.lig.prompts.system(), self.lig.prompts.render("foto", contexto=contexto or "(nenhum)"),
                                  PHOTO_SCHEMA, image=image)
         avisos = [r.aviso] if r.aviso else []
         return r.data, avisos
 
-    def search_photo(self, engine: Engine, image: Image, contexto: str = "",
+    def search_photo(self, engine: Motor, image: Image, contexto: str = "",
                      quantidade: float | None = None) -> tuple[dict, ItemResult]:
         desc, avisos = self.describe_photo(engine, image, contexto)
         partes = [desc.get("descricao_pesquisa") or desc.get("tipo") or contexto]

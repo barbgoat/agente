@@ -15,19 +15,21 @@ from PySide6.QtWidgets import QApplication  # noqa: E402
 
 import app.dados.catalogo_db as catalogo_mod  # noqa: E402
 import app.llm.openai_compat as oc  # noqa: E402
-import app.search as search_mod  # noqa: E402
+import app.servicos.pesquisa as search_mod  # noqa: E402
 from app.infra.config import ClaudeConfig, Config, OpenAIConfig  # noqa: E402
 from app.dominio.portas import Image, LLMError  # noqa: E402
-from app.llm import Engine, make_provider  # noqa: E402
+from app.llm.motor import Engine, make_provider  # noqa: E402
 from app.llm.claude import ClaudeProvider  # noqa: E402
 from app.dominio.niveis import NIVEIS  # noqa: E402
-from app.search import Searcher  # noqa: E402
+from app.servicos.pesquisa import Searcher  # noqa: E402
 from app.ui.main_window import MainWindow  # noqa: E402
 from app.ui.project_view import ProjectView  # noqa: E402
-from app.infra.http import Page, WebSearcher  # noqa: E402
+from app.extracao.html import Page  # noqa: E402
+from app.fontes.leitor import WebSearcher  # noqa: E402
 
 from .fakes import FakeProvider, fake_site_transport, make_cfg  # noqa: E402
 from .test_catalogo_fontes import sonepar_cfg, sonepar_transport  # noqa: E402
+from main import ligacoes  # noqa: E402
 
 GEMINI = "https://generativelanguage.googleapis.com/v1beta/openai/"
 DIARIO = {"error": {"code": 429, "message": "You exceeded your current quota. * Quota exceeded for metric: "
@@ -184,7 +186,7 @@ def test_nivel_escolhe_o_esforco_do_claude():
 def pesquisador(store, project, nivel, log=None, progress=None):
     cfg = make_cfg()
     cfg.nivel = nivel
-    return Searcher(cfg, store, project.id, web=WebSearcher(cfg, transport=fake_site_transport(log)), progress=progress)
+    return Searcher(cfg, store, project.id, ligacoes(), web=WebSearcher(cfg, transport=fake_site_transport(log)), progress=progress)
 
 
 def test_low_faz_um_so_pedido_ao_motor(store, project):
@@ -247,7 +249,7 @@ def sonepar(store, project, tmp_path, monkeypatch):
     def criar(nivel):
         cfg = sonepar_cfg()
         cfg.nivel = nivel
-        return Searcher(cfg, store, project.id, web=WebSearcher(cfg, transport=sonepar_transport(log)))
+        return Searcher(cfg, store, project.id, ligacoes(), web=WebSearcher(cfg, transport=sonepar_transport(log)))
     return criar, lambda: any(p.startswith("/produtos/w02/01/01") and "_" not in p for p in log)
 
 
@@ -277,7 +279,7 @@ def janela(store, monkeypatch):
     QApplication.instance() or QApplication([])
     monkeypatch.setattr(MainWindow, "current_engine", lambda self: Engine(FakeProvider("openai", "Gemini")))
     monkeypatch.setattr(ProjectView, "_shared_web", lambda self: WebSearcher(self.cfg, transport=fake_site_transport()))
-    w = MainWindow(make_cfg(), store)
+    w = MainWindow(make_cfg(), store, ligacoes())
     a, b = store.create("Obra A"), store.create("Obra B")
     w.reload_projects(a.id)
     w.reload_projects(b.id)

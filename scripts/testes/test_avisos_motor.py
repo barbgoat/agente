@@ -7,13 +7,14 @@ import pytest
 from app.infra.config import ClaudeConfig, OpenAIConfig
 from app.dominio.modelos import NAO_ENCONTRADO
 from app.dominio.portas import LLMError
-from app.llm import Engine
+from app.llm.motor import Engine
 from app.llm.claude import ClaudeProvider
 from app.llm.openai_compat import OpenAICompatProvider
-from app.search import Searcher
-from app.infra.http import clean_query, WebSearcher
+from app.servicos.pesquisa import Searcher
+from app.fontes.leitor import clean_query, WebSearcher
 
 from .fakes import fake_site_transport, make_cfg
+from main import ligacoes
 
 
 # ---------------------------------------------------------------- motores sem chave
@@ -96,7 +97,7 @@ def test_quotes_are_removed_from_the_shop_query():
 
 # ---------------------------------------------------------------- sem motor: base local + sites
 def _searcher(store, project, log=None):
-    return Searcher(make_cfg(), store, project.id, web=WebSearcher(make_cfg(), transport=fake_site_transport(log)))
+    return Searcher(make_cfg(), store, project.id, ligacoes(), web=WebSearcher(make_cfg(), transport=fake_site_transport(log)))
 
 
 def test_without_engine_local_db_first(store, project):
@@ -132,8 +133,8 @@ def test_without_engine_not_found(store, project):
 
 
 def test_manufacturer_ref_never_uses_shop_codes():
-    from app.extrator import manufacturer_ref
-    from app.infra.http import Page
+    from app.extracao.referencias import manufacturer_ref
+    from app.extracao.html import Page
     p = Page("https://loja.sonepar.pt/produtos/x", "loja.sonepar.pt",
              titulo="Disjuntor 40 A, curva C | Sonepar Portugal | ABB - Disjuntor 40 A",
              texto="Ref. fabricante 2CDS212001R0404 Ref. Sonepar 100061 GTIN 4016779631181")

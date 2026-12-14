@@ -2,16 +2,17 @@
 import pytest
 
 from app.dominio.portas import Image, LLMError
-from app.llm import Engine
-from app.search import Searcher
-from app.infra.http import WebSearcher
+from app.llm.motor import Engine
+from app.servicos.pesquisa import Searcher
+from app.fontes.leitor import WebSearcher
 
 from .fakes import FakeProvider, fake_site_transport, make_cfg
+from main import ligacoes
 
 
 def _s(store, project):
     cfg = make_cfg()
-    return Searcher(cfg, store, project.id, web=WebSearcher(cfg, transport=fake_site_transport()))
+    return Searcher(cfg, store, project.id, ligacoes(), web=WebSearcher(cfg, transport=fake_site_transport()))
 
 
 def test_photo_description_goes_back_to_normal_search(store, project):

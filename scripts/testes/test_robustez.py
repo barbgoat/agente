@@ -1,8 +1,9 @@
 """Eficiência e robustez: repetição em falhas de rede, memória de páginas, isolamento de erros."""
 import httpx
 
-from app.extrator import _last_brand, extract_without_engine
-from app.infra.http import Page, WebSearcher
+from app.extracao.referencias import _last_brand, extract_without_engine
+from app.extracao.html import Page
+from app.fontes.leitor import WebSearcher
 
 from .fakes import fake_site_transport, make_cfg
 

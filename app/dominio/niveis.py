@@ -40,3 +40,5 @@ NIVEIS: dict[str, Nivel] = {n.id: n for n in (
           catalogo_antes=True),
 )}
 NIVEL_PADRAO = "medium"
+
+PAGINAS_EM_PARALELO = 3  # de cada site, em todos os níveis (com a pausa de infra/http.py entre o início de cada pedido)

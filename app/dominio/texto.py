@@ -91,3 +91,12 @@ def relevance(item_text: str, pedido: str, query: str) -> float:
     if looks_like_code(query) and code_norm(query) and code_norm(query) in code_norm(item_text):
         bonus = 1.0  # o item tem exatamente o código pesquisado
     return cov + bonus
+
+
+def as_written(ref: str, nome: str) -> str:
+    """Se o nome do produto escreve o mesmo código com separadores ("5SY4116-7" vs "5SY41167"), usa essa forma."""
+    alvo = code_norm(ref)
+    for tok in re.findall(r"[A-Za-z0-9][A-Za-z0-9.\-/]+[A-Za-z0-9]", nome or ""):
+        if tok != ref and code_norm(tok) == alvo:
+            return tok
+    return ref

@@ -6,22 +6,25 @@ import httpx
 import httpx2
 import pytest
 
-from app import prompts
+from app.llm import prompts
 from app.infra.config import ClaudeConfig, Config, OpenAIConfig
 from app.dominio.dominios_web import domain_allowed, normalize_domain, url_allowed
 from app.dominio.modelos import NAO_ENCONTRADO
 from app.dominio.portas import LLMError
-from app.llm import Engine, make_provider
+from app.llm.motor import Engine, make_provider
 from app.llm.base import parse_json_text
 from app.llm.claude import ClaudeProvider, strict_schema
 from app.llm.openai_compat import OpenAICompatProvider
 from app.dominio.regras import code_in_text, EXTRACTION_SCHEMA, postprocess
-from app.search import Searcher
+from app.servicos.pesquisa import Searcher
 from app.dominio.texto import norm_ref, relevance
-from app.infra.http import BlockedURL, find_search_link, item_matches, parse_html, WebSearcher
+from app.extracao.html import find_search_link, item_matches, parse_html
+from app.fontes.leitor import WebSearcher
+from app.infra.http import BlockedURL
 
 from .conftest import ALLOWED
 from .fakes import EMPTY_HTML, PRODUCT_HTML, SEARCH_HTML, FakeProvider, fake_site_transport, listing, make_cfg
+from main import ligacoes
 
 
 # ------------------------------------------------------------------ configuração / domínios
@@ -130,7 +133,7 @@ def test_web_search_collects_pages():
 # ------------------------------------------------------------------ pipeline completo com motor falso
 def _searcher(store, project, progress=None):
     cfg = make_cfg()
-    return Searcher(cfg, store, project.id, web=WebSearcher(cfg, transport=fake_site_transport()), progress=progress)
+    return Searcher(cfg, store, project.id, ligacoes(), web=WebSearcher(cfg, transport=fake_site_transport()), progress=progress)
 
 
 def test_full_search_output_order_and_fields(store, project):
@@ -200,7 +203,7 @@ def test_engine_fallback_with_warning():
 def test_no_web_results_no_llm_extraction(store, project):
     cfg = make_cfg()
     cfg.sites[0].search_url = "https://www.fornecedor1.pt/nada?q={q}"
-    s = Searcher(cfg, store, project.id, web=WebSearcher(cfg, transport=fake_site_transport()))
+    s = Searcher(cfg, store, project.id, ligacoes(), web=WebSearcher(cfg, transport=fake_site_transport()))
     prov = FakeProvider()
     r = s.search_item(Engine(prov), "coisa inexistente")
     assert r.resultados[0]["referencia"] == NAO_ENCONTRADO and "extracao" not in prov.calls

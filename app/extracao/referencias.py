@@ -10,9 +10,9 @@ from __future__ import annotations
 
 import re
 
-from .dominio.texto import code_norm, looks_like_code, norm_ref, relevance
-from .dominio.regras import candidate, code_in_text, rank_candidates
-from .infra.http import Page
+from ..dominio.texto import as_written, code_norm, looks_like_code, norm_ref, relevance
+from ..dominio.regras import candidate, code_in_text, rank_candidates
+from .html import Page
 
 _CODE = r"([A-Za-z0-9](?:[A-Za-z0-9.\-/+]|,(?=\d)){1,38}[A-Za-z0-9])"  # "XV3G2,5PT" tem vírgula
 REF_LABELS = re.compile(
@@ -67,15 +67,6 @@ def _brand_from_list(item_text: str, nome: str) -> str | None:
     return cand if 1 < len(cand) <= 30 and not any(ch.isdigit() for ch in cand) else None
 
 
-def _as_written(ref: str, nome: str) -> str:
-    """Se o nome do produto escreve o mesmo código com separadores ("5SY4116-7" vs "5SY41167"), usa essa forma."""
-    alvo = code_norm(ref)
-    for tok in re.findall(r"[A-Za-z0-9][A-Za-z0-9.\-/]+[A-Za-z0-9]", nome or ""):
-        if tok != ref and code_norm(tok) == alvo:
-            return tok
-    return ref
-
-
 def _datasheet(page: Page) -> str | None:
     for u in page.pdfs:
         if DATASHEET.search(page.pdf_nomes.get(u, "")):
@@ -95,7 +86,7 @@ def page_candidates(pages: list[Page], pedido: str, quantidade=None) -> list[dic
             continue
         nome, marca = _name_and_brand(p)
         marca = marca or _brand_from_list(na_lista.get(p.url, ""), nome)
-        ref = _as_written(ref, nome)
+        ref = as_written(ref, nome)
         score = relevance(f"{nome} {marca or ''} {ref}", pedido, pedido)
         if looks_like_code(pedido) and code_in_text(norm_ref(pedido), p.texto or ""):
             score = max(score, 2.0)  # o pedido é um código escrito na página (código da loja, GTIN...)
@@ -141,5 +132,4 @@ def ref_from_datasheet(texto: str, nome: str, url: str) -> str | None:
 
 # nomes públicos (usados pelos módulos de fontes)
 name_and_brand = _name_and_brand
-as_written = _as_written
 datasheet_of = _datasheet

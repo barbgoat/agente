@@ -1,12 +1,13 @@
 """Fase 4: orçamento.txt + rascunhos de email."""
-from app.emails import build_drafts, items_without_price
-from app.llm import Engine
-from app.orcamento import parse_line, parse_text, read_file
-from app.search import Searcher
-from app.validacao import validate
-from app.infra.http import WebSearcher
+from app.servicos.pedidos import build_drafts, items_without_price
+from app.llm.motor import Engine
+from app.servicos.orcamento import parse_line, parse_text, read_file
+from app.servicos.pesquisa import Searcher
+from app.servicos.validacao import validate
+from app.fontes.leitor import WebSearcher
 
 from .fakes import FakeProvider, fake_site_transport, make_cfg
+from main import ligacoes
 
 
 def test_parse_lines():
@@ -39,7 +40,7 @@ def test_read_file_encodings(tmp_path):
 
 def test_whole_list_processed(store, project):
     cfg = make_cfg()
-    s = Searcher(cfg, store, project.id, web=WebSearcher(cfg, transport=fake_site_transport()))
+    s = Searcher(cfg, store, project.id, ligacoes(), web=WebSearcher(cfg, transport=fake_site_transport()))
     itens = parse_text("10 x tubo pneumático 12 mm\n4 x tubo 8mm\nabraçadeira 20mm")
     seen = []
     res = s.search_items(Engine(FakeProvider()), itens, on_item=seen.append)

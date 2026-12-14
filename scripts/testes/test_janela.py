@@ -13,6 +13,7 @@ from PySide6.QtWidgets import QAbstractButton, QApplication, QComboBox, QLineEdi
 from app.infra.config import Config  # noqa: E402
 from app.ui.main_window import MainWindow  # noqa: E402
 from app.ui.settings_dialog import SettingsDialog  # noqa: E402
+from main import ligacoes  # noqa: E402
 
 RAIZ = Path(__file__).resolve().parents[2]
 # altura útil de uma janela maximizada: portátil 1366x768 e 1920x1080 a 125% (sem barra de tarefas nem título)
@@ -38,7 +39,7 @@ def janela(qapp, store):
     abertas = []
 
     def criar(tamanho=None, com_projeto=True):
-        w = MainWindow(Config(), store)
+        w = MainWindow(Config(), store, ligacoes())
         if com_projeto:
             p = store.create(f"Obra {len(abertas) + 1}")
             w.reload_projects(p.id)

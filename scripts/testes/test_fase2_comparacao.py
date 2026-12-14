@@ -1,16 +1,17 @@
 """Fase 2: modo comparação."""
-from app.llm import Engine
-from app.search import Searcher
-from app.validacao import reject, validate
-from app.infra.http import WebSearcher
+from app.llm.motor import Engine
+from app.servicos.pesquisa import Searcher
+from app.servicos.validacao import reject, validate
+from app.fontes.leitor import WebSearcher
 
 from .fakes import FakeProvider, fake_site_transport, make_cfg
+from main import ligacoes
 
 
 def test_compare_both_engines_side_by_side(store, project):
     log = []
     cfg = make_cfg()
-    s = Searcher(cfg, store, project.id, web=WebSearcher(cfg, transport=fake_site_transport(log)))
+    s = Searcher(cfg, store, project.id, ligacoes(), web=WebSearcher(cfg, transport=fake_site_transport(log)))
     a = FakeProvider("claude", "Claude", cost=0.03)
     b = FakeProvider("openai", "OpenRouter", cost=0.001, extraction={"resultados": [
         {"referencia": "PUN-8X1,25", "fonte": 3, "confianca": "alternativa", "duvida": "Só encontro 8 mm"}]})
@@ -33,7 +34,7 @@ def test_compare_both_engines_side_by_side(store, project):
 def test_validations_measure_accuracy(store, project):
     cfg = make_cfg()
     db = store.db(project.id)
-    s = Searcher(cfg, store, project.id, web=WebSearcher(cfg, transport=fake_site_transport()))
+    s = Searcher(cfg, store, project.id, ligacoes(), web=WebSearcher(cfg, transport=fake_site_transport()))
     a = FakeProvider("claude", "Claude")
     b = FakeProvider("openai", "OpenRouter", extraction={"resultados": [
         {"referencia": "PUN-8X1,25", "fonte": 3, "confianca": "alternativa"}]})
@@ -48,7 +49,7 @@ def test_validations_measure_accuracy(store, project):
 
 def test_compare_records_engine_error(store, project):
     cfg = make_cfg()
-    s = Searcher(cfg, store, project.id, web=WebSearcher(cfg, transport=fake_site_transport()))
+    s = Searcher(cfg, store, project.id, ligacoes(), web=WebSearcher(cfg, transport=fake_site_transport()))
     ok, bad = FakeProvider("claude", "Claude"), FakeProvider("openai", "OpenRouter", fail=True)
     ra, rb = s.compare_item([Engine(ok), Engine(bad)], "tubo 12 mm")
     assert ra.encontrado and not rb.encontrado and rb.erro

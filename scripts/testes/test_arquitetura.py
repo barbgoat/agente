@@ -4,12 +4,28 @@ from pathlib import Path
 import pytest
 
 from app.infra import config
+from app.llm import prompts
+from app.llm.claude import ClaudeProvider
+from app.llm.motor import Engine
+from main import ligacoes
 from app.dados.catalogo_db import Catalogo
 from app.dados.projeto_db import ProjectDB, ProjectStore
 from app.dominio import portas
-from app.fontes import MODULOS, Fonte
+from app.fontes.base import Fonte
+from app.fontes.registo import MODULOS
 
 RAIZ = Path(__file__).resolve().parents[2]
+
+
+def test_leitor_motor_e_ligacoes_cumprem_as_portas():
+    lig = ligacoes()
+    leitor = lig.novo_leitor(config.Config())
+    motor = Engine(ClaudeProvider(config.ClaudeConfig(), None))
+    for porta, objeto in ((portas.LeitorWeb, leitor), (portas.Motor, motor), (portas.Definicoes, config.Config())):
+        membros = {n for n in vars(porta) if not n.startswith("_")} | set(porta.__annotations__)
+        assert not [n for n in membros if not hasattr(objeto, n)]
+    assert isinstance(lig.fonte_para(config.Site("loja.sonepar.pt"), leitor), MODULOS["loja.sonepar.pt"])
+    leitor.close()
 
 
 def test_dados_encontrados_a_partir_do_modulo_de_configuracao():
@@ -37,7 +53,7 @@ def test_raiz_desconhecida_da_erro_em_vez_de_usar_outra_pasta(tmp_path):
 
 @pytest.mark.parametrize("porta, classe", [
     (portas.Catalogo, Catalogo), (portas.RepositorioProjeto, ProjectDB), (portas.Repositorio, ProjectStore),
-    (portas.Fonte, Fonte), *((portas.Fonte, c) for c in MODULOS.values())])
+    (portas.Fonte, Fonte), (portas.Prompts, prompts), (portas.MotorLLM, ClaudeProvider), *((portas.Fonte, c) for c in MODULOS.values())])
 def test_implementacoes_cumprem_as_portas(porta, classe):
     membros = {n for n in vars(porta) if not n.startswith("_")} | set(porta.__annotations__)
     assert membros and not [n for n in membros if not hasattr(classe, n)]

@@ -5,13 +5,14 @@ import pytest
 from openpyxl import load_workbook
 
 from app.dominio.modelos import NAO_ENCONTRADO
-from app.export import export
-from app.llm import Engine
-from app.search import Searcher
-from app.validacao import reject, validate
-from app.infra.http import WebSearcher
+from app.servicos.exportacao import export
+from app.llm.motor import Engine
+from app.servicos.pesquisa import Searcher
+from app.servicos.validacao import reject, validate
+from app.fontes.leitor import WebSearcher
 
 from .fakes import FakeProvider, fake_site_transport, make_cfg
+from main import ligacoes
 
 REF = {"pedido": "tubo pneumático 12 mm", "quantidade": 10, "referencia": "PUN-12X2-BL", "marca": "Festo",
        "fornecedor": "fornecedor1.pt", "descricao": "Tubo PU 12x8 azul", "preco": None, "data": None,
@@ -38,7 +39,7 @@ def test_rejected_not_suggested_again(store, project):
     db = store.db(project.id)
     reject(db, REF)
     assert "PUN12X2BL" in db.rejected_set()
-    s = Searcher(cfg, store, project.id, web=WebSearcher(cfg, transport=fake_site_transport()))
+    s = Searcher(cfg, store, project.id, ligacoes(), web=WebSearcher(cfg, transport=fake_site_transport()))
     res = s.search_item(Engine(FakeProvider()), "tubo 12 mm")
     assert all(r["referencia"] != "PUN-12X2-BL" for r in res.resultados)
     validate(db, REF)  # validar depois anula a rejeição
@@ -50,7 +51,7 @@ def test_local_db_first_without_ai(store, project):
     db = store.db(project.id)
     validate(db, REF)
     prov = FakeProvider()
-    s = Searcher(cfg, store, project.id, web=WebSearcher(cfg, transport=fake_site_transport()))
+    s = Searcher(cfg, store, project.id, ligacoes(), web=WebSearcher(cfg, transport=fake_site_transport()))
     res = s.search_item(Engine(prov), "tubo pneumatico PU 12mm Festo")
     assert prov.calls == []  # resolvido só com a base local: sem IA, sem web
     assert res.resultados[0]["origem"] == "local" and res.resultados[0]["referencia"] == "PUN-12X2-BL"

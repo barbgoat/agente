@@ -14,6 +14,18 @@ from app.instancia import InstanciaUnica
 ICON = Path(__file__).resolve().parent / "assets" / "icon.ico"
 
 
+def ligacoes():
+    """Implementações concretas que os serviços usam. É o único sítio que as escolhe."""
+    from app.dados.catalogo_db import Catalogo
+    from app.dominio.portas import Ligacoes
+    from app.extracao.referencias import page_candidates
+    from app.fontes.leitor import WebSearcher
+    from app.fontes.registo import fonte_para
+    from app.llm import prompts
+    return Ligacoes(novo_leitor=WebSearcher, fonte_para=fonte_para, abrir_catalogo=Catalogo,
+                    candidatos_das_paginas=page_candidates, prompts=prompts)
+
+
 def main() -> int:
     if sys.platform == "win32":
         # ícone próprio na barra de tarefas (em vez do ícone do Python)
@@ -35,7 +47,7 @@ def main() -> int:
         app.setWindowIcon(QIcon(str(ICON)))
     cfg = Config.load()
     store = ProjectStore()
-    w = MainWindow(cfg, store)
+    w = MainWindow(cfg, store, ligacoes())
     w.abrir()  # maximizada, a ocupar o ecrã todo (F11: ecrã inteiro sem barras)
     instancia.atender(w.trazer_para_a_frente)
     codigo = app.exec()

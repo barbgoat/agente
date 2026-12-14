@@ -1,8 +1,8 @@
 """Validação individual de resultados (usada pela interface)."""
 from __future__ import annotations
 
-from .dominio.modelos import NAO_ENCONTRADO
-from .dominio.portas import RepositorioProjeto
+from ..dominio.modelos import NAO_ENCONTRADO
+from ..dominio.portas import RepositorioProjeto
 
 
 def can_validate(r: dict) -> bool:

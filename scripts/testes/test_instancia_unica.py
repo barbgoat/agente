@@ -15,6 +15,7 @@ from app.infra.config import Config  # noqa: E402
 from app.instancia import InstanciaUnica  # noqa: E402
 from app.ui.main_window import MainWindow  # noqa: E402
 from app.ui.settings_dialog import SettingsDialog  # noqa: E402
+from main import ligacoes  # noqa: E402
 
 RAIZ = Path(__file__).resolve().parents[2]
 
@@ -40,7 +41,7 @@ def abrir(qapp, tmp_path):
 
 @pytest.fixture
 def janela(qapp, store):
-    w = MainWindow(Config(), store)
+    w = MainWindow(Config(), store, ligacoes())
     w.abrir()
     yield w
     w.close()

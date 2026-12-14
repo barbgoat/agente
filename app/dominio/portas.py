@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
-from typing import Iterator, Protocol
+from typing import Callable, Iterator, Protocol
 
 from .modelos import EntradaCatalogo, Produto, Projeto, Referencia, Resultado
 
@@ -130,3 +130,79 @@ class Repositorio(Protocol):
     def db(self, pid: str) -> RepositorioProjeto: ...
 
     def search_all(self, text: str, limit: int = ...) -> list[Referencia]: ...
+
+
+class Site(Protocol):
+    domain: str
+    search_url: str
+
+
+class OpcoesWeb(Protocol):
+    paginas_por_site: int
+
+
+class Definicoes(Protocol):
+    """As definições de que a pesquisa precisa."""
+    sites: list[Site]
+    nivel: str
+    web: OpcoesWeb
+    max_alternativas: int
+    limiar_local: float
+
+    @property
+    def allowed_domains(self) -> list[str]: ...
+
+
+class Pagina(Protocol):
+    """Uma página lida de um site."""
+    url: str
+    domain: str
+    pdfs: list[str]
+    erro: str | None
+
+    def as_source(self, terms: list[str] | None = None) -> str: ...
+
+
+class LeitorWeb(Protocol):
+    """Pesquisa nos sites permitidos e leitura das páginas."""
+    avisos: list[str]
+
+    def adiantar(self, query: str) -> None: ...
+
+    def search(self, queries: list[str], progress=None, pedido: str = "", sites: list[Site] | None = None,
+               paginas: int | None = None) -> list[Pagina]: ...
+
+    def ler_paginas(self, urls: list[str], progress=None) -> list[Pagina]: ...
+
+    def close(self) -> None: ...
+
+
+class Motor(Protocol):
+    """O motor escolhido, com a alternativa já tratada."""
+    primary: MotorLLM
+
+    @property
+    def motor(self) -> str: ...
+
+    def supports_vision(self) -> bool: ...
+
+    def complete_json(self, system: str, user: str, schema: dict, image: Image | None = None,
+                      max_tokens: int = ..., simples: bool = False) -> LLMResult: ...
+
+    def sem_alternativa(self) -> Motor: ...
+
+
+class Prompts(Protocol):
+    def system(self) -> str: ...
+
+    def render(self, name: str, **kwargs) -> str: ...
+
+
+@dataclass(frozen=True)
+class Ligacoes:
+    """Implementações usadas pela pesquisa. Escolhidas num só sítio: main.py."""
+    novo_leitor: Callable[[Definicoes], LeitorWeb]
+    fonte_para: Callable[[Site, LeitorWeb], Fonte]
+    abrir_catalogo: Callable[[str], Catalogo]
+    candidatos_das_paginas: Callable[..., list[dict]]
+    prompts: Prompts

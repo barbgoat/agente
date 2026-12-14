@@ -15,18 +15,17 @@ from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QFileDialog, QFrame
                                QSplitter, QTableWidget, QTableWidgetItem, QTabWidget, QTextBrowser, QVBoxLayout,
                                QWidget)
 
-from .. import emails, orcamento
+from ..servicos import orcamento, pedidos
 from ..infra.config import Config
 from ..dados.projeto_db import ProjectStore
 from ..dominio.modelos import NAO_ENCONTRADO, Projeto
-from ..export import export
+from ..servicos.exportacao import export
 from ..familias import MAX_PESQUISAS
-from ..dominio.portas import Image
+from ..dominio.portas import Image, LeitorWeb
 from ..dominio.niveis import NIVEIS
 from ..dominio.regras import not_found
-from ..search import ItemResult, Searcher
-from ..validacao import reject, validate
-from ..infra.http import WebSearcher
+from ..servicos.pesquisa import ItemResult, Searcher
+from ..servicos.validacao import reject, validate
 from .nivel import SeletorNivel
 from .pesquisa_guiada import AreaGuiada, PainelGuiado
 from .results_table import ResultsTable
@@ -275,7 +274,7 @@ class ProjectView(QWidget):
         self.worker.start()
 
     def _searcher(self, worker: Worker) -> Searcher:
-        self._pesquisador = Searcher(self.cfg, self.store, self.project.id, web=self._shared_web(),
+        self._pesquisador = Searcher(self.cfg, self.store, self.project.id, self.main.ligacoes, web=self._shared_web(),
                                      progress=worker.progress.emit)
         return self._pesquisador
 
@@ -288,7 +287,7 @@ class ProjectView(QWidget):
                          daemon=True).start()
         self._pesquisador = None
 
-    def _shared_web(self) -> WebSearcher:
+    def _shared_web(self) -> LeitorWeb:
         """Um só leitor de páginas por projeto: guarda páginas, robots.txt e a estrutura de cada loja entre
         pesquisas (mais rápido). É recriado se os sites ou as opções web mudarem nas Definições."""
         chave = (tuple((s.domain, s.search_url) for s in self.cfg.sites), self.cfg.web.timeout_s,
@@ -298,7 +297,7 @@ class ProjectView(QWidget):
             if web is not None:
                 self._parar_catalogo.set()
                 web.close()
-            self._web, self._web_chave = WebSearcher(self.cfg), chave
+            self._web, self._web_chave = self.main.ligacoes.novo_leitor(self.cfg), chave
         return self._web
 
     def close_web(self) -> None:
@@ -763,7 +762,7 @@ class ProjectView(QWidget):
         return w
 
     def generate_drafts(self) -> None:
-        drafts = emails.build_drafts(self.db.references(), self.project.nome, self.signature.text().strip())
+        drafts = pedidos.build_drafts(self.db.references(), self.project.nome, self.signature.text().strip())
         if not drafts:
             QMessageBox.information(self, "Pedidos", "Não há referências validadas sem preço.")
             return

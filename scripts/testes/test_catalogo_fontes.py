@@ -8,17 +8,19 @@ import httpx
 import pytest
 
 import app.dados.catalogo_db as catalogo_mod
-import app.search as search_mod
+import app.servicos.pesquisa as search_mod
 from app.dados.catalogo_db import Catalogo, EXISTE, INEXISTENTE
 from app.dominio.medidas import pontuar, tokens
-from app.extrator import ref_from_datasheet
-from app.pdf_texto import texto_pdf
+from app.extracao.referencias import ref_from_datasheet
+from app.extracao.pdf import texto_pdf
 from app.infra.config import Config, Site
-from app.fontes import MODULOS, Fonte, fonte_para
+from app.fontes.base import Fonte
+from app.fontes.registo import fonte_para, MODULOS
 from app.dominio.modelos import EntradaCatalogo
 from app.fontes.sonepar import Sonepar
-from app.search import Searcher
-from app.infra.http import WebSearcher
+from app.servicos.pesquisa import Searcher
+from app.fontes.leitor import WebSearcher
+from main import ligacoes
 
 S = "https://loja.sonepar.pt"
 PRODUTOS = {
@@ -263,7 +265,7 @@ def test_search_without_engine_uses_site_catalog(store, project, tmp_path, monke
     monkeypatch.setattr(search_mod, "_CATALOGOS", {})
     log = []
     cfg = sonepar_cfg()
-    s = Searcher(cfg, store, project.id, web=WebSearcher(cfg, transport=sonepar_transport(log)))
+    s = Searcher(cfg, store, project.id, ligacoes(), web=WebSearcher(cfg, transport=sonepar_transport(log)))
     r = s.search_without_engine("disjuntor de um polo de 16 amperes curva C", 4)
     top = r.resultados[0]
     assert top["referencia"] == "2CDS211001R0164" and top["marca"] == "ABB" and top["confianca"] == "provável"

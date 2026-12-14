@@ -18,7 +18,8 @@ from __future__ import annotations
 from typing import Iterator
 
 from ..infra.config import Site
-from ..infra.http import Page, WebSearcher
+from ..extracao.html import Page
+from .leitor import WebSearcher
 from ..dominio.modelos import EntradaCatalogo, Produto
 
 
@@ -41,7 +42,7 @@ class Fonte:
 
     # ---------------------------------------------------------------- página de produto
     def ler_produto(self, url: str) -> Produto | None:
-        from ..extrator import datasheet_of, manufacturer_ref, name_and_brand
+        from ..extracao.referencias import datasheet_of, manufacturer_ref, name_and_brand
         p = self.web.fetch_page(url)
         if p.erro:
             if p.erro in ("HTTP 404", "HTTP 410"):
@@ -59,8 +60,8 @@ class Fonte:
 
     def ref_da_ficha(self, pdf_url: str, nome: str, url: str) -> str | None:
         """Referência do fabricante lida na ficha técnica (PDF), só quando é inequívoca."""
-        from ..extrator import ref_from_datasheet
-        from ..pdf_texto import MAX_PDF_BYTES, texto_pdf
+        from ..extracao.referencias import ref_from_datasheet
+        from ..extracao.pdf import MAX_PDF_BYTES, texto_pdf
         try:
             r = self.web.get(pdf_url, max_bytes=MAX_PDF_BYTES)
             if r.status_code >= 400:

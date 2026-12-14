@@ -7,7 +7,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QHBoxLayout, QHeade
                                QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
 
 from ..dominio.modelos import NAO_ENCONTRADO
-from ..validacao import can_validate
+from ..servicos.validacao import can_validate
 from .theme import ACCENT_HOVER, DANGER, MUTED, OK, VIOLET, WARN, icon
 
 # ordem fixa do output

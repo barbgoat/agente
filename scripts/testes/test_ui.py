@@ -8,13 +8,14 @@ import pytest  # noqa: E402
 from PySide6.QtCore import Qt  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
-from app.llm import Engine  # noqa: E402
-from app.search import Searcher  # noqa: E402
+from app.llm.motor import Engine  # noqa: E402
+from app.servicos.pesquisa import Searcher  # noqa: E402
 from app.ui.main_window import MainWindow  # noqa: E402
 from app.ui.project_view import ProjectView  # noqa: E402
-from app.infra.http import WebSearcher  # noqa: E402
+from app.fontes.leitor import WebSearcher  # noqa: E402
 
 from .fakes import FakeProvider, fake_site_transport, make_cfg  # noqa: E402
+from main import ligacoes  # noqa: E402
 
 
 @pytest.fixture(scope="module")
@@ -41,9 +42,9 @@ def win(qapp, store, monkeypatch):
                         lambda self: Engine(claude if self.engine_box.currentData() == "claude" else other))
     monkeypatch.setattr(MainWindow, "all_engines", lambda self: [Engine(claude), Engine(other)])
     monkeypatch.setattr(ProjectView, "_searcher", lambda self, wk: Searcher(
-        self.cfg, self.store, self.project.id, web=WebSearcher(self.cfg, transport=fake_site_transport()),
+        self.cfg, self.store, self.project.id, ligacoes(), web=WebSearcher(self.cfg, transport=fake_site_transport()),
         progress=wk.progress.emit))
-    w = MainWindow(cfg, store)
+    w = MainWindow(cfg, store, ligacoes())
     p = store.create("Obra UI")
     w.reload_projects(p.id)
     yield w
@@ -89,7 +90,7 @@ def test_full_flow(win, store, tmp_path):
     assert v.comp_table.rowCount() == 2 and v.stats_table.rowCount() == 2
 
     # exportação
-    from app.export import export
+    from app.servicos.exportacao import export
     out = tmp_path / "r.xlsx"
     export(v.t_main.visible_rows(), out)
     assert out.exists()
