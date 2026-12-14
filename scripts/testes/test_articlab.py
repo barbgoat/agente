@@ -1,0 +1,3582 @@
+"""Todos os testes do ArticLab, num só ficheiro. Usam sites e motores simulados: não gastam créditos nem precisam de rede.
+
+Correr:  scripts\\correr_testes.bat            todos
+         scripts\\correr_testes.bat niveis     só uma área (o nome de cada teste começa por test_<área>__)
+         .venv\\Scripts\\python scripts\\testes\\test_articlab.py   o mesmo, sem o .bat
+"""
+# ruff: noqa: E402
+from __future__ import annotations
+
+import ast
+import csv
+import json
+import logging
+import os
+import re
+import sqlite3
+import subprocess
+import sys
+import threading
+import time
+import zlib
+from dataclasses import replace
+from pathlib import Path
+from types import SimpleNamespace
+
+RAIZ = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(RAIZ))
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+import anthropic
+import httpx
+import httpx2
+import pytest
+from PySide6.QtCore import QPoint, Qt
+from PySide6.QtWidgets import (QAbstractButton, QApplication, QComboBox, QDialog, QLineEdit, QMessageBox, QPushButton,
+                               QToolButton, QWidget)
+from openpyxl import load_workbook
+
+import app.dados.catalogo_db as catalogo_mod
+import app.llm.openai_compat as oc
+import app.servicos.pesquisa as pesquisa_mod
+import app.sync.catalogo as atualizacao_mod
+from app.dados.catalogo_db import Catalogo, EXISTE, INEXISTENTE
+from app.dados.projeto_db import ProjectDB, ProjectStore
+from app.dominio import portas
+from app.dominio.confirmacao import comparar_preco, confirmar_descricao, confirmar_marca, confirmar_preco
+from app.dominio.dominios_web import domain_allowed, normalize_domain, url_allowed
+from app.dominio.medidas import pontuar, simplify_query, tokens
+from app.dominio.modelos import EntradaCatalogo, NAO_ENCONTRADO, Site, today
+from app.dominio.niveis import NIVEIS
+from app.dominio.portas import Image, LLMError, LLMResult, MetricaPesquisa, MotorLLM
+from app.dominio.regras import code_in_text, EXTRACTION_SCHEMA, postprocess
+from app.dominio.texto import norm_ref, relevance
+from app.extracao.html import find_search_link, item_matches, Page, parse_html
+from app.extracao.pdf import texto_pdf
+from app.extracao.referencias import _last_brand, extract_without_engine, ref_from_datasheet
+from app.fontes.base import Fonte
+from app.fontes.leitor import clean_query, WebSearcher
+from app.fontes.registo import fonte_para, MODULOS
+from app.fontes.sonepar import Sonepar
+from app.infra import config, logs
+from app.infra.config import ClaudeConfig, Config, OpenAIConfig, SyncConfig
+from app.infra.http import BlockedURL
+from app.llm import prompts
+from app.llm.base import parse_json_text
+from app.llm.claude import ClaudeProvider, strict_schema
+from app.llm.motor import Engine, make_provider
+from app.llm.openai_compat import OpenAICompatProvider
+from app.servicos.exportacao import export
+from app.servicos.orcamento import parse_line, parse_text, read_file
+from app.servicos.pedidos import build_drafts, items_without_price
+from app.servicos.pesquisa import Searcher
+from app.servicos.projetos import Projetos
+from app.servicos.validacao import reject, validate
+from app.sync.lan import sign, SyncService, verify
+from app.ui.familias import (AUTOMACAO, compor, compor_livre, ELETRICO, familia, FAMILIAS, familias_dos_tipos, MARCA,
+                             MAX_PESQUISAS, MEDIDAS, PNEUMATICO, REQUISITOS, total)
+from app.ui.instancia import InstanciaUnica
+from app.ui.main_window import MainWindow
+from app.ui.pesquisa_guiada import PainelGuiado, TODOS
+from app.ui.project_view import ProjectView
+from app.ui.settings_dialog import SettingsDialog
+from main import definicoes, ligacoes, nova_janela
+
+
+# ====================================================================================================================
+# CONFTEST
+# Preparação comum
+# ====================================================================================================================
+ALLOWED = ["fornecedor1.pt", "fabricante2.com"]
+
+
+@pytest.fixture(autouse=True)
+def config_verdadeira_intocada(tmp_path, monkeypatch):
+    """Nenhum teste grava no config.json do programa (ex: ao mudar de nível na janela)."""
+    gravar = Config.save
+    monkeypatch.setattr(Config, "save", lambda self, path=tmp_path / "config.json": gravar(self, path))
+
+
+@pytest.fixture
+def store(tmp_path):
+    s = ProjectStore(tmp_path / "projetos")
+    yield s
+    s.close_all()
+
+
+@pytest.fixture
+def project(store):
+    return store.create("Obra Teste")
+
+
+# ====================================================================================================================
+# FAKES
+# Sites e motores falsos para testes sem rede.
+# ====================================================================================================================
+MENU = "".join(f'<li><a href="/produtos/w0{i}/0{j}">Categoria {i}.{j} cabos e tubos</a></li>'
+               for i in range(1, 9) for j in range(1, 9))
+BANNERS = """<div class="banners">
+<div class="bn"><a href="/campanha-luz"><img src="/b1.jpg" alt="promo"></a><p>Descubra a nova série de aparelhagem</p></div>
+<div class="bn"><a href="/buchas-rapidas"><img src="/b2.jpg" alt="promo"></a><p>Descubra a nova geração de buchas</p></div>
+</div>"""
+
+
+def listing(items: list[tuple[str, str]], query: str = "tubo") -> str:
+    lis = "".join(f'<li class="col"><div class="item"><a href="{u}"><img src="/i.jpg" alt=""></a>'
+                  f'<div class="content"><img alt="Festo" src="/logo.jpg"><a href="{u}"><h2>{t}</h2></a>'
+                  f'<div class="ref">Código loja: <span>{abs(hash(u)) % 100000}</span></div></div></div></li>'
+                  for u, t in items)
+    return (f"<html><body><header><ul class='menu'>{MENU}</ul></header><nav><a href='/carrinho'>Carrinho</a></nav>"
+            f"<main><h1>Pesquisa por '{query}'</h1>{BANNERS}<ul class='row productsList'>{lis}</ul>"
+            f"<a href='https://evil.com/p/tubo'>Tubo noutro site</a><a href='/contacto'>Contacto</a></main></body></html>")
+
+
+SEARCH_HTML = listing([("/p/tubo-pneumatico-pu-12mm-azul", "Tubo pneumático PU 12 mm azul"),
+                       ("/p/tubo-pneumatico-pu-8mm", "Tubo pneumático PU 8 mm")])
+EMPTY_HTML = ("<html><body><header><ul class='menu'>" + MENU + "</ul></header><main><h1>Pesquisa por 'XYZ-999'</h1>"
+              + BANNERS + "<p>Não foram encontrados resultados.</p></main></body></html>")
+
+PRODUCT_HTML = """<html><head><title>Tubo PU 12 mm - Fornecedor1</title>
+<script type="application/ld+json">{"@context":"https://schema.org","@type":"Product","name":"Tubo pneumático PU 12x8 azul",
+"sku":"F1-778","mpn":"PUN-12X2-BL","brand":{"@type":"Brand","name":"Festo"},
+"offers":{"@type":"Offer","price":"3.20","priceCurrency":"EUR"}}</script></head>
+<body><main><h1>Tubo pneumático PU 12x8 azul</h1><p>Ref. fabricante PUN-12X2-BL. Preço 3,20 € s/IVA por metro.</p>
+<a href="/docs/pun.pdf">Ficha técnica</a></main></body></html>"""
+
+
+def fake_site_transport(log: list | None = None) -> httpx.MockTransport:
+    def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if log is not None:
+            log.append(url)
+        host = request.url.host
+        path = request.url.path
+        if host not in ("www.fornecedor1.pt", "fornecedor1.pt"):
+            return httpx.Response(500, text="não devia ter sido chamado")
+        if path == "/robots.txt":
+            return httpx.Response(200, text="User-agent: *\nDisallow: /privado\n")
+        if path == "/pesquisa":
+            q = request.url.params.get("q", "")
+            html = EMPTY_HTML if "999" in q or "inexistente" in q else SEARCH_HTML
+            return httpx.Response(200, text=html, headers={"content-type": "text/html"})
+        if path == "/p/tubo-pneumatico-pu-12mm-azul":
+            return httpx.Response(200, text=PRODUCT_HTML, headers={"content-type": "text/html"})
+        if path == "/p/tubo-pneumatico-pu-8mm":
+            return httpx.Response(200, text="<html><main>Tubo 8mm ref PUN-8X1,25</main></html>",
+                                  headers={"content-type": "text/html"})
+        if path == "/redir":
+            return httpx.Response(302, headers={"location": "https://evil.com/x"})
+        return httpx.Response(404, text="nada")
+    return httpx.MockTransport(handler)
+
+
+def make_cfg() -> Config:
+    cfg = Config()
+    cfg.sites = [Site("fornecedor1.pt", "https://www.fornecedor1.pt/pesquisa?q={q}")]
+    cfg.web.paginas_por_site = 2
+    return cfg
+
+
+class FakeProvider(MotorLLM):
+    """Devolve respostas pré-definidas conforme o tipo de pedido."""
+
+    def __init__(self, motor="claude", nome="Falso", extraction=None, fail=False, vision=True, cost=0.01):
+        self.motor, self.nome, self.modelo = motor, nome, f"{motor}-teste"
+        self.extraction = extraction
+        self.fail = fail
+        self.vision = vision
+        self._cost = cost
+        self.calls: list[str] = []
+
+    def supports_vision(self):
+        return self.vision
+
+    def configured(self):
+        return True
+
+    def complete_json(self, system, user, schema, image=None, max_tokens=8000, simples=False):
+        if self.fail:
+            raise LLMError(f"{self.nome}: falha simulada")
+        props = schema.get("properties", {})
+        if "consultas" in props:
+            self.calls.append("consultas")
+            data = {"consultas": ["tubo pneumatico 12mm", "tubo PU 1/2"]}
+        elif "descricao_pesquisa" in props:
+            self.calls.append("foto")
+            data = {"tipo": "tubo pneumático", "marca": "Festo", "codigos": ["PUN-12X2-BL"],
+                    "caracteristicas": "12 mm", "descricao_pesquisa": "tubo pneumático Festo 12 mm"}
+        else:
+            self.calls.append("extracao")
+            data = self.extraction if self.extraction is not None else {"resultados": [
+                {"referencia": "PUN-12X2-BL", "marca": "Festo", "descricao": "Tubo PU 12x8 azul",
+                 "preco": "3,20 €/m s/IVA", "datasheet": "https://www.fornecedor1.pt/docs/pun.pdf",
+                 "fonte": 2, "confianca": "exato", "duvida": None}], "resumo": "ok"}
+        return LLMResult(data=json.loads(json.dumps(data)), motor=self.motor, modelo=self.modelo,
+                         tempo_s=0.5, tokens_in=100, tokens_out=50, custo_usd=self._cost)
+
+
+# ====================================================================================================================
+# FASE1_PESQUISA
+# Fase 1: chat + pesquisa nos allowed_domains + output, com os dois motores e seleção do padrão.
+# ====================================================================================================================
+# ------------------------------------------------------------------ configuração / domínios
+def test_fase1_pesquisa__config_roundtrip(tmp_path):
+    p = tmp_path / "c.json"
+    p.write_text(json.dumps({"sites": ["https://WWW.A.pt/", {"domain": "b.com", "search_url": "https://b.com/s?q={q}"}],
+                             "motor_padrao": "openai", "openai": {"base_url": "http://x:11434/v1", "modelo": "m"}}),
+                 encoding="utf-8")
+    cfg = Config.load(p)
+    assert cfg.allowed_domains == ["a.pt", "b.com"]
+    assert cfg.motor_padrao == "openai" and cfg.openai.modelo == "m"
+    cfg.save(p)
+    assert Config.load(p).sites[1].search_url == "https://b.com/s?q={q}"
+
+
+def test_fase1_pesquisa__real_config_file_loads():
+    cfg = Config.load()
+    assert cfg.motor_padrao in ("claude", "openai") and cfg.allowed_domains
+
+
+def test_fase1_pesquisa__domains():
+    assert normalize_domain("https://www.Fornecedor1.pt/loja") == "fornecedor1.pt"
+    assert domain_allowed("loja.fornecedor1.pt", ALLOWED)
+    assert not domain_allowed("fornecedor1.pt.evil.com", ALLOWED)
+    assert not domain_allowed("xfornecedor1.pt", ALLOWED)
+    assert not url_allowed("file:///c:/x", ALLOWED)
+
+
+def test_fase1_pesquisa__a_ficha_tecnica_pede_se_para_qualquer_material(store, project):
+    """O prompt limitava-a a componentes eletrónicos; o motor recebe os PDFs da página com o nome de cada um."""
+    (linha,) = [x for x in prompts.system().splitlines() if x.startswith("- Datasheet")]
+    assert "qualquer material" in linha and "eletrónic" not in linha
+    pedidos = []
+
+    class Motor(FakeProvider):
+        def complete_json(self, system, user, *a, **k):
+            pedidos.append((system, user))
+            return super().complete_json(system, user, *a, **k)
+    _searcher(store, project).search_item(Engine(Motor()), "tubo pneumático 12 mm")
+    system, user = pedidos[-1]
+    assert linha in system and "PDFs: Ficha técnica: https://www.fornecedor1.pt/docs/pun.pdf" in user
+
+
+def test_fase1_pesquisa__prompts_are_files():
+    assert "NUNCA inventes" in prompts.system()
+    assert "tubo X" in prompts.render("consultas", pedido="tubo X")
+    assert "[1] a" in prompts.render("extracao", pedido="p", quantidade=1, data="d", fontes="[1] a")
+
+
+# ------------------------------------------------------------------ web (pesquisa feita pela app)
+def test_fase1_pesquisa__parse_product_page():
+    page = parse_html("https://www.fornecedor1.pt/p/x", PRODUCT_HTML, ALLOWED)
+    assert page.produto["mpn"] == "PUN-12X2-BL" and page.produto["marca"] == "Festo"
+    assert page.produto["preco"] == "3.20"
+    assert page.pdfs == ["https://www.fornecedor1.pt/docs/pun.pdf"]
+    assert "PUN-12X2-BL" in page.as_source()
+
+
+def test_fase1_pesquisa__detects_result_list_not_menu_or_banners():
+    page = parse_html("https://www.fornecedor1.pt/pesquisa?q=tubo", SEARCH_HTML, ALLOWED, query="tubo pneumatico 12mm")
+    urls = [i["url"] for i in page.items]
+    assert urls == ["https://www.fornecedor1.pt/p/tubo-pneumatico-pu-12mm-azul",
+                    "https://www.fornecedor1.pt/p/tubo-pneumatico-pu-8mm"]
+    assert page.items[0]["texto"].startswith("Festo")  # marca vinda do alt do logótipo
+    assert page.item_sig is None  # só 2 itens: usa, mas ainda não aprende a estrutura
+
+
+def test_fase1_pesquisa__learns_structure_and_finds_single_result():
+    many = listing([(f"/p/disj-{i}", f"Disjuntor 1P {i}A curva C") for i in (6, 10, 16, 20)], "disjuntor")
+    p1 = parse_html("https://www.fornecedor1.pt/pesquisa?q=disjuntor", many, ALLOWED, query="disjuntor")
+    assert len(p1.items) == 4 and p1.item_sig
+    one = listing([("/p/disj-16", "Disjuntor 1P 16A curva C")], "5SY4116-7")
+    p2 = parse_html("https://www.fornecedor1.pt/pesquisa?q=x", one, ALLOWED, known_sig=p1.item_sig, query="disjuntor 16A")
+    assert [i["url"] for i in p2.items] == ["https://www.fornecedor1.pt/p/disj-16"]
+
+
+def test_fase1_pesquisa__no_results_page_has_no_items_and_no_echo():
+    page = parse_html("https://www.fornecedor1.pt/pesquisa?q=XYZ-999", EMPTY_HTML, ALLOWED, query="XYZ-999")
+    assert page.items == []
+    page.is_search, page.query = True, "XYZ-999"
+    src = page.as_source()
+    assert "XYZ-999" not in src.split("\n", 1)[1].replace(page.url, "")  # o eco da pesquisa não confirma o código
+
+
+def test_fase1_pesquisa__code_matching_rules():
+    t = "Siemens 5SY4206-7 DISJ Ref. fabricante 5SY42067; tubo PUN 12X2-BL PUN-8X1,25"
+    assert code_in_text(norm_ref("5SY4206-7"), t) and code_in_text(norm_ref("PUN-8X1,25"), t)
+    assert not code_in_text(norm_ref("5SY4206"), t)    # código cortado não conta
+    assert not code_in_text(norm_ref("12X2"), t)
+    assert item_matches("Siemens 5SY4116-8 DISJ 10KA", "5SY4116-7")
+    assert not item_matches("Descubra a nova série de aparelhagem", "A9F74116")
+    assert relevance("Siemens 5SY4116-7 DISJ 10KA 1P 16A", "disjuntor 16A", "5SY4116-7") > \
+        relevance("Siemens 5SY4116-8 DISJ 10KA 1POL D16", "disjuntor 16A", "5SY4116-7")
+
+
+def test_fase1_pesquisa__find_search_link_from_example():
+    html = '<a href="https://loja.x.pt/pesquisa/?q=nexans&utm_source=banner">Nexans</a>'
+    assert find_search_link("https://loja.x.pt/", html, ["loja.x.pt"]) == "https://loja.x.pt/pesquisa/?q={q}"
+
+
+def test_fase1_pesquisa__web_blocks_foreign_domains_and_redirects():
+    log = []
+    web = WebSearcher(make_cfg(), transport=fake_site_transport(log))
+    with pytest.raises(BlockedURL):
+        web.get("https://evil.com/x")
+    with pytest.raises(BlockedURL):
+        web.get("https://www.fornecedor1.pt/redir")  # redireciona para evil.com
+    with pytest.raises(BlockedURL):
+        web.get("https://www.fornecedor1.pt/privado/x")  # robots.txt
+    assert not any("evil.com" in u for u in log)
+
+
+def test_fase1_pesquisa__web_search_collects_pages():
+    web = WebSearcher(make_cfg(), transport=fake_site_transport())
+    pages = web.search(["tubo pneumatico 12mm"])
+    urls = [p.url for p in pages]
+    assert urls[0].startswith("https://www.fornecedor1.pt/pesquisa")
+    assert "https://www.fornecedor1.pt/p/tubo-pneumatico-pu-12mm-azul" in urls
+
+
+# ------------------------------------------------------------------ pipeline completo com motor falso
+def _searcher(store, project, progress=None):
+    cfg = make_cfg()
+    return Searcher(cfg, store, project.id, ligacoes(), web=WebSearcher(cfg, transport=fake_site_transport()), progress=progress)
+
+
+def test_fase1_pesquisa__full_search_output_order_and_fields(store, project):
+    msgs = []
+    s = _searcher(store, project, msgs.append)
+    prov = FakeProvider()
+    res = s.search_item(Engine(prov), "tubo pneumático 1/2 polegada", 10)
+    assert prov.calls == ["consultas", "extracao"]
+    r = res.resultados[0]
+    assert r["referencia"] == "PUN-12X2-BL" and r["marca"] == "Festo"
+    assert r["fornecedor"] == "fornecedor1.pt"
+    assert r["link"] == "https://www.fornecedor1.pt/p/tubo-pneumatico-pu-12mm-azul"
+    assert r["datasheet"] == "https://www.fornecedor1.pt/docs/pun.pdf"
+    assert r["preco"] and r["data"] and r["confianca"] == "exato" and r["verificado"]
+    assert r["quantidade"] == 10 and r["motor"] == "claude"
+    assert res.custo_usd == 0.02 and res.tempo_llm_s == 1.0
+    assert any(m.startswith("A pesquisar em ") for m in msgs)
+
+
+def test_fase1_pesquisa__invented_code_is_dropped(store, project):
+    """Regra: nunca inventar códigos. Um código que não está escrito em nenhuma fonte não é mostrado."""
+    s = _searcher(store, project)
+    prov = FakeProvider(extraction={"resultados": [
+        {"referencia": "XYZ-999", "fonte": 2, "confianca": "exato", "datasheet": "https://evil.com/a.pdf"},
+        {"referencia": "PUN-12X2", "fonte": 2, "confianca": "alternativa"}]})  # código cortado: também não
+    r = s.search_item(Engine(prov), "tubo 12").resultados
+    assert len(r) == 1 and r[0]["referencia"] == NAO_ENCONTRADO
+    assert "Nenhum código confirmado" in r[0]["duvida"]
+
+
+def test_fase1_pesquisa__code_found_in_other_source_gets_that_link(store, project):
+    s = _searcher(store, project)
+    prov = FakeProvider(extraction={"resultados": [{"referencia": "PUN-8X1,25", "fonte": 2, "confianca": "alternativa"}]})
+    r = s.search_item(Engine(prov), "tubo 8").resultados[0]
+    assert r["referencia"] == "PUN-8X1,25" and r["link"].endswith("/p/tubo-pneumatico-pu-8mm")
+
+
+def test_fase1_pesquisa__not_found_message(store, project):
+    s = _searcher(store, project)
+    prov = FakeProvider(extraction={"resultados": [
+        {"referencia": "não encontrado", "fonte": 0, "confianca": "não encontrado",
+         "duvida": "Não encontro tubo de 1/2 pol. Alternativa: tubo 12 mm."}]})
+    r = s.search_item(Engine(prov), "tubo 1/2").resultados
+    assert len(r) == 1 and r[0]["referencia"] == NAO_ENCONTRADO and "1/2 pol" in r[0]["duvida"]
+
+
+def test_fase1_pesquisa__postprocess_alternatives_limit_and_rejected():
+    sources = [{"tipo": "web", "url": "https://fornecedor1.pt/a", "fornecedor": "fornecedor1.pt",
+                "texto": " ".join(f"R{i}" for i in range(9)), "pdfs": []}]
+    raw = [{"referencia": "R0", "fonte": 1, "confianca": "exato"}] + \
+          [{"referencia": f"R{i}", "fonte": 1, "confianca": "alternativa"} for i in range(1, 9)]
+    out = postprocess(raw, pedido="p", quantidade=None, sources=sources, allowed=ALLOWED,
+                      rejected={"R0"}, max_alt=3)
+    assert [r["referencia"] for r in out] == ["R1", "R2", "R3"]  # R0 rejeitada; máx 3 alternativas
+
+
+def test_fase1_pesquisa__engine_fallback_with_warning():
+    a = FakeProvider("claude", "Claude", fail=True)
+    b = FakeProvider("openai", "OpenRouter")
+    eng = Engine(a, b, fallback=True)
+    r = eng.complete_json("s", "u", {"properties": {"consultas": {}}})
+    assert r.motor == "openai" and "Claude falhou" in r.aviso
+    with pytest.raises(LLMError):
+        Engine(a, b, fallback=False).complete_json("s", "u", {"properties": {"consultas": {}}})
+
+
+def test_fase1_pesquisa__no_web_results_no_llm_extraction(store, project):
+    cfg = make_cfg()
+    cfg.sites[0].search_url = "https://www.fornecedor1.pt/nada?q={q}"
+    s = Searcher(cfg, store, project.id, ligacoes(), web=WebSearcher(cfg, transport=fake_site_transport()))
+    prov = FakeProvider()
+    r = s.search_item(Engine(prov), "coisa inexistente")
+    assert r.resultados[0]["referencia"] == NAO_ENCONTRADO and "extracao" not in prov.calls
+
+
+# ------------------------------------------------------------------ motores reais (HTTP simulado)
+def test_fase1_pesquisa__openai_compat_provider_request_and_parse():
+    seen = {}
+
+    def handler(req: httpx.Request):
+        body = json.loads(req.content)
+        seen["body"], seen["auth"], seen["url"] = body, req.headers.get("authorization"), str(req.url)
+        if body.get("response_format", {}).get("type") == "json_schema":
+            return httpx.Response(400, json={"error": "json_schema não suportado"})
+        return httpx.Response(200, json={"model": "m1", "choices": [{"message": {
+            "content": '```json\n{"consultas": ["a"]}\n```'}}], "usage": {"prompt_tokens": 10, "completion_tokens": 5}})
+
+    cfg = OpenAIConfig(base_url="https://openrouter.ai/api/v1", modelo="m1", preco_input_mtok=1, preco_output_mtok=2)
+    p = OpenAICompatProvider(cfg, "k", transport=httpx.MockTransport(handler))
+    r = p.complete_json("sys", "user", {"type": "object"})
+    assert r.data == {"consultas": ["a"]} and r.tokens_in == 10
+    assert seen["url"] == "https://openrouter.ai/api/v1/chat/completions" and seen["auth"] == "Bearer k"
+    assert seen["body"]["response_format"] == {"type": "json_object"}  # recuou de json_schema
+    assert seen["body"]["messages"][0] == {"role": "system", "content": "sys"}
+    assert r.custo_usd == pytest.approx(10 / 1e6 + 10 / 1e6)
+
+
+def test_fase1_pesquisa__openai_compat_errors():
+    p = OpenAICompatProvider(OpenAIConfig(), "k", transport=httpx.MockTransport(lambda r: httpx.Response(401)))
+    with pytest.raises(LLMError, match="chave"):
+        p.complete_json("s", "u", {})
+    p = OpenAICompatProvider(OpenAIConfig(visao=False, modelo_visao=""), "k")
+    from app.dominio.portas import Image
+    with pytest.raises(LLMError, match="imagens"):
+        p.complete_json("s", "u", {}, image=Image(b"x"))
+
+
+def test_fase1_pesquisa__claude_provider_request_shape():
+    seen = {}
+
+    def handler(req: httpx2.Request):
+        seen["body"] = json.loads(req.content)
+        seen["beta"] = req.headers.get("anthropic-beta")
+        return httpx2.Response(200, json={
+            "id": "msg_1", "type": "message", "role": "assistant", "model": "claude-opus-5-5",
+            "content": [{"type": "text", "text": '{"consultas": ["tubo 12 mm"]}'}],
+            "stop_reason": "end_turn", "stop_sequence": None,
+            "usage": {"input_tokens": 1000, "output_tokens": 100}})
+
+    client = anthropic.Anthropic(api_key="k", http_client=anthropic.DefaultHttpxClient(
+        transport=httpx2.MockTransport(handler)))
+    p = ClaudeProvider(ClaudeConfig(), "k", client=client)
+    from app.dominio.portas import Image
+    r = p.complete_json("sys", "user", {"type": "object", "properties": {"consultas": {"type": "array"}}},
+                        image=Image(b"\x89PNG", "image/png"))
+    b = seen["body"]
+    assert b["model"] == "claude-opus-5-5" and b["system"] == "sys"
+    assert b["output_config"]["format"]["schema"]["additionalProperties"] is False
+    assert b["fallbacks"] == "default" and "server-side-fallback-2026-07-01" in seen["beta"]
+    assert b["messages"][0]["content"][0]["type"] == "image"
+    assert r.data == {"consultas": ["tubo 12 mm"]}
+    assert r.custo_usd == pytest.approx(1000 / 1e6 * 4 + 100 / 1e6 * 20)
+
+
+def test_fase1_pesquisa__claude_without_key_not_configured():
+    p = make_provider(Config(), "claude", api_key="")
+    assert not p.configured()
+
+
+def test_fase1_pesquisa__strict_schema_valid():
+    s = strict_schema(EXTRACTION_SCHEMA)
+    item = s["properties"]["resultados"]["items"]
+    assert item["additionalProperties"] is False and set(item["required"]) == set(item["properties"])
+
+
+def test_fase1_pesquisa__parse_json_text():
+    assert parse_json_text('x ```json\n{"a": 1}\n``` y') == {"a": 1}
+    with pytest.raises(LLMError):
+        parse_json_text("sem json")
+
+
+# ====================================================================================================================
+# FASE2_COMPARACAO
+# Fase 2: modo comparação.
+# ====================================================================================================================
+def test_fase2_comparacao__compare_both_engines_side_by_side(store, project):
+    log = []
+    cfg = make_cfg()
+    s = Searcher(cfg, store, project.id, ligacoes(), web=WebSearcher(cfg, transport=fake_site_transport(log)))
+    a = FakeProvider("claude", "Claude", cost=0.03)
+    b = FakeProvider("openai", "OpenRouter", cost=0.001, extraction={"resultados": [
+        {"referencia": "PUN-8X1,25", "fonte": 3, "confianca": "alternativa", "duvida": "Só encontro 8 mm"}]})
+    # o fallback é ignorado em comparação: cada motor corre sozinho
+    res = s.compare_item([Engine(a, b, True), Engine(b, a, True)], "tubo pneumático 12 mm", 5)
+    assert [r.motor for r in res] == ["claude", "openai"]
+    assert res[0].resultados[0]["referencia"] == "PUN-12X2-BL"
+    assert res[1].resultados[0]["referencia"] == "PUN-8X1,25"
+    assert res[0].custo_usd == 0.06 and res[1].custo_usd == 0.002
+    assert res[0].tempo_llm_s == 1.0
+    # páginas web descarregadas uma só vez (cache partilhada) -> comparação justa
+    product = [u for u in log if u.endswith("/p/tubo-pneumatico-pu-12mm-azul")]
+    assert len(product) == 1
+
+    comps = store.db(project.id).comparisons()
+    assert len(comps) == 2 and comps[0]["grupo"] == comps[1]["grupo"]
+    assert all(r["comparacao_id"] for r in res[0].resultados)
+
+
+def test_fase2_comparacao__validations_measure_accuracy(store, project):
+    cfg = make_cfg()
+    db = store.db(project.id)
+    s = Searcher(cfg, store, project.id, ligacoes(), web=WebSearcher(cfg, transport=fake_site_transport()))
+    a = FakeProvider("claude", "Claude")
+    b = FakeProvider("openai", "OpenRouter", extraction={"resultados": [
+        {"referencia": "PUN-8X1,25", "fonte": 3, "confianca": "alternativa"}]})
+    ra, rb = s.compare_item([Engine(a), Engine(b)], "tubo 12 mm")
+    validate(db, ra.resultados[0])
+    reject(db, rb.resultados[0])
+    stats = {x["motor"]: x for x in db.engine_stats()}
+    assert stats["claude"]["validados_comp"] == 1 and stats["claude"]["taxa_acerto"] == 1.0
+    assert stats["openai"]["rejeitados_comp"] == 1 and stats["openai"]["taxa_acerto"] == 0.0
+    assert stats["claude"]["comparacoes"] == 1 and stats["claude"]["custo_total_usd"] > 0
+
+
+def test_fase2_comparacao__compare_records_engine_error(store, project):
+    cfg = make_cfg()
+    s = Searcher(cfg, store, project.id, ligacoes(), web=WebSearcher(cfg, transport=fake_site_transport()))
+    ok, bad = FakeProvider("claude", "Claude"), FakeProvider("openai", "OpenRouter", fail=True)
+    ra, rb = s.compare_item([Engine(ok), Engine(bad)], "tubo 12 mm")
+    assert ra.encontrado and not rb.encontrado and rb.erro
+    stats = {x["motor"]: x for x in store.db(project.id).engine_stats()}
+    assert stats["openai"]["erros"] == 1
+
+
+# ====================================================================================================================
+# FASE3_VALIDACAO_BD
+# Fase 3: validação + base de dados + exportação.
+# ====================================================================================================================
+REF = {"pedido": "tubo pneumático 12 mm", "quantidade": 10, "referencia": "PUN-12X2-BL", "marca": "Festo",
+       "fornecedor": "fornecedor1.pt", "descricao": "Tubo PU 12x8 azul", "preco": None, "data": None,
+       "datasheet": None, "link": "https://www.fornecedor1.pt/p/1", "confianca": "exato", "motor": "claude"}
+
+
+def test_fase3_validacao_bd__only_marked_saved_and_tables_exist(store, project):
+    db = store.db(project.id)
+    tables = {r[0] for r in db.conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    assert {"projetos", "referencias", "rejeitadas", "pedidos", "comparacoes"} <= tables
+    assert db.references() == []
+    validate(db, REF)
+    refs = db.references()
+    assert len(refs) == 1 and refs[0]["referencia"] == "PUN-12X2-BL" and refs[0]["validado"] == 1
+    assert refs[0]["pedido_original"] == "tubo pneumático 12 mm" and refs[0]["data"]
+    validate(db, dict(REF, preco="3,20 €"))  # mesma ref + fornecedor -> atualiza, não duplica
+    assert len(db.references()) == 1 and db.references()[0]["preco"] == "3,20 €"
+    with pytest.raises(ValueError):
+        validate(db, dict(REF, referencia=NAO_ENCONTRADO))
+
+
+def test_fase3_validacao_bd__rejected_not_suggested_again(store, project):
+    cfg = make_cfg()
+    db = store.db(project.id)
+    reject(db, REF)
+    assert "PUN12X2BL" in db.rejected_set()
+    s = Searcher(cfg, store, project.id, ligacoes(), web=WebSearcher(cfg, transport=fake_site_transport()))
+    res = s.search_item(Engine(FakeProvider()), "tubo 12 mm")
+    assert all(r["referencia"] != "PUN-12X2-BL" for r in res.resultados)
+    validate(db, REF)  # validar depois anula a rejeição
+    assert "PUN12X2BL" not in db.rejected_set()
+
+
+def test_fase3_validacao_bd__local_db_first_without_ai(store, project):
+    cfg = make_cfg()
+    db = store.db(project.id)
+    validate(db, dict(REF, link="https://www.fornecedor1.pt/p/tubo-pneumatico-pu-12mm-azul"))
+    prov = FakeProvider()
+    s = Searcher(cfg, store, project.id, ligacoes(), web=WebSearcher(cfg, transport=fake_site_transport()))
+    res = s.search_item(Engine(prov), "tubo pneumatico PU 12mm Festo")
+    assert prov.calls == []  # resolvido com a base local, sem IA; a página só se lê para confirmar
+    assert res.resultados[0]["origem"] == "local" and res.resultados[0]["referencia"] == "PUN-12X2-BL"
+
+
+def test_fase3_validacao_bd__local_search_fts_and_similarity(store, project):
+    db = store.db(project.id)
+    validate(db, REF)
+    validate(db, dict(REF, referencia="5SL6116-7", marca="Siemens", descricao="Disjuntor 1P 16A curva C 6kA",
+                      pedido="disjuntor 16A"))
+    assert db.search_local("disjuntor 16 A")[0]["referencia"] == "5SL6116-7"     # texto
+    assert db.search_local("disjunctor 16a siemens")[0]["referencia"] == "5SL6116-7"  # erro ortográfico
+    assert db.search_local("pun12x2bl")[0]["score"] == 1.0                      # código sem separadores
+    assert db.search_local("tubo pneumático")[0]["referencia"] == "PUN-12X2-BL"
+    assert db.search_local("") == []
+    # pesquisa em todos os projetos
+    other = store.create("Outra obra")
+    assert store.search_all("disjuntor siemens")[0]["projeto"] in ("Obra Teste", "Outra obra")
+    assert other.id
+
+
+def test_fase3_validacao_bd__delete_and_edit_reference(store, project):
+    db = store.db(project.id)
+    rid = validate(db, REF)
+    db.update_reference(rid, quantidade=25, descricao="Tubo azul")
+    assert db.references()[0]["quantidade"] == 25
+    db.delete_reference(rid)
+    assert db.references() == [] and db.search_local("tubo azul") == []
+
+
+@pytest.mark.parametrize("ext", [".csv", ".xlsx", ".pdf"])
+def test_fase3_validacao_bd__export(tmp_path, ext):
+    rows = [REF, dict(REF, referencia="não encontrado", marca=None, link=None, quantidade=None)]
+    path = tmp_path / f"out{ext}"
+    export(rows, path, "Obra Teste")
+    assert path.exists() and path.stat().st_size > 100
+    if ext == ".csv":
+        with open(path, encoding="utf-8-sig") as f:
+            data = list(csv.reader(f, delimiter=";"))
+        assert data[0][:3] == ["Referência", "Marca", "Fornecedor"] and data[1][0] == "PUN-12X2-BL"
+    if ext == ".xlsx":
+        ws = load_workbook(path).active
+        assert ws["A2"].value == "PUN-12X2-BL" and ws["H2"].hyperlink is not None
+    if ext == ".pdf":
+        assert path.read_bytes().startswith(b"%PDF")
+
+
+# ====================================================================================================================
+# FASE4_ORCAMENTO_EMAILS
+# Fase 4: orçamento.txt + rascunhos de email.
+# ====================================================================================================================
+def test_fase4_orcamento_emails__parse_lines():
+    cases = {
+        "tubo pneumático 1/2 polegada": ("tubo pneumático 1/2 polegada", None),
+        "10 x tubo pneumático 12 mm": ("tubo pneumático 12 mm", 10),
+        "10x disjuntor 16A curva C": ("disjuntor 16A curva C", 10),
+        "disjuntor 16A curva C ; 4": ("disjuntor 16A curva C", 4),
+        "disjuntor 16A curva C - 4 un": ("disjuntor 16A curva C", 4),
+        "caixa de derivação\t12": ("caixa de derivação", 12),
+        "5 un contactor 9A 230V": ("contactor 9A 230V", 5),
+        "cabo H07V-U 1,5mm2 - 2,5 rolos": ("cabo H07V-U 1,5mm2", 2.5),
+        "fita isoladora qtd: 3": ("fita isoladora", 3),
+        "- bucha 8mm": ("bucha 8mm", None),
+        "contactor 230V": ("contactor 230V", None),   # 230V não é quantidade
+        "disjuntor 16A": ("disjuntor 16A", None),
+    }
+    for line, (desc, qty) in cases.items():
+        r = parse_line(line)
+        assert (r["descricao"], r["quantidade"]) == (desc, qty), line
+    assert parse_line("# comentário") is None and parse_line("   ") is None
+
+
+def test_fase4_orcamento_emails__read_file_encodings(tmp_path):
+    p = tmp_path / "orçamento.txt"
+    p.write_bytes("tubo pneumático 12 mm ; 10\n\n# nota\ndisjuntor 16A\n".encode("cp1252"))
+    assert read_file(p) == [{"descricao": "tubo pneumático 12 mm", "quantidade": 10},
+                            {"descricao": "disjuntor 16A", "quantidade": None}]
+
+
+def test_fase4_orcamento_emails__whole_list_processed(store, project):
+    cfg = make_cfg()
+    s = Searcher(cfg, store, project.id, ligacoes(), web=WebSearcher(cfg, transport=fake_site_transport()))
+    itens = parse_text("10 x tubo pneumático 12 mm\n4 x tubo 8mm\nabraçadeira 20mm")
+    seen = []
+    res = s.search_items(Engine(FakeProvider()), itens, on_item=seen.append)
+    assert len(res) == 3 and len(seen) == 3
+    assert res[0].resultados[0]["quantidade"] == 10 and res[1].pedido == "tubo 8mm"
+
+
+def test_fase4_orcamento_emails__email_drafts_only_validated_without_price(store, project):
+    db = store.db(project.id)
+    base = {"marca": "Festo", "descricao": "Tubo PU", "confianca": "exato", "pedido": "x"}
+    validate(db, dict(base, referencia="A-1", fornecedor="fornecedor1.pt", quantidade=10, preco=None))
+    validate(db, dict(base, referencia="A-2", fornecedor="fornecedor1.pt", quantidade=None, preco=""))
+    validate(db, dict(base, referencia="B-1", fornecedor="fabricante2.com", quantidade=2, preco=None))
+    validate(db, dict(base, referencia="C-1", fornecedor="fornecedor1.pt", quantidade=1, preco="5 €"))
+    groups = items_without_price(db.references())
+    assert set(groups) == {"fornecedor1.pt", "fabricante2.com"}
+    assert {r["referencia"] for r in groups["fornecedor1.pt"]} == {"A-1", "A-2"}
+    drafts = build_drafts(db.references(), "Obra Teste")
+    t = drafts["fornecedor1.pt"]
+    assert "A-1" in t and "Festo" in t and "Tubo PU" in t and "10" in t and "(a indicar)" in t
+    assert "C-1" not in t and "Obra Teste" in t
+    db.save_request("fornecedor1.pt", t)
+    assert db.requests()[0]["estado"] == "rascunho"
+
+
+# ====================================================================================================================
+# FASE5_FOTOS
+# Fase 5: fotos (último recurso).
+# ====================================================================================================================
+def _s(store, project):
+    cfg = make_cfg()
+    return Searcher(cfg, store, project.id, ligacoes(), web=WebSearcher(cfg, transport=fake_site_transport()))
+
+
+def test_fase5_fotos__photo_description_goes_back_to_normal_search(store, project):
+    prov = FakeProvider()
+    desc, res = _s(store, project).search_photo(Engine(prov), Image(b"img", "image/jpeg"), "tubo da obra")
+    assert desc["marca"] == "Festo" and desc["codigos"] == ["PUN-12X2-BL"]
+    assert prov.calls == ["foto", "consultas", "extracao"]
+    assert "PUN-12X2-BL" in res.pedido and res.resultados[0]["referencia"] == "PUN-12X2-BL"
+
+
+def test_fase5_fotos__photo_disabled_without_vision(store, project):
+    eng = Engine(FakeProvider(vision=False))
+    assert not eng.supports_vision()
+    with pytest.raises(LLMError, match="não suporta imagens"):
+        _s(store, project).describe_photo(eng, Image(b"x"))
+
+
+def test_fase5_fotos__photo_uses_other_engine_if_fallback_has_vision(store, project):
+    a = FakeProvider("openai", "OpenRouter", vision=False)
+    b = FakeProvider("claude", "Claude", vision=True)
+    eng = Engine(a, b, fallback=True)
+    assert eng.supports_vision()
+    desc, _ = _s(store, project).describe_photo(eng, Image(b"x"))
+    assert b.calls == ["foto"] and desc["tipo"] == "tubo pneumático"
+
+
+# ====================================================================================================================
+# FASE6_SYNC
+# Fase 6: sincronização P2P (dois e três "PCs" na mesma máquina, sem mDNS).
+# ====================================================================================================================
+REF_SYNC = {"pedido": "p", "referencia": "PUN-12X2-BL", "marca": "Festo", "fornecedor": "fornecedor1.pt",
+       "descricao": "Tubo", "confianca": "exato"}
+
+
+@pytest.fixture
+def nodes(tmp_path):
+    made = []
+
+    def make(name, token="segredo"):
+        store = ProjectStore(tmp_path / name / "projetos")
+        svc = SyncService(store, SyncConfig(enabled=True, port=0, token=token, interval_s=3600),
+                          state_path=tmp_path / name / "estado.json", use_mdns=False)
+        svc.start()
+        made.append(svc)
+        return svc
+    yield make
+    for s in made:
+        s.stop()
+        s.store.close_all()
+
+
+def test_fase6_sync__hmac():
+    ts = str(time.time())
+    assert verify("t", ts, "/a", sign("t", ts, "/a"))
+    assert not verify("t", ts, "/a", sign("outro", ts, "/a"))
+    assert not verify("t", str(time.time() - 3600), "/a", sign("t", str(time.time() - 3600), "/a"))
+
+
+def test_fase6_sync__two_peers_sync_both_ways(nodes):
+    a, b = nodes("A"), nodes("B")
+    p = a.store.create("Obra Partilhada")
+    validate(a.store.db(p.id), REF_SYNC)
+    assert b.pull_from("127.0.0.1", a.port) >= 2
+    assert b.store.exists(p.id)
+    assert b.store.db(p.id).references()[0]["referencia"] == "PUN-12X2-BL"
+    # índice local (FTS/embeddings) reconstruído no par
+    assert b.store.db(p.id).search_local("tubo festo")[0]["referencia"] == "PUN-12X2-BL"
+    # alteração em B volta para A
+    reject(b.store.db(p.id), dict(REF_SYNC, referencia="XYZ-1"))
+    assert a.pull_from("127.0.0.1", b.port) >= 1
+    assert "XYZ1" in a.store.db(p.id).rejected_set()
+    # nada de novo -> 0 (idempotente, cursor guardado)
+    assert a.pull_from("127.0.0.1", b.port) == 0
+
+
+def test_fase6_sync__last_writer_wins_and_delete(nodes):
+    a, b = nodes("A"), nodes("B")
+    p = a.store.create("Obra")
+    rid = validate(a.store.db(p.id), REF_SYNC)
+    b.pull_from("127.0.0.1", a.port)
+    time.sleep(0.01)
+    b.store.db(p.id).update_reference(rid, preco="9 €")
+    time.sleep(0.01)
+    a.store.db(p.id).update_reference(rid, preco="7 €")   # mais recente ganha
+    a.pull_from("127.0.0.1", b.port)
+    b.pull_from("127.0.0.1", a.port)
+    assert a.store.db(p.id).references()[0]["preco"] == "7 €" == b.store.db(p.id).references()[0]["preco"]
+    a.store.db(p.id).delete_reference(rid)
+    b.pull_from("127.0.0.1", a.port)
+    assert b.store.db(p.id).references() == []
+
+
+def test_fase6_sync__relay_through_third_peer(nodes):
+    """A -> B -> C: alterações retransmitidas não se perdem (cursor por changed_at local)."""
+    a, b, c = nodes("A"), nodes("B"), nodes("C")
+    p = a.store.create("Obra")
+    c.pull_from("127.0.0.1", b.port)  # C já sincronizou com B (vazio) -> cursor avança
+    time.sleep(0.01)
+    validate(a.store.db(p.id), REF_SYNC)  # alteração antiga de A...
+    time.sleep(1.2)
+    b.pull_from("127.0.0.1", a.port)  # ...só chega a B mais tarde
+    c.pull_from("127.0.0.1", b.port)
+    assert c.store.exists(p.id) and c.store.db(p.id).references()[0]["referencia"] == "PUN-12X2-BL"
+
+
+def test_fase6_sync__wrong_token_refused(nodes):
+    a = nodes("A")
+    b = nodes("B", token="outro")
+    a.store.create("Obra")
+    with pytest.raises(httpx.HTTPStatusError):
+        b.pull_from("127.0.0.1", a.port)
+
+
+def test_fase6_sync__no_token_no_sync(tmp_path):
+    svc = SyncService(ProjectStore(tmp_path / "p"), SyncConfig(token=""), state_path=tmp_path / "s.json",
+                      use_mdns=False)
+    with pytest.raises(ValueError):
+        svc.start()
+
+
+# ====================================================================================================================
+# CATALOGO_FONTES
+# Módulos de fontes (um por site) e índice local do catálogo, com uma Sonepar simulada (sem internet).
+# ====================================================================================================================
+S = "https://loja.sonepar.pt"
+PRODUTOS = {
+    "/produtos/w02/01/01/disjuntor-16-a-curva-c-6-ka-1p_103522": ("ABB - Disjuntor 16 A, curva C, 6 kA, 1p",
+                                                                  "2CDS211001R0164", "103522"),
+    "/produtos/w02/01/01/disjuntor-16-a-curva-d-6-ka-1p_103999": ("ABB - Disjuntor 16 A, curva D, 6 kA, 1p",
+                                                                  "2CDS211001R0161", "103999"),
+    "/produtos/w02/01/01/disjuntor-25-a-curva-c-6-ka-1p_103530": ("ABB - Disjuntor 25 A, curva C, 6 kA, 1p",
+                                                                  "2CDS211001R0254", "103530"),
+    "/produtos/w03/02/01/tomada-schuko-branca_804280": ("Efapel - 37131 CBR TOMADA SCHUKO BRANCA", "37131CBR", "804280"),
+}
+# produto cuja página não mostra a referência, mas a ficha técnica (PDF) sim
+SEM_REF = "/produtos/w01/01/01/3rt2936-4ea2-contactor_248623"
+# listagem da categoria w02/01/01 (bloco JSON como na loja): o disjuntor de 25 A já não existe
+LISTAGEM = {"w02/01/01": [
+    {"reference": "103522", "externalReference": "2CDS211001R0164", "brandName": "ABB",
+     "name": "Disjuntor 16 A, curva C, 6 kA, 1p", "subFamilyName": "Disjuntores Modulares",
+     "url": S + "/produtos/w02/01/01/disjuntor-16-a-curva-c-6-ka-1p_103522"},
+    {"reference": "103999", "externalReference": "2CDS211001R0161", "brandName": "ABB",
+     "name": "Disjuntor 16 A, curva D, 6 kA, 1p", "subFamilyName": "Disjuntores Modulares",
+     "url": S + "/produtos/w02/01/01/disjuntor-16-a-curva-d-6-ka-1p_103999"},
+    {"reference": "103600", "externalReference": "MOBIWAYXV3G2,5PT250M", "brandName": "Nexans",
+     "name": "ROLO 250M XV 3G2,5 PT CPR MOBIWAY", "subFamilyName": "Disjuntores Modulares",
+     "url": S + "/produtos/w02/01/01/rolo-250m-xv-3g2-5_103600"},
+]}
+
+
+def pdf_com(operadores: bytes) -> bytes:
+    corpo = zlib.compress(operadores)
+    return (b"%PDF-1.4\n1 0 obj\n<< /Length " + str(len(corpo)).encode() + b" /Filter /FlateDecode >>\nstream\n" + corpo
+            + b"\nendstream\nendobj\n%%EOF")
+
+
+def sonepar_transport(log=None):
+    def handler(req: httpx.Request):
+        path = req.url.path
+        if log is not None:
+            log.append(path)
+        if path == "/robots.txt":
+            return httpx.Response(404)
+        if path == "/":
+            return httpx.Response(200, headers={"content-type": "text/html"}, text=(
+                "<html><body><a href='/produtos/w02/01/01'>Disjuntores Modulares</a>"
+                "<a href='/produtos/w03/02/01'>Aparelhagem Saliente</a></body></html>"))
+        if path == "/sitemap.xml":
+            return httpx.Response(200, headers={"content-type": "text/xml"},
+                                  text=f"<sitemapindex><sitemap><loc>{S}//sitemap1.xml</loc></sitemap></sitemapindex>")
+        if path == "//sitemap1.xml":
+            locs = "".join(f"<url><loc>{S}{p}</loc></url>" for p in PRODUTOS)
+            return httpx.Response(200, headers={"content-type": "text/xml"},
+                                  text=f"<urlset><url><loc>{S}/</loc></url>{locs}</urlset>")
+        if path.startswith("/productimages/") and path.endswith(".pdf"):
+            return httpx.Response(200, headers={"content-type": "application/pdf"},
+                                  content=pdf_com(b"BT /F1 9 Tf (3RT29364EA2) Tj [(P\\341gina) -250 (1/2)] TJ ET"))
+        if path == SEM_REF:
+            return httpx.Response(200, headers={"content-type": "text/html"}, text=(
+                "<html><head><title>3RT2936-4EA2 CONTACTOR | Sonepar Portugal</title></head><body><main>"
+                "<h1>3RT2936-4EA2 CONTACTOR</h1><p>Siemens - Contactor auxiliar Ref. Sonepar 248623</p>"
+                "<div>Ficha técnica do produto</div><a href='/productimages/MD22_248623.pdf'></a></main></body></html>"))
+        cat = path.removeprefix("/produtos/").split("/pagina/")[0]
+        if cat in LISTAGEM:
+            dados = json.dumps(LISTAGEM[cat])
+            return httpx.Response(200, headers={"content-type": "text/html"}, text=(
+                f"<html><body><script id=\"v-products\" type=\"application/json\">{dados}</script></body></html>"))
+        if path in PRODUTOS:
+            nome, ref, cod = PRODUTOS[path]
+            titulo = nome.split(" - ", 1)[1]
+            return httpx.Response(200, headers={"content-type": "text/html"}, text=(
+                f"<html><head><title>{titulo} | Sonepar Portugal</title></head><body><main><h1>{titulo}</h1>"
+                f"<p>{nome} Ref. fabricante {ref} Ref. Sonepar {cod} GTIN 4016779631181</p>"
+                f"<div>Ficha técnica do produto</div><a href='/productimages/MD22_{cod}.pdf'></a></main></body></html>"))
+        return httpx.Response(404)
+    return httpx.MockTransport(handler)
+
+
+def sonepar_cfg() -> Config:
+    cfg = Config()
+    cfg.sites = [Site("loja.sonepar.pt", S + "/pesquisa/?q={q}")]
+    cfg.web.paginas_por_site = 3
+    return cfg
+
+
+# ---------------------------------------------------------------- módulos de fontes
+def test_catalogo_fontes__registry_picks_site_module_or_generic():
+    web = WebSearcher(sonepar_cfg(), transport=sonepar_transport())
+    assert isinstance(fonte_para(Site("loja.sonepar.pt"), web), Sonepar) and "loja.sonepar.pt" in MODULOS
+    outro = fonte_para(Site("outra-loja.pt"), web)
+    assert type(outro) is Fonte and not outro.tem_catalogo
+
+
+def test_catalogo_fontes__sonepar_catalog_from_sitemap_with_category_names():
+    web = WebSearcher(sonepar_cfg(), transport=sonepar_transport())
+    entradas = list(Sonepar(sonepar_cfg().sites[0], web).catalogo())
+    assert len(entradas) == 4  # a página inicial do mapa não é produto
+    e = next(x for x in entradas if x.codigo_loja == "103522")
+    assert e.nome == "disjuntor 16 a curva c 6 ka 1p" and e.categoria == "Disjuntores Modulares"
+
+
+def test_catalogo_fontes__sonepar_product_reads_manufacturer_ref_brand_and_shop_code():
+    web = WebSearcher(sonepar_cfg(), transport=sonepar_transport())
+    p = Sonepar(sonepar_cfg().sites[0], web).ler_produto(S + "/produtos/w03/02/01/tomada-schuko-branca_804280")
+    assert p.referencia == "37131CBR" and p.marca == "Efapel" and p.codigo_loja == "804280"
+    assert p.datasheet.endswith("MD22_804280.pdf")
+
+
+# ---------------------------------------------------------------- índice local
+def test_catalogo_fontes__tokens_keep_measures_curves_and_codes():
+    assert tokens("Disjuntor 1P 16 A curva C") == ["disjuntor", "1p", "16a", "curvac"]
+    assert tokens("contactor 9A 24 VDC") == ["contactor", "9a", "24v", "dc"]
+    assert "h07vk" in tokens("cabo H07V-K") and "h07vk" in tokens("cabo h07v k fv 25")  # K (flexível) conta
+    assert tokens("cabo XV 3G2,5 0,6/1kV") == ["cabo", "xv", "3g25", "061kv"]
+    assert "3g25" in tokens("cabo-xv-3g25-cr-061kv-bobina-cpr")  # endereço da loja: sem vírgula
+
+
+def test_catalogo_fontes__decimal_measures_match_addresses_without_comma():
+    pedido = tokens("fio H07V-K 2,5mm2 azul")
+    endereco = pontuar(pedido, set(tokens("cabo h07v k fv 25 azul bobina cpr")))  # sem vírgula: 2,5 ou 25?
+    assert 0.75 <= endereco < 1.0
+    assert pontuar(pedido, set(tokens("Fio H07V-K FV 2,5 Azul CPR")), so_endereco=False) == 1.0
+    assert pontuar(pedido, set(tokens("Fio H07V-U V 2,5 Azul")), so_endereco=False) < 1.0  # rígido não é flexível
+
+
+def test_catalogo_fontes__full_names_tell_2_5_from_25():
+    p25, p2 = tokens("cabo H07V-K 25mm2"), tokens("cabo H07V-K 2,5mm2")
+    n25, n2 = set(tokens("Cabo H07V-K FV 25 Azul")), set(tokens("Fio H07V-K FV 2,5 Azul"))
+    assert pontuar(p25, n25, so_endereco=False) == 1.0 and pontuar(p25, n2, so_endereco=False) < 0.75
+    assert pontuar(p2, n2, so_endereco=False) == 1.0 and pontuar(p2, n25, so_endereco=False) < 0.75
+
+
+def test_catalogo_fontes__scoring_penalizes_different_measure_and_curve():
+    pedido = tokens("disjuntor 1P 16A curva C")
+    certo = pontuar(pedido, set(tokens("disjuntor 16 a curva c 6 ka 1p")))
+    outra_corrente = pontuar(pedido, set(tokens("disjuntor 25 a curva c 6 ka 1p")))
+    outra_curva = pontuar(pedido, set(tokens("disjuntor 16 a curva d 6 ka 1p")))
+    assert certo == 1.0 and outra_corrente < certo and outra_curva < certo
+    assert pontuar(tokens("disjuntor"), set(tokens("disj 10ka 1p 16a"))) == 1.0  # abreviatura da loja
+
+
+def test_catalogo_fontes__catalog_build_search_and_keeps_old_index_if_new_is_empty(tmp_path):
+    cat = Catalogo("loja.teste", tmp_path)
+    assert cat.precisa_atualizar()
+    n = cat.substituir([EntradaCatalogo(S + p, p.rsplit("/", 1)[1].rsplit("_", 1)[0].replace("-", " "), c)
+                        for p, (_, _, c) in PRODUTOS.items()])
+    assert n == 4 and not cat.precisa_atualizar()
+    top = cat.pesquisar("disjuntor de 16 amperes curva C")
+    assert top[0]["codigo_loja"] == "103522"
+    with pytest.raises(RuntimeError):
+        cat.substituir([])
+    assert cat.total() == 4
+    cat.close()
+
+
+def test_catalogo_fontes__sonepar_reads_category_listing_with_manufacturer_ref():
+    web = WebSearcher(sonepar_cfg(), transport=sonepar_transport())
+    son = Sonepar(sonepar_cfg().sites[0], web)
+    assert son.categoria_de(S + "/produtos/w02/01/01/x_1") == "w02/01/01"
+    entradas, tem_mais = son.listar_categoria("w02/01/01", 1)
+    assert not tem_mais and len(entradas) == 3
+    e = entradas[2]
+    assert e.referencia == "MOBIWAYXV3G2,5PT250M" and e.marca == "Nexans" and e.codigo_loja == "103600"
+    with pytest.raises(RuntimeError):  # sem o bloco de dados não se tira conclusão nenhuma
+        son.listar_categoria("w09/09/09", 1)
+
+
+def _indice_do_mapa(tmp_path) -> Catalogo:
+    cat = Catalogo("loja.teste", tmp_path)
+    cat.substituir([EntradaCatalogo(S + p, p.rsplit("/", 1)[1].rsplit("_", 1)[0].replace("-", " "), c,
+                                    cat=p.split("/")[2] + "/" + p.split("/")[3] + "/" + p.split("/")[4])
+                    for p, (_, _, c) in PRODUTOS.items()])
+    return cat
+
+
+def test_catalogo_fontes__listing_completes_index_and_marks_missing_products(tmp_path):
+    cat = _indice_do_mapa(tmp_path)
+    entradas = [EntradaCatalogo(d["url"], d["name"], d["reference"], d["subFamilyName"], d["brandName"],
+                                d["externalReference"], "w02/01/01", EXISTE) for d in LISTAGEM["w02/01/01"]]
+    assert cat.proxima_pagina("w02/01/01") == 1
+    cat.guardar_listagem("w02/01/01", 1, entradas[:2], tem_mais=True)
+    assert cat.proxima_pagina("w02/01/01") == 2
+    cat.guardar_listagem("w02/01/01", 2, entradas[2:], tem_mais=False)
+    assert cat.proxima_pagina("w02/01/01") is None  # lida toda há pouco tempo
+    estados = {r[0]: r[1] for r in cat.conn.execute("SELECT codigo_loja, estado FROM produtos")}
+    assert estados["103530"] == INEXISTENTE and estados["103522"] == EXISTE and estados["103600"] == EXISTE
+    assert estados["804280"] == 0  # outra categoria: não se mexe
+    assert not any(h["codigo_loja"] == "103530" for h in cat.pesquisar("disjuntor 25A curva C"))
+    top = cat.pesquisar("cabo XV 3G2,5")[0]  # o nome completo da listagem já conta
+    assert top["codigo_loja"] == "103600" and top["referencia"] == "MOBIWAYXV3G2,5PT250M"
+    assert cat.por_referencia("2cds211001r0164")[0]["codigo_loja"] == "103522"
+    # refazer a lista completa mantém o que as listagens mostraram
+    cat.substituir([EntradaCatalogo(S + p, "x", c) for p, (_, _, c) in PRODUTOS.items()])
+    r = cat.conn.execute("SELECT nome, referencia, estado FROM produtos WHERE codigo_loja='103522'").fetchone()
+    assert tuple(r) == ("Disjuntor 16 A, curva C, 6 kA, 1p", "2CDS211001R0164", EXISTE)
+    assert cat.total() == 5  # o produto só visto na listagem também fica
+    cat.close()
+
+
+def test_catalogo_fontes__empty_listing_never_marks_whole_category_missing(tmp_path):
+    cat = _indice_do_mapa(tmp_path)
+    cat.guardar_listagem("w02/01/01", 1, [], tem_mais=False)
+    assert not cat.conn.execute("SELECT COUNT(*) FROM produtos WHERE estado=?", (INEXISTENTE,)).fetchone()[0]
+    cat.close()
+
+
+def test_catalogo_fontes__old_index_is_migrated_and_rebuilt(tmp_path):
+    con = sqlite3.connect(tmp_path / "loja.teste.db")
+    con.executescript("CREATE TABLE produtos(url TEXT PRIMARY KEY, nome TEXT, codigo_loja TEXT, categoria TEXT, "
+                      "marca TEXT, termos TEXT); CREATE TABLE meta(chave TEXT PRIMARY KEY, valor TEXT);"
+                      "INSERT INTO produtos VALUES('u','n','1','','','n'); INSERT INTO meta VALUES('atualizado','9e99');")
+    con.close()
+    cat = Catalogo("loja.teste", tmp_path)
+    assert cat.precisa_atualizar()  # colunas novas: o índice é refeito na próxima pesquisa
+    cat.close()
+
+
+# ---------------------------------------------------------------- ficha técnica (PDF)
+def test_catalogo_fontes__pdf_text_and_ref_only_when_unambiguous():
+    texto = texto_pdf(pdf_com(b"BT (Part number: 5SY4116-7) Tj (Lote 20240117) Tj ET"))
+    assert "5SY4116-7" in texto
+    assert ref_from_datasheet(texto, "Disjuntor", "https://x/p_1") == "5SY4116-7"  # com rótulo
+    cab = texto_pdf(pdf_com(b"BT (3RT29364EA2) Tj (P\\341gina 1/2) Tj (ABC12345X) Tj ET"))
+    url = S + SEM_REF
+    assert ref_from_datasheet(cab, "3RT2936-4EA2 CONTACTOR", url) == "3RT29364EA2"  # igual ao nome/endereço
+    assert ref_from_datasheet(cab, "Contactor", "https://x/contactor_1") is None  # nada confirma: não inventa
+    assert texto_pdf(b"isto nao e um pdf") == ""
+
+
+def test_catalogo_fontes__product_without_ref_on_page_uses_datasheet():
+    web = WebSearcher(sonepar_cfg(), transport=sonepar_transport())
+    p = Sonepar(sonepar_cfg().sites[0], web).ler_produto(S + SEM_REF)
+    assert p.referencia == "3RT29364EA2" and p.ref_da_ficha
+
+
+def test_catalogo_fontes__missing_product_page_is_flagged():
+    web = WebSearcher(sonepar_cfg(), transport=sonepar_transport())
+    p = Sonepar(sonepar_cfg().sites[0], web).ler_produto(S + "/produtos/w02/01/01/ja-nao-existe_1")
+    assert p is not None and p.inexistente and not p.referencia
+
+
+# ---------------------------------------------------------------- pesquisa sem chave com catálogo
+def test_catalogo_fontes__search_without_engine_uses_site_catalog(store, project, tmp_path, monkeypatch):
+    monkeypatch.setattr(catalogo_mod, "CATALOGOS_DIR", tmp_path / "catalogos")
+    monkeypatch.setattr(atualizacao_mod, "_CATALOGOS", {})
+    log = []
+    cfg = sonepar_cfg()
+    s = Searcher(cfg, store, project.id, ligacoes(), web=WebSearcher(cfg, transport=sonepar_transport(log)))
+    r = s.search_without_engine("disjuntor de um polo de 16 amperes curva C", 4)
+    top = r.resultados[0]
+    assert top["referencia"] == "2CDS211001R0164" and top["marca"] == "ABB" and top["confianca"] == "provável"
+    assert top["pedido"] == "disjuntor de um polo de 16 amperes curva C" and top["quantidade"] == 4
+    assert "catálogo" in top["duvida"]
+    assert not any("/pesquisa/" in p for p in log)  # nem precisou da pesquisa (fraca) da loja
+    n = len(log)
+    s.search_without_engine("tomada schuko branca")
+    assert not any("sitemap" in p for p in log[n:])  # o catálogo já estava feito: não volta a descarregar
+    def leu_listagem():
+        return any(p.startswith("/produtos/w02/01/01") and "_" not in p for p in log)
+    assert not leu_listagem()  # não faz esperar pela resposta: fica para depois
+    s.completar_catalogo(threading.Event())
+    assert leu_listagem()
+    r = s.search_without_engine("disjuntor 25A curva C")  # o de 25 A já não está na listagem
+    assert all(x.get("referencia") != "2CDS211001R0254" for x in r.resultados)
+    r = s.search_without_engine("2CDS211001R0164")  # código: o índice conhece a referência
+    assert r.resultados[0]["referencia"] == "2CDS211001R0164" and r.resultados[0]["confianca"] == "exato"
+    s.web.close()
+
+
+def test_catalogo_fontes__full_listing_name_replaces_ambiguous_address_name(tmp_path):
+    cat = Catalogo("loja.teste", tmp_path)
+    url = S + "/produtos/w02/01/01/smissline-disjuntor-16-a-curva-c_9"  # o endereço perdeu a vírgula de "1,6 A"
+    cat.substituir([EntradaCatalogo(url, "smissline disjuntor 16 a curva c", "9", cat="w02/01/01")])
+    assert cat.pesquisar("disjuntor 16A curva C")[0]["score"] == 1.0
+    cat.guardar_listagem("w02/01/01", 1, [EntradaCatalogo(url, "SmissLine - Disjuntor, 1,6 A, curva C", "9",
+                                                          referencia="2CCS571001R0974")], tem_mais=False)
+    assert not any(h["score"] == 1.0 for h in cat.pesquisar("disjuntor 16A curva C"))
+    cat.close()
+
+
+# ====================================================================================================================
+# ARQUITETURA
+# A pasta do programa e as camadas (ver dominio/portas.py).
+# ====================================================================================================================
+def test_arquitetura__leitor_motor_e_ligacoes_cumprem_as_portas():
+    lig = ligacoes()
+    leitor = lig.novo_leitor(config.Config())
+    motor = Engine(ClaudeProvider(config.ClaudeConfig(), None))
+    for porta, objeto in ((portas.LeitorWeb, leitor), (portas.Motor, motor), (portas.Definicoes, config.Config()),
+                           (portas.Catalogos, lig.catalogos)):
+        membros = {n for n in vars(porta) if not n.startswith("_")} | set(porta.__annotations__)
+        assert not [n for n in membros if not hasattr(objeto, n)]
+    assert isinstance(lig.fonte_para(config.Site("loja.sonepar.pt"), leitor), MODULOS["loja.sonepar.pt"])
+    leitor.close()
+
+
+def test_arquitetura__dados_encontrados_a_partir_do_modulo_de_configuracao():
+    """Se o módulo mudar de pasta e a raiz ficar errada, a app abre sem projetos, chaves nem definições."""
+    assert config.ROOT == RAIZ
+    assert config.DATA_DIR == RAIZ / "data"
+    assert config.PROJECTS_DIR == RAIZ / "data" / "projetos"
+    assert config.CONFIG_PATH == RAIZ / "config.json"
+    assert (config.PROMPTS_DIR / "sistema.txt").is_file()
+
+
+@pytest.mark.parametrize("onde", ["app/config.py", "app/infra/config.py", "app/a/b/c/config.py"])
+def test_arquitetura__raiz_nao_depende_da_profundidade(tmp_path, onde):
+    (tmp_path / "main.py").touch()
+    f = tmp_path / onde
+    f.parent.mkdir(parents=True)
+    f.touch()
+    assert config.raiz(f) == tmp_path.resolve()
+
+
+def test_arquitetura__raiz_desconhecida_da_erro_em_vez_de_usar_outra_pasta(tmp_path):
+    with pytest.raises(RuntimeError):
+        config.raiz(tmp_path / "app" / "config.py")
+
+
+@pytest.mark.parametrize("porta, classe", [
+    (portas.Catalogo, Catalogo), (portas.RepositorioProjeto, ProjectDB), (portas.Repositorio, ProjectStore),
+    (portas.Fonte, Fonte), (portas.Prompts, prompts), (portas.MotorLLM, ClaudeProvider), *((portas.Fonte, c) for c in MODULOS.values())])
+def test_arquitetura__implementacoes_cumprem_as_portas(porta, classe):
+    membros = {n for n in vars(porta) if not n.startswith("_")} | set(porta.__annotations__)
+    assert membros and not [n for n in membros if not hasattr(classe, n)]
+
+
+# ====================================================================================================================
+# AVISOS_MOTOR
+# Mensagens claras quando falta a chave, quando a loja não tem o produto, e pesquisa sem motor.
+# ====================================================================================================================
+# ---------------------------------------------------------------- motores sem chave
+def test_avisos_motor__hosted_openai_compat_without_key_is_not_configured():
+    p = OpenAICompatProvider(OpenAIConfig(), None)  # OpenRouter por omissão
+    assert not p.configured() and p.falta() == "falta a chave da API"
+    for url in ("https://api.groq.com/openai/v1", "https://api.together.xyz/v1"):
+        assert not OpenAICompatProvider(OpenAIConfig(base_url=url), "").configured()
+    assert OpenAICompatProvider(OpenAIConfig(), "sk-or-x").configured()
+
+
+def test_avisos_motor__remote_ollama_without_key_is_configured():
+    p = OpenAICompatProvider(OpenAIConfig(nome="Ollama remoto", base_url="http://192.168.1.50:11434/v1",
+                                          modelo="qwen2.5:14b"), None)
+    assert p.configured() and p.falta() is None
+    assert OpenAICompatProvider(OpenAIConfig(base_url=""), "k").falta() == "falta o endpoint"
+
+
+def test_avisos_motor__openai_compat_401_and_402_messages():
+    cfg = OpenAIConfig(nome="Ollama remoto", base_url="http://10.0.0.5:11434/v1", modelo="m")
+    sem = OpenAICompatProvider(cfg, None, transport=httpx.MockTransport(lambda r: httpx.Response(401)))
+    with pytest.raises(LLMError, match="falta a chave"):
+        sem.complete_json("s", "u", {})
+    com = OpenAICompatProvider(cfg, "k", transport=httpx.MockTransport(lambda r: httpx.Response(401)))
+    with pytest.raises(LLMError, match="inválida"):
+        com.complete_json("s", "u", {})
+    pobre = OpenAICompatProvider(cfg, "k", transport=httpx.MockTransport(lambda r: httpx.Response(402)))
+    with pytest.raises(LLMError, match="créditos"):
+        pobre.complete_json("s", "u", {})
+
+
+def test_avisos_motor__engine_says_what_is_missing_when_no_engine_has_a_key():
+    eng = Engine(ClaudeProvider(ClaudeConfig(), None), OpenAICompatProvider(OpenAIConfig(), None), fallback=True)
+    with pytest.raises(LLMError) as e:
+        eng.complete_json("s", "u", {"type": "object"})
+    assert "Claude: falta a chave da API" in str(e.value)
+    assert "inválida" not in str(e.value)
+
+
+def test_avisos_motor__claude_without_credits_message():
+    def handler(req):
+        return httpx2.Response(400, json={"type": "error", "error": {
+            "type": "invalid_request_error",
+            "message": "Your credit balance is too low to access the Anthropic API."}})
+
+    client = anthropic.Anthropic(api_key="k", max_retries=0, http_client=anthropic.DefaultHttpxClient(
+        transport=httpx2.MockTransport(handler)))
+    with pytest.raises(LLMError, match="créditos"):
+        ClaudeProvider(ClaudeConfig(), "k", client=client).complete_json("s", "u", {"type": "object"})
+
+
+# ---------------------------------------------------------------- lojas sem o produto
+def test_avisos_motor__shop_without_products_gives_a_clear_warning():
+    w = WebSearcher(make_cfg(), transport=fake_site_transport())
+    pages = w.search(["XYZ-999"], pedido="XYZ-999")
+    assert pages == []
+    assert w.avisos == ["fornecedor1.pt: a loja não encontrou produtos para 'XYZ-999'."]
+
+
+def test_avisos_motor__no_results_page_does_not_pick_loose_links():
+    w = WebSearcher(make_cfg(), transport=fake_site_transport())
+    page, items = w.search_site(make_cfg().sites[0], "inexistente")
+    assert page is not None and page.sem_resultados and items == []
+
+
+def test_avisos_motor__test_site_reports_empty_search():
+    cfg = make_cfg()
+    msg = WebSearcher(cfg, transport=fake_site_transport()).test_site(cfg.sites[0], "XYZ-999")
+    assert msg.startswith("Atenção:") and "não há resultados" in msg
+
+
+def test_avisos_motor__quotes_are_removed_from_the_shop_query():
+    log = []
+    w = WebSearcher(make_cfg(), transport=fake_site_transport(log))
+    w.search(['tubo "12 mm"'], pedido="tubo 12 mm")
+    pesquisas = [u for u in log if "/pesquisa" in u]
+    assert pesquisas and all("%22" not in u for u in pesquisas)
+    assert clean_query('tubo 1/2"') == "tubo 1/2" and clean_query('"') == '"'
+
+
+# ---------------------------------------------------------------- sem motor: base local + sites
+def _searcher_avisos(store, project, log=None):
+    return Searcher(make_cfg(), store, project.id, ligacoes(), web=WebSearcher(make_cfg(), transport=fake_site_transport(log)))
+
+
+def test_avisos_motor__without_engine_local_db_first(store, project):
+    log = []
+    s = _searcher_avisos(store, project, log)
+    s.db.save_reference({"referencia": "PUN-12X2-BL", "marca": "Festo", "fornecedor": "fornecedor1.pt",
+                         "descricao": "Tubo pneumático PU 12 mm azul", "validado": 1})
+    r = s.search_without_engine("tubo pneumático PU 12 mm azul", 5)
+    assert r.encontrado and r.resultados[0]["origem"] == "local" and r.motor is None
+    assert log == []  # nem foi à web
+    s.web.close()
+
+
+def test_avisos_motor__without_engine_reads_reference_from_shop_pages(store, project):
+    s = _searcher_avisos(store, project)
+    r = s.search_without_engine("tubo pneumático 12 mm", 10)
+    top = r.resultados[0]
+    assert top["referencia"] == "PUN-12X2-BL" and top["marca"] == "Festo"   # schema.org mpn + brand
+    assert top["link"].endswith("/p/tubo-pneumatico-pu-12mm-azul") and top["datasheet"].endswith("pun.pdf")
+    assert top["quantidade"] == 10 and top["confianca"] in ("provável", "alternativa")
+    assert "Confirme no link" in top["duvida"]
+    # a página do tubo de 8 mm diz só "ref PUN-8X1,25", sem rótulo de fabricante: não é aproveitada
+    assert all(x["referencia"] != "PUN-8X1,25" for x in r.resultados)
+    s.web.close()
+
+
+def test_avisos_motor__without_engine_not_found(store, project):
+    s = _searcher_avisos(store, project)
+    r = s.search_without_engine("XYZ-999")
+    assert not r.encontrado and r.resultados[0]["referencia"] == NAO_ENCONTRADO
+    assert any("não encontrou produtos" in a for a in r.avisos)
+    s.web.close()
+
+
+def test_avisos_motor__manufacturer_ref_never_uses_shop_codes():
+    from app.extracao.referencias import manufacturer_ref
+    from app.extracao.html import Page
+    p = Page("https://loja.sonepar.pt/produtos/x", "loja.sonepar.pt",
+             titulo="Disjuntor 40 A, curva C | Sonepar Portugal | ABB - Disjuntor 40 A",
+             texto="Ref. fabricante 2CDS212001R0404 Ref. Sonepar 100061 GTIN 4016779631181")
+    assert manufacturer_ref(p) == "2CDS212001R0404"
+    p.texto = "Ref. Sonepar 100061 Código loja 55 GTIN 4016779631181"
+    assert manufacturer_ref(p) is None
+
+
+def test_avisos_motor__simplify_query_spoken_to_shop_terms():
+    from app.dominio.medidas import simplify_query
+    assert simplify_query("disjuntor de um polo de 16 amperes curva C") == "disjuntor 1P 16A curva C"
+    assert simplify_query("diferencial bipolar 40 amperes 30 miliamperes") == "diferencial 2P 40A 30mA"
+    assert simplify_query("preciso de uma válvula de 1/2 polegada") == 'válvula 1/2"'
+    assert simplify_query("5SY4116-7") == "5SY4116-7"  # códigos ficam iguais
+
+
+def test_avisos_motor__one_word_request_is_never_probable(store, project):
+    s = _searcher_avisos(store, project)
+    r = s.search_without_engine("tubo")
+    assert r.resultados and all(x["confianca"] == "alternativa" for x in r.resultados)
+    s.web.close()
+
+
+# ---------------------------------------------------------------- Google Gemini (endpoint compatível com OpenAI)
+GEMINI = "https://generativelanguage.googleapis.com/v1beta/openai/"
+
+
+def test_avisos_motor__gemini_needs_key_and_wrong_key_message():
+    cfg = OpenAIConfig(nome="Google Gemini", base_url=GEMINI, modelo="gemini-3.8-flash")
+    assert OpenAICompatProvider(cfg, None).falta() == "falta a chave da API"
+    erro = httpx.Response(400, json={"error": {"status": "INVALID_ARGUMENT", "message": "API key not valid.",
+                                               "details": [{"reason": "API_KEY_INVALID"}]}})
+    p = OpenAICompatProvider(cfg, "AIza-errada", transport=httpx.MockTransport(lambda r: erro))
+    with pytest.raises(LLMError, match="chave da API inválida"):
+        p.complete_json("s", "u", {})
+    limite = OpenAICompatProvider(cfg, "k", transport=httpx.MockTransport(lambda r: httpx.Response(429)))
+    with pytest.raises(LLMError, match="espere um minuto"):
+        limite.complete_json("s", "u", {})
+
+
+def test_avisos_motor__overloaded_service_retries_then_clear_message(monkeypatch):
+    import app.llm.openai_compat as oc
+    monkeypatch.setattr(oc, "ESPERAS_S", (0.0, 0.0))
+    monkeypatch.setattr(oc, "_CHEIO", {})
+    corpo = '[{"error": {"code": 503, "message": "This model is currently experiencing high demand.", ' \
+            '"status": "UNAVAILABLE"}}]'
+    pedidos = []
+
+    def sempre_503(r):
+        pedidos.append(r)
+        return httpx.Response(503, text=corpo)
+    cfg = OpenAIConfig(nome="Google Gemini", base_url=GEMINI, modelo="gemini-3.8-flash")
+    with pytest.raises(LLMError, match="sobrecarregado.*A chave está certa.*Modelo de reserva") as e:
+        OpenAICompatProvider(cfg, "k", transport=httpx.MockTransport(sempre_503)).complete_json("s", "u", {})
+    assert len(pedidos) == 3 and "{" not in str(e.value)  # tentou 3 vezes; sem texto técnico
+
+    respostas = [httpx.Response(503, text=corpo),
+                 httpx.Response(200, json={"choices": [{"message": {"content": '{"ok": true}'}}]})]
+    p = OpenAICompatProvider(cfg, "k", transport=httpx.MockTransport(lambda r: respostas.pop(0)))
+    assert p.complete_json("s", "u", {}).data == {"ok": True}  # à 2.ª tentativa passou
+
+
+def test_avisos_motor__other_errors_show_only_the_message():
+    cfg = OpenAIConfig(nome="X", base_url="http://10.0.0.5:11434/v1", modelo="m")
+    p = OpenAICompatProvider(cfg, "k", transport=httpx.MockTransport(
+        lambda r: httpx.Response(404, json={"error": {"message": "model not found"}})))
+    with pytest.raises(LLMError, match=r"^X: erro 404: model not found$"):
+        p.complete_json("s", "u", {})
+
+
+def test_avisos_motor__reserve_model_used_when_main_is_overloaded(monkeypatch):
+    import json as _json
+
+    import app.llm.openai_compat as oc
+    monkeypatch.setattr(oc, "ESPERAS_S", (0.0, 0.0))
+    monkeypatch.setattr(oc, "ESPERAS_COM_RESERVA_S", (0.0,))
+    monkeypatch.setattr(oc, "_CHEIO", {})
+    modelos = []
+
+    def servidor(r):
+        m = _json.loads(r.content)["model"]
+        modelos.append(m)
+        if m == "gemini-3.8-flash":
+            return httpx.Response(503, json={"error": {"message": "high demand"}})
+        return httpx.Response(200, json={"model": m, "choices": [{"message": {"content": '{"ok": true}'}}]})
+    cfg = OpenAIConfig(nome="Google Gemini", base_url=GEMINI, modelo="gemini-3.8-flash",
+                       modelo_reserva="gemini-3.5-flash-lite")
+    p = OpenAICompatProvider(cfg, "k", transport=httpx.MockTransport(servidor))
+    r = p.complete_json("s", "u", {})
+    assert r.data == {"ok": True} and r.modelo == "gemini-3.5-flash-lite"
+    assert modelos == ["gemini-3.8-flash", "gemini-3.8-flash", "gemini-3.5-flash-lite"]  # 1 nova tentativa só
+    modelos.clear()
+    p.complete_json("s", "u", {})  # logo a seguir: o principal esteve cheio, vai direto à reserva
+    assert modelos == ["gemini-3.5-flash-lite"]
+
+
+def test_avisos_motor__both_models_overloaded_message(monkeypatch):
+    import app.llm.openai_compat as oc
+    monkeypatch.setattr(oc, "ESPERAS_S", (0.0, 0.0))
+    monkeypatch.setattr(oc, "ESPERAS_COM_RESERVA_S", (0.0,))
+    monkeypatch.setattr(oc, "_CHEIO", {})
+    cfg = OpenAIConfig(nome="Google Gemini", base_url=GEMINI, modelo="a", modelo_reserva="b")
+    p = OpenAICompatProvider(cfg, "k", transport=httpx.MockTransport(lambda r: httpx.Response(503)))
+    with pytest.raises(LLMError, match="os modelos a e b estão sobrecarregados"):
+        p.complete_json("s", "u", {})
+
+
+@pytest.fixture
+def servidor_lento():
+    """Servidor local verdadeiro (o tempo limite só conta com uma ligação a sério): cada modelo demora o que
+    estiver em demora e responde com o estado que estiver em estado. pedidos: os modelos pedidos, por ordem."""
+    import json as _json
+    import threading
+    import time
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    class Servidor(ThreadingHTTPServer):
+        daemon_threads = True
+        block_on_close = False  # os pedidos abandonados não atrasam o fim do teste
+        demora: dict = {}
+        estado: dict = {}
+
+    class Pedido(BaseHTTPRequestHandler):
+        def do_POST(self):
+            m = _json.loads(self.rfile.read(int(self.headers["Content-Length"])))["model"]
+            self.server.pedidos.append(m)
+            time.sleep(self.server.demora.get(m, 0))
+            corpo = _json.dumps({"model": m, "choices": [{"message": {"content": '{"ok": true}'}}]}).encode()
+            try:
+                self.send_response(self.server.estado.get(m, 200))
+                self.send_header("Content-Length", str(len(corpo)))
+                self.end_headers()
+                self.wfile.write(corpo)
+            except OSError:
+                pass  # o programa já desistiu deste pedido
+
+        def log_message(self, *a):
+            pass
+
+    srv = Servidor(("127.0.0.1", 0), Pedido)
+    srv.pedidos = []
+    srv.url = f"http://127.0.0.1:{srv.server_port}/v1"
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    yield srv
+    srv.shutdown()
+    srv.server_close()
+
+
+def test_avisos_motor__reserve_model_used_when_main_is_slow(monkeypatch, servidor_lento):
+    import app.llm.openai_compat as oc
+    assert oc.LIMITE_COM_RESERVA_S == 30.0  # pedido do utilizador
+    monkeypatch.setattr(oc, "LIMITE_COM_RESERVA_S", 0.5)
+    monkeypatch.setattr(oc, "_CHEIO", {})
+    servidor_lento.demora = {"lento": 5}
+    cfg = OpenAIConfig(nome="X", base_url=servidor_lento.url, modelo="lento", modelo_reserva="rapido")
+    r = OpenAICompatProvider(cfg, "k").complete_json("s", "u", {})
+    assert r.data == {"ok": True} and r.modelo == "rapido"
+    assert 0.5 <= r.tempo_s < 2.5  # o tempo mostrado inclui a espera pelo principal
+    r = OpenAICompatProvider(cfg, "k").complete_json("s", "u", {})  # o 2.º pedido da mesma pesquisa não volta a esperar
+    assert r.modelo == "rapido" and r.tempo_s < 0.5
+    assert servidor_lento.pedidos == ["lento", "rapido", "rapido"]
+
+
+def test_avisos_motor__time_limit_covers_the_retries(monkeypatch, servidor_lento):
+    """Erro de sobrecarga e nova tentativa contam para o mesmo limite, em vez de o recomeçarem."""
+    import app.llm.openai_compat as oc
+    monkeypatch.setattr(oc, "LIMITE_COM_RESERVA_S", 1.0)
+    monkeypatch.setattr(oc, "ESPERAS_COM_RESERVA_S", (0.0, 0.0, 0.0, 0.0, 0.0))
+    monkeypatch.setattr(oc, "_CHEIO", {})
+    servidor_lento.demora, servidor_lento.estado = {"cheio": 0.7}, {"cheio": 503}
+    cfg = OpenAIConfig(nome="X", base_url=servidor_lento.url, modelo="cheio", modelo_reserva="rapido")
+    r = OpenAICompatProvider(cfg, "k").complete_json("s", "u", {})
+    assert r.modelo == "rapido" and servidor_lento.pedidos == ["cheio", "cheio", "rapido"]
+    assert r.tempo_s < 2
+
+
+def test_avisos_motor__without_reserve_a_slow_model_is_waited_for(monkeypatch, servidor_lento):
+    import app.llm.openai_compat as oc
+    monkeypatch.setattr(oc, "LIMITE_COM_RESERVA_S", 0.2)
+    monkeypatch.setattr(oc, "_CHEIO", {})
+    servidor_lento.demora = {"lento": 0.8}
+    cfg = OpenAIConfig(nome="X", base_url=servidor_lento.url, modelo="lento")
+    assert OpenAICompatProvider(cfg, "k").complete_json("s", "u", {}).modelo == "lento"
+    # a própria reserva também não tem este limite: já não há outra a seguir
+    servidor_lento.demora = {"lento": 5, "reserva": 0.8}
+    cfg.modelo_reserva = "reserva"
+    assert OpenAICompatProvider(cfg, "k").complete_json("s", "u", {}).modelo == "reserva"
+
+
+# ====================================================================================================================
+# CONFIRMACAO
+# Preço, marca e descrição do motor só ficam se a página os mostrar.
+# ====================================================================================================================
+# ---------------------------------------------------------------------- preço
+@pytest.mark.parametrize("preco, pagina", [
+    ("3,20 €/m s/IVA", "Preço 3,20 € s/IVA por metro"),
+    ("3,20 €", 'Dados de produto: {"preco": "3.20", "moeda": "EUR"}'),
+    ("3.20 EUR", "agora 3,20€ o metro"),
+    ("3,2 €", "3,20 €"),
+    ("€ 3,20", "PVP € 3,20"),
+    ("1.234,50 €", "1 234,50 €"), ("1234,50 €", "1.234,50 €"), ("1,234.50 EUR", "1234,50 €"),
+    ("123,45 €", "Disjuntor 16 123,45 €"),   # o 16 é do nome
+    ("3,20 €", "3 ,20 €"),                    # a loja parte o preço em pedaços
+    ("3,20", "Preço: 3,20"),
+    ("45,00 €/100 m", "45,00 € / 100 m"),
+])
+def test_confirmacao__preco_confirmado(preco, pagina):
+    assert confirmar_preco(preco, pagina) == (preco, True)
+
+
+@pytest.mark.parametrize("preco, pagina", [
+    ("3,20 €", "Preço sob consulta"),
+    ("3,20 €", "Preço 3,25 €"),
+    ("16 €", "Disjuntor 16 A 4,10 €"),       # o número existe, mas não é um preço
+    ("16 €", "Preço 4,10 € 16 A curva C"),
+    ("32,00 €", "3,20 €"), ("1234,50 €", "234,50 €"),
+    ("3,20 € (antes 5,00 €)", "3,20 €"),
+])
+def test_confirmacao__preco_que_a_pagina_nao_mostra(preco, pagina):
+    assert confirmar_preco(preco, pagina) == (None, False)
+
+
+@pytest.mark.parametrize("preco, pagina", [
+    ("3,20 € c/IVA", "3,20 € s/IVA"), ("3,20 € s/IVA", "3,20 €"), ("3,20 €/m", "3,20 € cada rolo"),
+    ("3,20 €/m", "3,20 € / 100 m")])
+def test_confirmacao__unidade_ou_iva_errados_fica_so_o_valor(preco, pagina):
+    assert confirmar_preco(preco, pagina) == ("3,20 €", False)
+
+
+@pytest.mark.parametrize("preco", [None, "", "sob consulta", "n/d"])
+def test_confirmacao__sem_preco_nao_e_um_erro(preco):
+    assert confirmar_preco(preco, "3,20 €") == (None, True)
+
+
+# ---------------------------------------------------------------------- marca e descrição
+@pytest.mark.parametrize("marca, pagina, ok", [
+    ("Festo", "Tubo FESTO PUN", True), ("Weidmüller", "weidmuller", True), ("Pepperl+Fuchs", "Pepperl + Fuchs", True),
+    ("Schneider Electric", "Schneider Acti9", True), ("Efapel", "URL: https://www.efapel.pt/p/1", True),
+    ("Siemens", "ABB - Disjuntor", False), ("ABB", "Cabbage", False), ("Top Cable", "top de vendas", False),
+    ("", "ABB", False)])
+def test_confirmacao__marca(marca, pagina, ok):
+    assert confirmar_marca(marca, pagina) == ok
+
+
+@pytest.mark.parametrize("descricao, pagina, ok", [
+    ("Disjuntor 1P 16A curva C 6kA", "Disjuntor 16 A, curva C, 6 kA, 1p", True),
+    ("Disjuntor 1P 16A curva C", "5SY4116-7 DISJ 10KA 1POL C16", True),
+    ("Disjuntor modular unipolar 16 A", "DISJ 1P 16A", True),
+    ("Cabo H07V-K 2,5 mm2 azul", "H07V-K 2,5 AZ", True),
+    ("Tubo PU 12x8 azul", "Tubo pneumático PU 12x8 azul", True),
+    ("Tubo em poliuretano", "Tubo PU", True),
+    ("Disjuntor 5SY4116-7 de 16A", "DISJ 16A", True),           # a própria referência não conta
+    ("Disjuntor 1P 25A curva C", "Disjuntor 16 A, curva C, 1p", False),
+    ("Disjuntor 1P 16A curva C", "Disjuntor 16 A, curva D, 1p", False),
+    ("Disjuntor 16A 10kA", "Disjuntor 16 A, 6 kA, 10 mm", False),
+    ("Diferencial 30mA tipo A", "Diferencial 30 mA tipo AC", False)])
+def test_confirmacao__descricao(descricao, pagina, ok):
+    assert confirmar_descricao(descricao, pagina, "5SY4116-7") == ok
+
+
+@pytest.mark.parametrize("nome, certa, errada", [
+    ("TUBO VD 20 MM - PRETO", "Tubo VD 20mm preto", "Tubo VD 25mm"),
+    ("Contactor 3P +1 NA 9A 24 VDC", "Contactor 9A 24Vdc 6kA", "Contactor 9A 230Vac"),
+    ("Fio H07V-K FV 2,5 Azul", "Cabo H07V-K 2,5mm2", "Cabo H05V-K 2,5mm2"),
+    ("Disjuntor 16 A, curva C, 1p", "Disjuntor 1P 16A curva C 6kA", "Disjuntor 1P 16A curva D")])
+def test_confirmacao__o_nome_do_produto_vale_mais_do_que_a_ficha(nome, certa, errada):
+    ficha = nome + " Especificações: 25 mm 230 V AC 6 kA D B H05V-K 2,5 63 A"
+    assert confirmar_descricao(certa, ficha, nome=nome)
+    assert confirmar_descricao(errada, ficha) and not confirmar_descricao(errada, ficha, nome=nome)
+
+
+# ---------------------------------------------------------------------- no resultado
+PAGINA = {"tipo": "web", "url": "https://a.pt/p/1", "fornecedor": "a.pt", "pdfs": [], "lista": False,
+          "nome": "Disjuntor 16 A curva D", "texto": "URL: https://a.pt/p/1\nABB Disjuntor 16 A curva D ABC-123 4,10 €"}
+LISTA = {"tipo": "web", "url": "https://a.pt/pesquisa?q=siemens", "fornecedor": "a.pt", "pdfs": [], "lista": True,
+         "texto": "URL: https://a.pt/pesquisa?q=siemens\nFornecedor: a.pt\n- Hager Disjuntor 10 A XYZ-1 2,50 € | https://a.pt/p/9\n"
+                  "- Siemens Disjuntor 16 A QWE-77 9,90 € | https://a.pt/p/2"}
+
+
+def resultado(sources, **campos):
+    raw = {"fonte": 1, "confianca": "exato", **campos}
+    return postprocess([raw], pedido="p", quantidade=None, sources=sources, allowed=["a.pt"], rejected=set())[0]
+
+
+def test_confirmacao__o_que_a_pagina_mostra_fica_igual():
+    r = resultado([PAGINA], referencia="ABC-123", marca="ABB", descricao="Disjuntor 16A curva D", preco="4,10 €")
+    assert (r["marca"], r["descricao"], r["preco"], r["data"], r["duvida"]) == (
+        "ABB", "Disjuntor 16A curva D", "4,10 €", today(), None)
+
+
+def test_confirmacao__o_que_nao_mostra_sai_e_avisa():
+    r = resultado([PAGINA], referencia="ABC-123", marca="Siemens", descricao="Disjuntor 16A curva C", preco="5,00 €",
+                  duvida="Ver calibre.")
+    assert r["referencia"] == "ABC-123" and r["confianca"] == "exato"  # o código está lá: o resultado fica
+    assert (r["marca"], r["preco"], r["data"]) == (None, None, None)
+    assert r["descricao"] == "Disjuntor 16 A curva D"  # o nome que a loja lhe dá
+    assert r["duvida"] == "Não confirmado na página, por isso retirado: marca, preço. Ver calibre."
+
+
+def test_confirmacao__numa_lista_so_conta_a_linha_do_produto():
+    r = resultado([LISTA], referencia="XYZ-1", marca="Siemens", descricao="Disjuntor 16A", preco="9,90 €")
+    assert r["marca"] is None and r["preco"] is None
+    assert r["descricao"] == "Hager Disjuntor 10 A XYZ-1"
+    r = resultado([LISTA], referencia="QWE-77", marca="Siemens", descricao="Disjuntor 16A", preco="9,90 €")
+    assert (r["marca"], r["preco"], r["duvida"]) == ("Siemens", "9,90 €", None)
+
+
+def test_confirmacao__a_marca_pode_estar_so_na_lista():
+    pagina = dict(PAGINA, url="https://a.pt/p/2", texto="DISJ 16A QWE-77")
+    assert resultado([pagina, LISTA], referencia="QWE-77", marca="Siemens")["marca"] == "Siemens"
+    outra_loja = dict(LISTA, fornecedor="b.pt")
+    assert resultado([pagina, outra_loja], referencia="QWE-77", marca="Siemens", preco="9,90 €")["preco"] is None
+
+
+def test_confirmacao__da_base_local_vale_o_que_esta_guardado():
+    """O preço guardado aparece com a data em que se guardou, mesmo que o motor o repita."""
+    ref = {"referencia": "ABC-123", "marca": "ABB", "descricao": "Disjuntor", "preco": "4,10 €", "data": "2025-01-02"}
+    local = {"tipo": "local", "url": None, "fornecedor": "a.pt", "texto": "ABC-123 ABB Disjuntor 4,10 €", "pdfs": [], "ref": ref}
+    r = resultado([local], referencia="ABC-123", marca="Siemens", preco="4,10 €")
+    assert (r["marca"], r["preco"], r["data"]) == ("ABB", "4,10 €", "2025-01-02")
+    local["ref"] = dict(ref, preco=None)
+    assert resultado([local], referencia="ABC-123", preco="4,10 €")["preco"] is None
+
+
+def test_confirmacao__numa_pesquisa_completa(store, project):
+    cfg = make_cfg()
+
+    def pesquisar(**campos):
+        base = {"referencia": "PUN-12X2-BL", "fonte": 2, "confianca": "exato"}
+        s = Searcher(cfg, store, project.id, ligacoes(), web=WebSearcher(cfg, transport=fake_site_transport()))
+        return s.search_item(Engine(FakeProvider(extraction={"resultados": [{**base, **campos}]})), "tubo 12 mm").resultados[0]
+    certo = pesquisar(marca="Festo", descricao="Tubo PU 12x8 azul", preco="3,20 €/m s/IVA")
+    assert (certo["marca"], certo["descricao"], certo["preco"], certo["duvida"]) == (
+        "Festo", "Tubo PU 12x8 azul", "3,20 €/m s/IVA", None)
+    errado = pesquisar(marca="SMC", descricao="Tubo PU 10x6,5", preco="2,90 €")
+    assert (errado["marca"], errado["descricao"], errado["preco"]) == (None, "Tubo PU 12 mm - Fornecedor1", None)
+
+
+# ====================================================================================================================
+# DEPENDENCIAS
+# Regras de dependência entre as camadas de app/, lidas dos imports com ast (incluindo os que estão dentro de
+# funções).
+# ====================================================================================================================
+# camada -> o que pode importar, além dela própria
+PERMITIDO = {
+    "dominio": set(),
+    "servicos": {"dominio"},
+    "extracao": {"dominio"},
+    "infra": {"dominio"},
+    "dados": {"dominio", "infra"},
+    "llm": {"dominio", "infra"},
+    "sync": {"dominio", "infra"},
+    "fontes": {"dominio", "infra", "extracao"},
+    "ui": {"dominio", "servicos"},
+}
+
+# bibliotecas de acesso ao exterior, proibidas no domínio
+EXTERIOR = {"anthropic", "bs4", "ctypes", "httpx", "PySide6", "shutil", "socket", "sqlite3", "subprocess", "urllib.request"}
+
+
+def modulos_importados(codigo: str, pacote: str) -> set[str]:
+    """Nomes completos do que o código importa. pacote: onde está o ficheiro, ex: "app.ui"."""
+    out = set()
+    for n in ast.walk(ast.parse(codigo)):
+        if isinstance(n, ast.Import):
+            out |= {a.name for a in n.names}
+        elif isinstance(n, ast.ImportFrom):
+            base = n.module or ""
+            if n.level:
+                partes = pacote.split(".")
+                base = ".".join(partes[:len(partes) - n.level + 1] + ([n.module] if n.module else []))
+            # "from app import ui" e "from ..servicos import pedidos": o nome importado pode ser um módulo
+            out |= {f"{base}.{a.name}" for a in n.names}
+    return out
+
+
+def camadas(codigo: str, camada: str) -> set[str]:
+    """Outras camadas de app/ que o código importa."""
+    partes = [m.split(".") for m in modulos_importados(codigo, f"app.{camada}")]
+    return {p[1] for p in partes if p[0] == "app" and len(p) > 1} - {camada}
+
+
+def ficheiros() -> list[Path]:
+    return sorted((RAIZ / "app").glob("**/*.py"))
+
+
+def camada_de(f: Path) -> str:
+    return f.relative_to(RAIZ / "app").parts[0]
+
+
+def test_dependencias__todos_os_modulos_estao_numa_camada():
+    soltos = [f.name for f in ficheiros() if f.parent == RAIZ / "app" and f.name != "__init__.py"]
+    assert soltos == []
+    assert {camada_de(f) for f in ficheiros() if f.parent != RAIZ / "app"} == set(PERMITIDO)
+
+
+def test_dependencias__as_camadas_so_importam_o_que_podem():
+    violacoes = set()
+    for f in ficheiros():
+        if f.parent == RAIZ / "app":
+            continue
+        c = camada_de(f)
+        nome = f.relative_to(RAIZ / "app").as_posix()
+        violacoes |= {(nome, x) for x in camadas(f.read_text(encoding="utf-8"), c) - PERMITIDO[c]}
+    assert violacoes == set(), "imports proibidos (ficheiro, camada importada)"
+
+
+def test_dependencias__o_dominio_nao_acede_ao_exterior():
+    for f in (RAIZ / "app" / "dominio").glob("*.py"):
+        codigo = f.read_text(encoding="utf-8")
+        mods = modulos_importados(codigo, "app.dominio")
+        assert not [m for m in mods if any(m == x or m.startswith(x + ".") for x in EXTERIOR)], f.name
+        chamadas = {n.func.id for n in ast.walk(ast.parse(codigo)) if isinstance(n, ast.Call)
+                    and isinstance(n.func, ast.Name)}
+        assert "open" not in chamadas, f.name
+
+
+def test_dependencias__so_a_interface_usa_o_qt():
+    for f in ficheiros():
+        mods = modulos_importados(f.read_text(encoding="utf-8"), "app." + camada_de(f))
+        assert camada_de(f) == "ui" or not [m for m in mods if m.startswith("PySide6")], f.name
+
+
+def test_dependencias__o_que_e_de_um_site_fica_em_fontes():
+    """Nenhum endereço ou nome da loja no código das outras camadas (comentários e docstrings podem dar exemplos)."""
+    for f in ficheiros():
+        if camada_de(f) == "fontes":
+            continue
+        arvore = ast.parse(f.read_text(encoding="utf-8"))
+        docs = {id(n.value) for n in ast.walk(arvore) if isinstance(n, ast.Expr)}
+        textos = [n.value for n in ast.walk(arvore)
+                  if isinstance(n, ast.Constant) and isinstance(n.value, str) and id(n) not in docs]
+        nomes = [n.id for n in ast.walk(arvore) if isinstance(n, ast.Name)]
+        assert not [t for t in textos + nomes if "sonepar" in t.lower()], f.name
+
+
+@pytest.mark.parametrize("codigo, esperado", [
+    ("from ..dados.projeto_db import ProjectStore", {"dados"}),
+    ("from .. import dados", {"dados"}),
+    ("import app.llm.motor as m", {"llm"}),
+    ("from app.infra import config", {"infra"}),
+    ("def f():\n    from ..sync.lan import SyncService", {"sync"}),
+    ("from .theme import icon\nimport json\nfrom ..ui import worker", set()),
+])
+def test_dependencias__a_verificacao_apanha_todas_as_formas_de_importar(codigo, esperado):
+    assert camadas(codigo, "ui") == esperado
+
+
+# ====================================================================================================================
+# INSTANCIA_UNICA
+# Uma só janela do programa: abrir outra vez mostra a que já está aberta (Qt offscreen, pastas temporárias).
+# ====================================================================================================================
+@pytest.fixture(scope="module")
+def qapp():
+    return QApplication.instance() or QApplication([])
+
+
+@pytest.fixture
+def abrir(qapp, tmp_path):
+    """Fábrica de arranques do programa nesta pasta."""
+    criadas = []
+
+    def criar(pasta=tmp_path):
+        criadas.append(InstanciaUnica(pasta))
+        return criadas[-1]
+
+    yield criar
+    for i in criadas:
+        i.libertar()
+
+
+@pytest.fixture
+def janela(qapp, store):
+    w = nova_janela(Config(), store)
+    w.abrir()
+    yield w
+    w.close()
+    w.deleteLater()
+    QApplication.processEvents()
+
+
+def segundo_clique(pasta, durante=lambda s: None) -> bool:
+    """Outro arranque ao mesmo tempo, noutro processo (como no atalho), com a janela aberta a trabalhar.
+    durante(segundos) corre desde que o outro processo tenta abrir. Devolve o que o arrancar() deu: a espera
+    dele (60 s) é maior do que o limite deste teste, por isso nunca abre só por ter desistido de esperar."""
+    codigo = ("import sys; from pathlib import Path; from PySide6.QtCore import QCoreApplication; "
+              "a = QCoreApplication([]); from app.ui.instancia import InstanciaUnica; "
+              "i = InstanciaUnica(Path(sys.argv[1])); print('pronto', flush=True); "
+              "r = i.arrancar(60); i.libertar(); sys.exit(10 if r else 20)")
+    p = subprocess.Popen([sys.executable, "-c", codigo, str(pasta)], cwd=RAIZ, stdout=subprocess.PIPE, text=True)
+    assert p.stdout.readline().strip() == "pronto"
+    inicio = time.monotonic()
+    while p.poll() is None and time.monotonic() - inicio < 20:
+        durante(time.monotonic() - inicio)
+        QApplication.processEvents()
+        time.sleep(0.005)
+    if p.poll() is None:
+        p.kill()
+    p.stdout.close()
+    assert p.wait() in (10, 20), f"o segundo arranque falhou ou ficou à espera (código {p.returncode})"
+    return p.returncode == 10
+
+
+def test_instancia_unica__segundo_clique_mostra_a_janela_minimizada(abrir, janela, tmp_path):
+    primeira = abrir()
+    assert primeira.arrancar()
+    primeira.atender(janela.trazer_para_a_frente)
+    janela.showMinimized()
+    QApplication.processEvents()
+    assert janela.isMinimized()
+    assert segundo_clique(tmp_path) is False  # não abre outra
+    assert not janela.isMinimized() and janela.isMaximized()  # volta como estava
+    assert segundo_clique(tmp_path) is False  # e continua a responder
+
+
+def test_instancia_unica__ecra_inteiro_mantem_se(janela):
+    janela.alternar_ecra_inteiro()
+    assert janela.trazer_para_a_frente()
+    assert janela.isFullScreen()
+
+
+def test_instancia_unica__com_as_definicoes_abertas_ativa_as_definicoes(janela):
+    d = SettingsDialog(janela.definicoes, janela)
+    d.setModal(True)
+    d.show()
+    QApplication.processEvents()
+    assert janela.trazer_para_a_frente()
+    QApplication.processEvents()
+    assert QApplication.activeWindow() is d
+    d.close()
+
+
+def test_instancia_unica__com_uma_caixa_do_windows_aberta_ativa_a_janela(janela):
+    """Escolher ficheiros abre uma caixa do Windows; a do Qt existe mas é invisível: ativá-la levava o teclado
+    para uma janela que não se vê."""
+    class Caixa(QDialog):
+        ativada = False
+
+        def activateWindow(self):
+            self.ativada = True
+
+    d = Caixa(janela)
+    d.setAttribute(Qt.WA_DontShowOnScreen)  # é assim que o Qt a marca
+    d.setModal(True)
+    d.show()
+    QApplication.processEvents()
+    assert QApplication.activeModalWidget() is d
+    assert janela.trazer_para_a_frente()
+    assert not d.ativada
+    d.close()
+
+
+def test_instancia_unica__clique_enquanto_ainda_esta_a_abrir_espera_pela_janela(abrir, janela, tmp_path):
+    primeira = abrir()
+    assert primeira.arrancar()
+    atendeu = []
+
+    def pronta(segundos):
+        if segundos > 1.5 and not atendeu:
+            atendeu.append(segundos)
+            primeira.atender(janela.trazer_para_a_frente)
+
+    assert segundo_clique(tmp_path, pronta) is False
+    assert atendeu
+
+
+def test_instancia_unica__clique_com_a_janela_ocupada_espera_que_acabe(abrir, janela, tmp_path):
+    """A janela pode ficar uns segundos sem responder: o clique espera e não abre outra."""
+    primeira = abrir()
+    assert primeira.arrancar()
+    primeira.atender(janela.trazer_para_a_frente)
+    ocupada = iter([3.0])
+    assert segundo_clique(tmp_path, lambda seg: time.sleep(next(ocupada, 0))) is False
+
+
+def test_instancia_unica__clique_enquanto_esta_a_fechar_abre_uma_janela_nova(abrir, janela, tmp_path):
+    primeira = abrir()
+    assert primeira.arrancar()
+    primeira.atender(janela.trazer_para_a_frente)
+    janela.close()
+    assert janela.trazer_para_a_frente() is False  # a janela fechada não volta a aparecer
+    assert segundo_clique(tmp_path, lambda seg: primeira.libertar() if seg > 0.5 else None) is True
+    assert not janela.isVisible()
+
+
+@pytest.mark.parametrize("com_janela", [True, False])
+def test_instancia_unica__programa_preso_nao_impede_de_abrir(abrir, com_janela):
+    """Preso a arrancar ou com a janela bloqueada: ao fim da espera, o clique no atalho abre outra."""
+    primeira = abrir()
+    assert primeira.arrancar()
+    if com_janela:
+        primeira.atender(lambda: True)  # sem processar eventos, nunca responde
+    inicio = time.monotonic()
+    assert abrir().arrancar(espera_s=0.6) is True
+    assert 0.6 <= time.monotonic() - inicio < 5
+
+
+@pytest.mark.parametrize("com_janela", [True, False])
+def test_instancia_unica__fechar_a_forca_abre_logo_outra(abrir, tmp_path, com_janela):
+    """O processo acabou sem largar o cadeado (falha, ou janela bloqueada fechada pelo Windows) com um clique já à
+    espera: esse clique abre a janela nova assim que o outro acaba, sem esperar pelo limite."""
+    codigo = ("import os, sys, time; from pathlib import Path; from PySide6.QtCore import QCoreApplication; "
+              "a = QCoreApplication([]); from app.ui.instancia import InstanciaUnica; "
+              "i = InstanciaUnica(Path(sys.argv[1])); assert i.arrancar(); "
+              "sys.argv[2] == 'True' and i.atender(lambda: True); print('pronto', flush=True); "
+              "time.sleep(1.5); os._exit(7)")  # bloqueado: nunca processa eventos
+    p = subprocess.Popen([sys.executable, "-c", codigo, str(tmp_path), str(com_janela)], cwd=RAIZ,
+                         stdout=subprocess.PIPE, text=True)
+    assert p.stdout.readline().strip() == "pronto"
+    inicio = time.monotonic()
+    assert abrir().arrancar(espera_s=30) is True
+    assert 1 < time.monotonic() - inicio < 10
+    p.stdout.close()
+    assert p.wait(10) == 7
+
+
+def test_instancia_unica__pastas_diferentes_sao_programas_diferentes(abrir, tmp_path):
+    assert abrir(tmp_path / "a").arrancar() and abrir(tmp_path / "b").arrancar()
+
+
+def test_instancia_unica__main_verifica_antes_de_carregar_a_interface():
+    """A interface demora segundos a carregar: é nesse tempo que se volta a clicar no atalho."""
+    txt = (RAIZ / "main.py").read_text(encoding="utf-8")
+    assert txt.index("instancia.arrancar()") < txt.index("import MainWindow")
+    assert txt.index("w.abrir()") < txt.index("instancia.atender(w.trazer_para_a_frente)") < txt.index("app.exec()")
+
+
+# ====================================================================================================================
+# JANELA
+# Janela principal: abre maximizada, F11 (ecrã inteiro), menus no topo à esquerda e nada esmagado em ecrãs de portátil
+# (Qt offscreen).
+# ====================================================================================================================
+# altura útil de uma janela maximizada: portátil 1366x768 e 1920x1080 a 125% (sem barra de tarefas nem título)
+PORTATIL_768 = (1366, 689)
+PORTATIL_1080_125 = (1536, 785)
+ECRA_1080 = (1920, 1009)
+
+
+def processar(n: int = 40) -> None:
+    for _ in range(n):
+        QApplication.processEvents()
+
+
+@pytest.fixture
+def janela_medida(qapp, store):
+    """Fábrica: janela com um projeto aberto, já mostrada com o tamanho pedido (como uma janela maximizada,
+    que não pode crescer para lá do ecrã)."""
+    abertas = []
+
+    def criar(tamanho=None, com_projeto=True):
+        w = nova_janela(Config(), store)
+        if com_projeto:
+            p = store.create(f"Obra {len(abertas) + 1}")
+            w.reload_projects(p.id)
+        if tamanho:
+            w.setFixedSize(*tamanho)
+            w.show()
+            processar()
+        abertas.append(w)
+        return w
+
+    yield criar
+    for w in abertas:
+        w.close()
+        w.deleteLater()
+    processar(5)
+
+
+def acao(w: MainWindow, menu: str, texto: str):
+    m = next(m for m in w.menus if m.title().replace("&", "") == menu)
+    return next(a for a in m.actions() if a.text() == texto)
+
+
+def esmagados(raiz: QWidget) -> list[str]:
+    """Botões, caixas e campos visíveis com menos altura do que o mínimo que precisam para se lerem."""
+    maus = []
+    for c in raiz.findChildren(QWidget):
+        if not isinstance(c, (QAbstractButton, QLineEdit, QComboBox)) or not c.isVisible():
+            continue
+        if isinstance(c, QToolButton) and isinstance(c.parent(), QLineEdit):
+            continue  # a lupa dentro da caixa de texto é pequena de propósito
+        if c.height() < c.minimumSizeHint().height():
+            maus.append(f"{type(c).__name__} {getattr(c, 'text', lambda: '')()!r}: {c.height()} px")
+    return maus
+
+
+# ---------------------------------------------------------------- arranque e ecrã inteiro
+def test_janela__atalho_do_ambiente_de_trabalho_abre_maximizada(janela_medida):
+    assert "w.abrir()" in (RAIZ / "main.py").read_text(encoding="utf-8")  # o main.py usa o arranque maximizado
+    w = janela_medida()
+    w.abrir()
+    processar()
+    assert w.isMaximized()
+
+
+def test_janela__f11_alterna_ecra_inteiro_e_volta_a_maximizada(janela_medida):
+    w = janela_medida()
+    w.abrir()
+    processar()
+    assert w.a_ecra.shortcut().toString() == "F11"
+    w.a_ecra.trigger()
+    processar()
+    assert w.isFullScreen() and w.a_ecra.isChecked()
+    assert "F11" in w.statusBar().currentMessage()  # diz como sair
+    w.a_ecra.trigger()
+    processar()
+    assert not w.isFullScreen() and w.isMaximized() and not w.a_ecra.isChecked()
+
+
+def test_janela__em_janela_cabe_num_portatil_de_768(janela_medida):
+    """A altura mínima da janela tem de caber no ecrã: antes passava dos 1000 px e, maximizada, o Qt esmagava
+    as linhas do painel guiado."""
+    w = janela_medida()
+    w.vista().guiado.escolher_familia("Sensor indutivo")  # o material com mais linhas
+    processar()
+    assert w.minimumSizeHint().height() <= PORTATIL_768[1]
+
+
+# ---------------------------------------------------------------- menus
+def test_janela__menus_no_topo_a_esquerda_como_no_vscode(janela_medida):
+    w = janela_medida(PORTATIL_1080_125)
+    assert [m.title().replace("&", "") for m in w.menus] == ["Ficheiro", "Pesquisa", "Resultados", "Ver",
+                                                             "Definições", "Ajuda"]
+    barra = w.barra_menus.mapTo(w, QPoint(0, 0))
+    motor = w.engine_box.mapTo(w, QPoint(0, 0))
+    assert barra.y() < 40 and barra.x() < 250  # em cima, à esquerda (logo a seguir ao logótipo)
+    assert barra.x() + w.barra_menus.width() < motor.x()  # o motor fica à direita, na mesma linha
+    for m in w.menus:  # Alt+letra abre cada menu
+        assert "&" in m.title()
+
+
+def test_janela__textos_dos_menus_seguem_as_regras(janela_medida):
+    w = janela_medida()
+    textos = [m.title() for m in w.menus]
+    for m in w.menus + [w.menu_motor]:
+        textos += [a.text() for a in m.actions()] + [a.statusTip() for a in m.actions()]
+    for t in textos:
+        assert "—" not in t and not re.search(r"\b(IA|Agente)\b", t), t
+        assert not any(0x2600 <= ord(c) <= 0x27BF or ord(c) >= 0x1F000 for c in t), t  # sem emojis
+
+
+def test_janela__definicoes_no_menu_abrem_a_pagina_certa(janela_medida, monkeypatch):
+    w = janela_medida()
+    abertas = []
+    monkeypatch.setattr(SettingsDialog, "exec", lambda self: abertas.append(self.tabs.currentIndex()) or 0)
+    motores = acao(w, "Definições", "Motores…")
+    assert motores.shortcut().toString() == "Ctrl+,"  # como no VS Code
+    motores.trigger()
+    acao(w, "Definições", "Sites permitidos…").trigger()
+    acao(w, "Definições", "Rede local…").trigger()
+    assert abertas == [0, 1, 2]
+
+
+def test_janela__motor_a_usar_no_menu(janela_medida):
+    w = janela_medida()
+    w._atualizar_menus()
+    assert [a.text() for a in w.menu_motor.actions()] == [w.engine_name(m) for m in ("claude", "openai")]
+    w.a_motores["openai"].trigger()
+    assert w.engine_box.currentData() == "openai"
+    w._atualizar_menus()
+    assert w.a_motores["openai"].isChecked() and not w.a_motores["claude"].isChecked()
+
+
+def test_janela__menus_atuam_no_projeto_aberto(janela_medida):
+    w = janela_medida()
+    v = w.vista()
+    assert v.chk_guiada.isChecked()
+    w.a_guiada.trigger()  # Ctrl+G
+    assert not v.chk_guiada.isChecked() and not v.guiado.isVisibleTo(v)
+    w.a_guiada.trigger()
+    assert v.chk_guiada.isChecked()
+    acao(w, "Ver", "Base de dados").trigger()  # Ctrl+2
+    assert v.tabs.currentIndex() == 1
+    acao(w, "Pesquisa", "Nova pesquisa").trigger()  # Ctrl+F: volta à caixa de pesquisa
+    assert v.tabs.currentIndex() == 0
+    w.a_comparar.trigger()
+    assert v.chk_compare.isChecked()
+    w.a_lista.trigger()  # Ctrl+B: esconde e mostra a lista de projetos
+    assert w.left.isHidden()
+    w.a_lista.trigger()
+    assert not w.left.isHidden()
+
+
+def test_janela__sem_projeto_as_acoes_do_projeto_ficam_inativas(janela_medida):
+    w = janela_medida(com_projeto=False)
+    w._atualizar_menus()
+    assert w.vista() is None
+    assert not acao(w, "Ficheiro", "Exportar resultados…").isEnabled()
+    assert acao(w, "Ficheiro", "Novo projeto…").isEnabled()
+    acao(w, "Ficheiro", "Exportar resultados…").trigger()  # desativada: não faz nada nem rebenta
+
+
+def test_janela__ajuda_lista_os_atalhos(janela_medida):
+    t = janela_medida().texto_atalhos()
+    for k in ("F11", "Ctrl+,", "Ctrl+G", "Ctrl+N", "Ctrl+B", "Enter"):
+        assert k in t, k
+    assert "Ecrã inteiro" in t and "—" not in t
+
+
+# ---------------------------------------------------------------- nada esmagado com a janela maximizada
+@pytest.mark.parametrize("tamanho", [PORTATIL_768, PORTATIL_1080_125, ECRA_1080])
+def test_janela__painel_guiado_nunca_fica_esmagado(janela_medida, tamanho):
+    w = janela_medida(tamanho)
+    v = w.vista()
+    for fam in ("Sensor indutivo", "Disjuntor", "Tubo pneumático"):
+        v.guiado.escolher_familia(fam)
+        processar()
+        assert esmagados(w) == [], (fam, esmagados(w))
+        assert v.guiado.height() >= v.guiado.minimumSizeHint().height()
+        # o material escolhido fica à vista (o painel desliza até ele quando não cabe tudo)
+        chip = v.guiado.botoes[fam]
+        topo = chip.mapTo(v.guiado_area.viewport(), QPoint(0, 0)).y()
+        assert 0 <= topo and topo + chip.height() <= v.guiado_area.viewport().height(), fam
+
+
+def test_janela__ecra_grande_mostra_o_painel_inteiro(janela_medida):
+    w = janela_medida(ECRA_1080)
+    v = w.vista()
+    v.guiado.escolher_familia("Disjuntor")
+    processar()
+    assert v.guiado_area.verticalScrollBar().maximum() == 0  # sem barra: cabe tudo
+    v.divisor.focar_resultados()  # mesmo depois de pesquisar
+    processar()
+    assert v.guiado_area.verticalScrollBar().maximum() == 0
+
+
+def test_janela__pesquisar_da_altura_aos_resultados(janela_medida, monkeypatch):
+    w = janela_medida(PORTATIL_1080_125)
+    v = w.vista()
+    monkeypatch.setattr(v, "_run", lambda *a, **k: None)  # só a disposição interessa aqui
+    v.guiado.escolher_familia("Disjuntor")
+    processar()
+    cima, baixo = v.divisor.sizes()
+    v.search([{"descricao": "disjuntor 16A", "quantidade": None}])
+    processar()
+    cima2, baixo2 = v.divisor.sizes()
+    assert baixo2 > baixo and baixo2 >= 0.45 * (cima2 + baixo2) - 2
+    assert esmagados(w) == []
+
+
+# ====================================================================================================================
+# LOCAL_CONFIRMADO
+# As referências guardadas só se sugerem depois de confirmadas na página da loja.
+# ====================================================================================================================
+BOA = "https://www.fornecedor1.pt/p/tubo-pneumatico-pu-12mm-azul"  # PUN-12X2-BL, 3.20 EUR
+MORTA = "https://www.fornecedor1.pt/p/acabou"
+PEDIDO = "tubo pneumático PU 12 mm azul"
+
+
+def guardar(store, project, **campos):
+    store.db(project.id).save_reference({
+        "referencia": "PUN-12X2-BL", "marca": "Festo", "fornecedor": "fornecedor1.pt", "descricao": PEDIDO,
+        "link": BOA, "preco": "3,20 €", "data": "2025-01-02", **campos})
+
+
+def pesquisador_local(store, project, transport=None, log=None):
+    cfg = make_cfg()
+    return Searcher(cfg, store, project.id, ligacoes(), web=WebSearcher(cfg, transport=transport or fake_site_transport(log)))
+
+
+@pytest.fixture(params=["com motor", "sem motor"])
+def pesquisar(request):
+    """Os dois modos respondem da mesma maneira. Devolve (resultado, pedidos feitos ao motor)."""
+    def fazer(s):
+        motor = FakeProvider()
+        r = s.search_item(Engine(motor), PEDIDO, 5) if request.param == "com motor" else s.search_without_engine(PEDIDO, 5)
+        return r, motor.calls
+    return fazer
+
+
+def test_local_confirmado__confirmada_com_o_mesmo_preco(store, project, pesquisar):
+    guardar(store, project)
+    log = []
+    r, calls = pesquisar(pesquisador_local(store, project, log=log))
+    top = r.resultados[0]
+    assert (top["origem"], top["preco"], top["data"], top["quantidade"]) == ("local", "3,20 €", today(), 5)
+    assert "Confirmada na loja." in top["duvida"] and not r.avisos and calls == [] and r.motor is None
+    assert [u for u in log if "robots" not in u] == [BOA]  # só a página dela
+
+
+def test_local_confirmado__o_preco_mudou(store, project, pesquisar):
+    guardar(store, project, preco="2,90 €")
+    r, _ = pesquisar(pesquisador_local(store, project))
+    top = r.resultados[0]
+    assert (top["preco"], top["data"]) == ("3.20 EUR", today())
+    assert "estava guardado 2,90 € (2025-01-02)" in top["duvida"]
+    assert r.avisos == ["PUN-12X2-BL: o preço mudou de 2,90 € (2025-01-02) para 3.20 EUR."]
+    (g,) = store.db(project.id).references()
+    assert (g["preco"], g["data"]) == ("2,90 €", "2025-01-02")  # a base só muda quando se grava
+
+
+def test_local_confirmado__ja_nao_existe_procura_se_outra_vez(store, project, pesquisar):
+    guardar(store, project, referencia="VELHA-1", link=MORTA)
+    r, _ = pesquisar(pesquisador_local(store, project))
+    assert "VELHA-1: a página guardada já não existe em fornecedor1.pt." in r.avisos
+    assert r.resultados[0]["referencia"] == "PUN-12X2-BL" and r.resultados[0]["origem"] == "web"
+    assert "VELHA-1" not in [x["referencia"] for x in r.resultados]
+    assert len(store.db(project.id).references()) == 1  # não se apaga nada
+
+
+def test_local_confirmado__so_uma_das_guardadas_acabou(store, project, pesquisar):
+    guardar(store, project, referencia="VELHA-1", link=MORTA)
+    guardar(store, project, descricao=PEDIDO + " rolo")
+    r, calls = pesquisar(pesquisador_local(store, project))
+    assert [x["referencia"] for x in r.resultados] == ["PUN-12X2-BL"]
+    assert r.resultados[0]["confianca"] != "alternativa" and calls == [] and len(r.avisos) == 1
+
+
+def test_local_confirmado__o_motor_nao_recebe_as_que_acabaram(store, project):
+    guardar(store, project, referencia="VELHA-1", link=MORTA)
+    pedidos = []
+
+    class Motor(FakeProvider):
+        def complete_json(self, system, user, *a, **k):
+            pedidos.append(user)
+            return super().complete_json(system, user, *a, **k)
+    pesquisador_local(store, project).search_item(Engine(Motor()), PEDIDO)
+    assert pedidos and "VELHA-1" not in "".join(pedidos)
+
+
+@pytest.mark.parametrize("campos, nota", [
+    ({"link": None}, "Sem página da loja para confirmar."),
+    ({"link": "https://outra.pt/p/1"}, "Não foi possível confirmar na loja."),
+    ({"link": "https://www.fornecedor1.pt/p/tubo-pneumatico-pu-8mm"}, "já não mostra esta referência")])
+def test_local_confirmado__sem_confirmacao_fica_como_estava_guardada(store, project, pesquisar, campos, nota):
+    guardar(store, project, **campos)
+    r, calls = pesquisar(pesquisador_local(store, project))
+    top = r.resultados[0]
+    assert nota in top["duvida"] and (top["preco"], top["data"]) == ("3,20 €", "2025-01-02") and calls == []
+
+
+def test_local_confirmado__sem_rede_responde_na_mesma(store, project, pesquisar):
+    def sem_rede(req):
+        raise httpx.ConnectError("sem rede")
+    guardar(store, project)
+    r, _ = pesquisar(pesquisador_local(store, project, httpx.MockTransport(sem_rede)))
+    assert r.encontrado and "Não foi possível confirmar" in r.resultados[0]["duvida"]
+
+
+def test_local_confirmado__loja_lenta_nao_prende_a_resposta(store, project, pesquisar, monkeypatch):
+    monkeypatch.setattr(pesquisa_mod, "LIMITE_CONFIRMAR_S", 0.2)
+    solta = threading.Event()
+
+    def lento(req):
+        solta.wait(5)
+        return httpx.Response(404)
+    guardar(store, project)
+    t0 = time.perf_counter()
+    r, _ = pesquisar(pesquisador_local(store, project, httpx.MockTransport(lento)))
+    assert time.perf_counter() - t0 < 2 and "Não foi possível confirmar" in r.resultados[0]["duvida"]
+    solta.set()
+
+
+def test_local_confirmado__as_que_o_motor_escolhe_tambem_se_confirmam(store, project):
+    """Com "procurar nos sites", o motor recebe as guardadas como fonte e pode devolvê-las."""
+    guardar(store, project, preco="2,90 €")
+    motor = FakeProvider(extraction={"resultados": [{"referencia": "PUN-12X2-BL", "fonte": 1, "confianca": "exato"}]})
+    top = pesquisador_local(store, project).search_item(Engine(motor), PEDIDO, force_web=True).resultados[0]
+    assert top["origem"] == "local" and top["preco"] == "3.20 EUR" and "estava guardado 2,90 €" in top["duvida"]
+    assert "nota" not in top
+    store.db(project.id).delete_reference(store.db(project.id).references()[0]["id"])
+    guardar(store, project, referencia="VELHA-1", link=MORTA)
+    motor.extraction = {"resultados": [{"referencia": "VELHA-1", "fonte": 1, "confianca": "exato"}]}
+    r = pesquisador_local(store, project).search_item(Engine(motor), PEDIDO, force_web=True)
+    assert r.resultados[0]["referencia"] == NAO_ENCONTRADO and "já não existe" in r.resultados[0]["duvida"]
+
+
+@pytest.mark.parametrize("guardado, da_loja, texto, estado", [
+    ("3,20 €", "3.20 EUR", "", "igual"), ("3,20 €/m s/IVA", "3.20", "", "igual"),
+    ("10,00 € s/IVA", "12.30 EUR", "10,00 € s/IVA 12,30 € c/IVA", "igual"),  # a loja mostra os dois
+    ("10,00 €", "12.30 EUR", "12,30 €", "mudou"),
+    ("5,00 €", "4.00 EUR", "antes 5,00 € agora 4,00 €", "mudou"),            # o antigo ainda lá está riscado
+    ("5,00 €", None, "PVP 5,00 €", "igual"), ("5,00 €", None, "inicie sessão", "sem preço"),
+    (None, "4.00 EUR", "", "novo"), (None, None, "", "sem preço"), ("sob consulta", "4.00 EUR", "", "novo")])
+def test_local_confirmado__comparar_preco(guardado, da_loja, texto, estado):
+    assert comparar_preco(guardado, da_loja, texto) == estado
+
+
+# ====================================================================================================================
+# LOGS
+# Registo de erros e métricas: em pastas temporárias, sem rede nem créditos.
+# ====================================================================================================================
+CHAVES = ["sk-ant-api03-AbCdEf123456_xyz-789", "sk-or-v1-0123456789abcdef0123", "AIzaSyA1234567890abcdefghijklmnopqrstuv",
+          "AQ.Ab8RN6exemplo1234567", "gsk_AbCdEf1234567890", "Zx9Kq2Lm8Rt4Vb6Nc1Pw3Ys5Hd7Gf0Ja2"]
+
+
+@pytest.fixture
+def registo(tmp_path):
+    """Função que lê o que está no ficheiro (registo.handler: quem escreve nele)."""
+    raiz, art = logging.getLogger(), logging.getLogger("articlab")
+    niveis = raiz.level, art.level
+    h = logs.configurar(tmp_path / "logs")
+
+    def ler() -> str:
+        return (tmp_path / "logs" / "articlab.log").read_text(encoding="utf-8")
+    ler.handler = h
+    yield ler
+    raiz.removeHandler(h)
+    h.close()
+    raiz.setLevel(niveis[0])
+    art.setLevel(niveis[1])
+
+
+def linhas(texto: str, tipo: str) -> list[dict]:
+    """Os campos de cada linha "pesquisa ..." ou "motor ..."."""
+    return [{k: v.strip('"') for k, v in re.findall(r'(\w+)=("[^"]*"|\S+)', l)}
+            for l in texto.splitlines() if re.match(rf"\S+ \S+ \w+ {tipo} id=", l)]
+
+
+def pesquisador_logs(store, project, nivel="medium"):
+    cfg = replace(make_cfg(), nivel=nivel)
+    return Searcher(cfg, store, project.id, ligacoes(), web=WebSearcher(cfg, transport=fake_site_transport()))
+
+
+# ---------------------------------------------------------------------- ficheiro
+def test_logs__o_ficheiro_e_criado_e_roda(tmp_path, registo):
+    h = registo.handler
+    assert (h.maxBytes, h.backupCount) == (5 * 1024 * 1024, 4)  # 5 ficheiros com o atual
+    h.maxBytes = 300
+    for i in range(60):
+        logs.log.info("linha %d", i)
+    nomes = sorted(p.name for p in (tmp_path / "logs").iterdir())
+    assert nomes == ["articlab.log"] + [f"articlab.log.{i}" for i in range(1, 5)]
+    assert "linha 59" in registo()
+
+
+def test_logs__ficheiro_preso_por_outro_programa_nao_perde_linhas(tmp_path, registo, monkeypatch):
+    def preso(*a):
+        raise PermissionError("em uso")
+    monkeypatch.setattr(logs.os, "replace", preso)
+    registo.handler.maxBytes = 100
+    for i in range(10):
+        logs.log.info("linha %d", i)
+    assert registo().count("linha") == 10
+    assert [p.name for p in (tmp_path / "logs").iterdir()] == ["articlab.log"]
+
+
+def test_logs__sem_poder_escrever_o_programa_segue(tmp_path, registo, monkeypatch):
+    (tmp_path / "ocupado").write_text("sou um ficheiro")
+    assert logs.configurar(tmp_path / "ocupado") is None
+    h = registo.handler
+
+    def disco_cheio(*a):
+        raise OSError("disco cheio")
+    monkeypatch.setattr(h, "format", disco_cheio)
+    logs.log.error("perde-se, mas não rebenta")
+
+
+def test_logs__das_bibliotecas_so_passam_avisos(registo):
+    logging.getLogger("httpx").info("HTTP Request: GET https://loja.pt/?q=tubo")
+    logging.getLogger("httpx").warning("aviso")
+    assert "loja.pt" not in registo() and "aviso" in registo()
+
+
+# ---------------------------------------------------------------------- chaves
+@pytest.mark.parametrize("chave", CHAVES)
+def test_logs__chaves_mascaradas_em_todo_o_lado(registo, chave):
+    logs.log.info("texto %s", chave)
+    try:
+        raise ValueError(f"falhou com {chave}")
+    except ValueError:
+        logs.log.error("erro", exc_info=True)
+    # cortado a 80 caracteres a meio da chave: não pode sobrar o início
+    logs.RegistoMetricas().pesquisa(MetricaPesquisa("i", "low", "x" * 60 + " " + chave))
+    t = registo()
+    assert chave not in t and chave[:12] not in t and t.count(logs.OCULTO) >= 3
+
+
+@pytest.mark.parametrize("texto", ["Authorization: Bearer segredo123", "{'x-api-key': 'segredo123'}", "X-Sync-Sig=segredo123",
+                                   "https://a.pt/?key=segredo123&q=1", 'token = "segredo123"', "bearer segredo123"])
+def test_logs__campos_de_autorizacao_mascarados(texto):
+    assert "segredo123" not in logs.mascarar(texto)
+
+
+def test_logs__a_mascara_nao_estraga_materiais_nem_referencias():
+    for t in ("disjuntor 1P 16A curva C 5SY4116-7", "H07V-K 3G2,5 mm2", "gemini-3.5-flash-lite", "PUN-12X2-BL",
+              "motor id=3f9a1b2c modelo=claude-opus-5-5 tin=5120 tout=310"):
+        assert logs.mascarar(t) == t
+
+
+# ---------------------------------------------------------------------- exceções
+@pytest.fixture
+def ganchos(monkeypatch):
+    monkeypatch.setattr(sys, "excepthook", lambda *a: None)
+    monkeypatch.setattr(threading, "excepthook", lambda a: None)
+    logs.apanhar_excecoes()
+
+
+def test_logs__excecao_nao_tratada_registada(registo, ganchos):
+    try:
+        raise RuntimeError("rebentou " + "y" * 500)
+    except RuntimeError:
+        sys.excepthook(*sys.exc_info())
+    t = registo()
+    assert "CRITICAL exceção não tratada" in t and "RuntimeError: rebentou" in t and "test_articlab.py" in t
+    assert "y" * 200 not in t  # mensagem cortada
+
+
+def test_logs__excecao_numa_thread_registada(registo, ganchos):
+    def mau():
+        raise KeyError("na thread")
+    t = threading.Thread(target=mau, name="leitura")
+    t.start()
+    t.join()
+    assert "na thread leitura" in registo() and "KeyError" in registo()
+
+
+def test_logs__excecoes_do_qt_registadas(tmp_path):
+    """Numa QThread, num clique e no Worker. Em subprocesso: o Qt usa o excepthook verdadeiro."""
+    codigo = """
+import sys
+from pathlib import Path
+from PySide6.QtCore import QCoreApplication, QThread, QTimer
+from app.infra import logs
+from app.ui.worker import Worker
+logs.configurar(Path(sys.argv[1])); logs.apanhar_excecoes()
+app = QCoreApplication([])
+class T(QThread):
+    def run(self): raise RuntimeError("numa QThread")
+def clique(): raise RuntimeError("num clique")
+def tarefa(w): raise RuntimeError("no Worker")
+t, w = T(), Worker(tarefa)
+QTimer.singleShot(0, clique); t.start(); w.start()
+QTimer.singleShot(500, app.quit); app.exec(); t.wait(); w.wait()
+"""
+    r = subprocess.run([sys.executable, "-B", "-c", codigo, str(tmp_path)], cwd=RAIZ, capture_output=True, text=True,
+                       timeout=60, env={**os.environ, "QT_QPA_PLATFORM": "offscreen"})
+    t = (tmp_path / "articlab.log").read_text(encoding="utf-8")
+    for onde in ("numa QThread", "num clique", "no Worker"):
+        assert f"RuntimeError: {onde}" in t, r.stderr
+
+
+def test_logs__mensagens_dos_motores_nao_se_registam(registo):
+    mensagem = " ".join(["texto do pedido", "repetido"])  # montada: o rasto mostra as linhas do código
+    try:
+        try:
+            raise ValueError("causa")
+        except ValueError as e:
+            raise LLMError(mensagem) from e
+    except LLMError:
+        logs.log.error("falhou", exc_info=True)
+    assert mensagem not in registo() and "LLMError" in registo() and "ValueError: causa" in registo()
+
+
+# ---------------------------------------------------------------------- linha resumo
+def test_logs__resumo_da_pesquisa(registo, store, project):
+    r = pesquisador_logs(store, project).search_item(Engine(FakeProvider(cost=0.01)), "tubo pneumático\n1/2 " + "z" * 100)
+    (l,) = linhas(registo(), "pesquisa")
+    assert list(l) == ["id", "nivel", "material", "total", "motor", "web", "modelo", "fallback", "falhou", "tin", "tout",
+                       "custo", "fontes", "resultado"]
+    assert re.fullmatch(r"[0-9a-f]{8}", l["id"]) and l["nivel"] == "medium"
+    assert l["material"].startswith("tubo pneumático 1/2 zz") and len(l["material"]) == 80
+    assert (l["tin"], l["tout"], l["custo"]) == ("200", "100", "0.020000")  # 2 pedidos ao motor
+    assert l["modelo"] == r.modelo and l["fallback"] == "não" and int(l["fontes"]) > 0
+    assert l["resultado"] == r.resultados[0]["confianca"].split()[0]
+    total, motor, web = (float(l[k][:-1]) for k in ("total", "motor", "web"))
+    assert abs(total - motor - web) <= 0.02
+    assert "3,20" not in registo() and "Tubo PU" not in registo()  # nem respostas nem páginas
+
+
+def test_logs__resumo_com_o_outro_motor_e_com_falha(registo, store, project):
+    s = pesquisador_logs(store, project, "low")
+    s.search_item(Engine(FakeProvider(fail=True), FakeProvider("openai", "B"), fallback=True), "tubo 12 mm")
+    s.search_item(Engine(FakeProvider(fail=True)), "tubo 12 mm")
+    s.search_item(Engine(FakeProvider(fail=True)), "tubo 12 mm", recuperar=False)
+    a, b, c = linhas(registo(), "pesquisa")
+    assert a["fallback"] == "sim" and a["falhou"] == "não" and a["resultado"] != "erro"
+    assert b["falhou"] == "sim" and b["resultado"] != "erro" and b["tin"] == "-"  # lido das páginas, sem motor
+    assert c["falhou"] == "sim" and c["resultado"] == "erro"
+    assert len({a["id"], b["id"], c["id"]}) == 3
+
+
+def test_logs__resumo_sem_motor_da_base_local_e_de_uma_excecao(registo, store, project, monkeypatch):
+    s = pesquisador_logs(store, project)
+    s.search_without_engine("tubo pneumático 12 mm")
+    store.db(project.id).save_reference({"referencia": "ABC-123", "descricao": "tubo azul"})
+    s.search_item(Engine(FakeProvider()), "ABC-123")
+    monkeypatch.setattr(s, "local_candidates", lambda p: 1 / 0)
+    with pytest.raises(ZeroDivisionError):
+        s.search_without_engine("tubo")
+    sem, local, erro = linhas(registo(), "pesquisa")
+    assert sem["modelo"] == "-" and sem["motor"] == "0.00s"
+    assert local["modelo"] == "-" and local["resultado"] == "exato" and local["fontes"] == "1"
+    assert erro["resultado"] == "erro"
+
+
+# ---------------------------------------------------------------------- pedidos aos motores
+def compat(responder, **cfg):
+    return OpenAICompatProvider(OpenAIConfig(nome="X", base_url="https://x.pt/v1", modelo="principal", **cfg), "segredo-1",
+                                transport=httpx.MockTransport(responder), metricas=logs.RegistoMetricas())
+
+
+def test_logs__uma_linha_por_tentativa_com_o_id_da_pesquisa(registo, monkeypatch):
+    import app.llm.openai_compat as oc
+    monkeypatch.setattr(oc, "ESPERAS_COM_RESERVA_S", (0.0,))
+    monkeypatch.setattr(oc, "_CHEIO", {})
+
+    def responder(req):
+        if b"principal" in req.content:
+            return httpx.Response(503, text="corpo do erro")
+        return httpx.Response(200, json={"choices": [{"message": {"content": '{"ok": "resposta secreta"}'}}],
+                                         "usage": {"prompt_tokens": 7, "completion_tokens": 3}})
+    with logs.RegistoMetricas().em_pesquisa() as pid:
+        compat(responder, modelo_reserva="reserva").complete_json("s", "pedido secreto", {})
+    ls = linhas(registo(), "motor")
+    assert [(l["modelo"], l["erro"], l["http"], l["tin"], l["tout"]) for l in ls] == [
+        ("principal", "Sobrecarga", "503", "-", "-"), ("principal", "Sobrecarga", "503", "-", "-"),
+        ("reserva", "-", "200", "7", "3")]
+    assert {l["id"] for l in ls} == {pid}
+    for x in ("secret", "corpo do erro", "segredo-1"):
+        assert x not in registo()
+
+
+def test_logs__falta_de_ligacao_e_resposta_ilegivel(registo):
+    def sem_rede(req):
+        raise httpx.ConnectError("sem rede")
+    with pytest.raises(LLMError):
+        compat(sem_rede).complete_json("s", "u", {})
+    with pytest.raises(LLMError):
+        compat(lambda req: httpx.Response(200, json={"choices": [{"message": {"content": "conversa"}}]})).complete_json(
+            "s", "u", {})
+    a, b = linhas(registo(), "motor")
+    assert (a["erro"], a["http"]) == ("ConnectError", "-") and b["http"] == "200"
+    assert "não traz o JSON pedido" in registo() and "conversa" not in registo()
+
+
+def claude(criar):
+    api = SimpleNamespace(messages=SimpleNamespace(create=criar))
+    return ClaudeProvider(ClaudeConfig(modelo="claude-x"), None, client=api, metricas=logs.RegistoMetricas())
+
+
+def test_logs__pedidos_ao_claude(registo):
+    import anthropic
+
+    def resposta(texto, paragem="end_turn"):
+        return SimpleNamespace(stop_reason=paragem, model="claude-x", content=[SimpleNamespace(type="text", text=texto)],
+                               usage=SimpleNamespace(input_tokens=11, output_tokens=4))
+
+    def limite(**k):
+        raise anthropic.RateLimitError("detalhe", body=None, response=httpx.Response(
+            429, request=httpx.Request("POST", "https://x.pt")))
+    claude(lambda **k: resposta('{"ok": 1}')).complete_json("s", "u", {})
+    for criar in (limite, lambda **k: resposta("", "refusal"), lambda **k: resposta("conversa")):
+        with pytest.raises(LLMError):
+            claude(criar).complete_json("s", "u", {})
+    assert [(l["erro"], l["http"], l["tin"]) for l in linhas(registo(), "motor")] == [
+        ("-", "200", "11"), ("RateLimitError", "429", "-"), ("refusal", "200", "11"), ("RespostaIlegivel", "200", "11")]
+
+
+def test_logs__sem_chave_nao_conta_como_pedido(registo):
+    with pytest.raises(LLMError):
+        ClaudeProvider(ClaudeConfig(), None, metricas=logs.RegistoMetricas()).complete_json("s", "u", {})
+    assert linhas(registo(), "motor") == []
+
+
+def test_logs__main_configura_o_registo_antes_da_janela_e_so_na_primeira():
+    txt = (RAIZ / "main.py").read_text(encoding="utf-8")
+    assert txt.index("instancia.arrancar()") < txt.index("logs.configurar(") < txt.index("from app.ui import theme")
+    assert "logs.apanhar_excecoes()" in txt
+
+
+# ====================================================================================================================
+# MOTOR_FALHA
+# O motor falha a meio da pesquisa: os resultados leem-se das páginas, sem ele.
+# ====================================================================================================================
+class FalhaAAnalisar(FakeProvider):
+    """Propõe os termos, mas falha na análise (ex: acabou a quota entre os dois pedidos)."""
+
+    def complete_json(self, system, user, schema, *a, **k):
+        if "resultados" in schema["properties"]:
+            raise LLMError("Falso: limite de pedidos atingido.")
+        return super().complete_json(system, user, schema, *a, **k)
+
+
+def pesquisador_falha(store, project, nivel="medium", log=None):
+    cfg = replace(make_cfg(), nivel=nivel)
+    return Searcher(cfg, store, project.id, ligacoes(), web=WebSearcher(cfg, transport=fake_site_transport(log)))
+
+
+@pytest.mark.parametrize("nivel", ["low", "medium", "high"])
+@pytest.mark.parametrize("motor", [FakeProvider(fail=True), FalhaAAnalisar()])
+def test_motor_falha__da_o_que_as_paginas_mostram(store, project, nivel, motor):
+    log = []
+    r = pesquisador_falha(store, project, nivel, log).search_item(Engine(motor), "tubo pneumático 12 mm", 3)
+    top = r.resultados[0]
+    assert (top["referencia"], top["marca"], top["quantidade"]) == ("PUN-12X2-BL", "Festo", 3)
+    assert top["pedido"] == "tubo pneumático 12 mm" and top["link"] and top["confianca"] != "exato"
+    assert top["motor"] is None and r.motor is None and r.erro is None
+    assert [a for a in r.avisos if a.startswith("O motor falhou: Falso:") and "sem motor" in a and ".." not in a]
+    assert len(log) == len(set(log))  # nenhuma página pedida duas vezes
+    assert "PUN-12X2-BL" in ProjectView._summary(None, r)
+
+
+def test_motor_falha__igual_ao_modo_sem_motor(store, project):
+    a = pesquisador_falha(store, project).search_item(Engine(FakeProvider(fail=True)), "tubo pneumático 12 mm")
+    b = pesquisador_falha(store, project).search_without_engine("tubo pneumático 12 mm")
+    assert a.resultados == b.resultados
+
+
+def test_motor_falha__o_custo_do_que_o_motor_chegou_a_fazer_conta(store, project):
+    assert pesquisador_falha(store, project).search_item(Engine(FalhaAAnalisar(cost=0.02)), "tubo 12 mm").custo_usd == 0.02
+
+
+def test_motor_falha__se_nada_se_encontra_mostra_o_erro_do_motor(store, project):
+    s = pesquisador_falha(store, project)
+    for x in s.search_without_engine("tubo 12 mm").resultados:  # há páginas, mas nenhuma referência que sirva
+        store.db(project.id).reject(x)
+    r = s.search_item(Engine(FakeProvider(fail=True)), "tubo 12 mm")
+    assert r.resultados[0]["referencia"] == NAO_ENCONTRADO and "Erro do motor" in r.resultados[0]["duvida"]
+    assert r.erro and not [a for a in r.avisos if a.startswith("O motor falhou")]
+
+
+def test_motor_falha__se_a_leitura_tambem_rebentar_mostra_o_erro_do_motor(store, project, monkeypatch):
+    s = pesquisador_falha(store, project)
+    monkeypatch.setattr(s, "_sem_motor", lambda *a, **k: 1 / 0)
+    r = s.search_item(Engine(FakeProvider(fail=True)), "tubo 12 mm")
+    assert "falha simulada" in r.erro and not r.encontrado
+
+
+def test_motor_falha__rejeitadas_nao_voltam(store, project):
+    store.db(project.id).reject({"referencia": "PUN-12X2-BL"})
+    r = pesquisador_falha(store, project).search_item(Engine(FakeProvider(fail=True)), "tubo pneumático 12 mm")
+    assert "PUN-12X2-BL" not in [x["referencia"] for x in r.resultados]
+
+
+def test_motor_falha__sem_os_termos_do_motor_usa_as_palavras_das_lojas(store, project):
+    r = pesquisador_falha(store, project).search_item(Engine(FakeProvider(fail=True)), "tubo de 12 milímetros")
+    assert r.consultas == ["tubo de 12 milímetros", "tubo 12mm"]
+
+
+def test_motor_falha__na_comparacao_a_falha_conta_como_erro(store, project):
+    a, b = pesquisador_falha(store, project).compare_item(
+        [Engine(FakeProvider("claude")), Engine(FakeProvider("openai", fail=True))], "tubo pneumático 12 mm")
+    assert a.encontrado and b.erro and not b.encontrado and b.motor == "openai"
+
+
+@pytest.mark.parametrize("nivel, agora, depois", [("high", 1, 0), ("medium", 0, 1)])
+def test_motor_falha__o_catalogo_so_se_completa_uma_vez(store, project, tmp_path, monkeypatch, nivel, agora, depois):
+    monkeypatch.setattr(catalogo_mod, "CATALOGOS_DIR", tmp_path / "catalogos")
+    monkeypatch.setattr(atualizacao_mod, "_CATALOGOS", {})
+    cfg = replace(sonepar_cfg(), nivel=nivel)
+    s = Searcher(cfg, store, project.id, ligacoes(), web=WebSearcher(cfg, transport=sonepar_transport()))
+    vezes, original = [], s.lig.catalogos.completar_agora
+    monkeypatch.setattr(s.lig.catalogos, "completar_agora", lambda *a: (vezes.append(1), original(*a))[1])
+    r = s.search_item(Engine(FakeProvider(fail=True)), "disjuntor 16A curva C")
+    assert r.encontrado and r.motor is None
+    assert (len(vezes), len(s._por_completar)) == (agora, depois)
+
+
+# ====================================================================================================================
+# NIVEIS
+# Níveis de pesquisa LOW, MEDIUM e HIGH: o que mudam no motor, na pesquisa e na janela (sem rede, Qt offscreen).
+# ====================================================================================================================
+DIARIO = {"error": {"code": 429, "message": "You exceeded your current quota. * Quota exceeded for metric: "
+                                            "generate_content_free_tier_requests, limit: 20, model: principal, "
+                                            "description: Generate content requests per day limit exceeded."}}
+
+
+# ---------------------------------------------------------------- configuração
+def test_niveis__nivel_guardado_na_configuracao(tmp_path):
+    f = tmp_path / "c.json"
+    assert Config.load(f).nivel == "medium"
+    cfg = Config(nivel="high")
+    cfg.save(f)
+    assert Config.load(f).nivel == "high"
+    f.write_text(json.dumps({"nivel": "turbo", "claude": {"effort": "low"}}), encoding="utf-8")
+    assert Config.load(f).nivel == "medium"  # valor desconhecido; e o "effort" das versões antigas não estorva
+
+
+# ---------------------------------------------------------------- motores
+@pytest.fixture
+def gemini(monkeypatch):
+    """Cria o motor de um nível com um serviço simulado: responde(modelo) devolve o estado ou a resposta. O 2.º valor
+    é a lista dos pedidos recebidos."""
+    monkeypatch.setattr(oc, "_CHEIO", {})
+    monkeypatch.setattr(oc, "ESPERAS_S", (0.0, 0.0))
+    monkeypatch.setattr(oc, "ESPERAS_COM_RESERVA_S", (0.0,))
+
+    def criar(nivel, responde=lambda m: 200, url=GEMINI, reserva="rapido"):
+        pedidos = []
+
+        def servidor(r):
+            b = json.loads(r.content)
+            pedidos.append(b)
+            x = responde(b["model"])
+            if isinstance(x, httpx.Response):
+                return x
+            return httpx.Response(x, json={"model": b["model"], "choices": [{"message": {"content": '{"ok": true}'}}]})
+        cfg = Config(nivel=nivel, openai=OpenAIConfig("Google Gemini", url, "principal", visao=True,
+                                                      modelo_reserva=reserva))
+        p = make_provider(cfg, "openai", api_key="k")
+        p._transport = httpx.MockTransport(servidor)
+        return p, pedidos
+    return criar
+
+
+def resumo(pedidos):
+    return [(b["model"], b.get("reasoning_effort")) for b in pedidos]
+
+
+@pytest.mark.parametrize("nivel, analise", [("low", ("rapido", "low")), ("medium", ("principal", "medium")),
+                                            ("high", ("principal", "high"))])
+def test_niveis__modelo_e_raciocinio_de_cada_nivel(gemini, nivel, analise):
+    p, pedidos = gemini(nivel)
+    p.complete_json("s", "u", {}, simples=True)   # termos de pesquisa: sempre o modelo rápido
+    p.complete_json("s", "u", {})                 # análise dos resultados
+    assert resumo(pedidos) == [("rapido", "low"), analise]
+    assert pedidos[1]["max_tokens"] == (16000 if nivel == "high" else 8000)  # o raciocínio também conta
+
+
+def test_niveis__fotos_vao_ao_modelo_principal_em_todos_os_niveis(gemini):
+    for nivel in NIVEIS:
+        p, pedidos = gemini(nivel)
+        p.complete_json("s", "u", {}, image=Image(b"x"))
+        assert pedidos[0]["model"] == "principal"
+
+
+def test_niveis__reserva_trabalha_sempre_com_o_raciocinio_minimo(gemini):
+    p, pedidos = gemini("high", lambda m: 503 if m == "principal" else 200)
+    assert p.complete_json("s", "u", {}).modelo == "rapido"
+    assert resumo(pedidos) == [("principal", "high"), ("principal", "high"), ("rapido", "low")]
+
+
+def test_niveis__modelo_rapido_cheio_passa_para_o_principal(gemini):
+    p, pedidos = gemini("low", lambda m: 503 if m == "rapido" else 200)
+    assert p.complete_json("s", "u", {}).modelo == "principal"
+    assert resumo(pedidos)[-1] == ("principal", "low")
+
+
+def test_niveis__sem_reserva_usa_o_principal_em_todos_os_niveis(gemini):
+    for nivel, n in NIVEIS.items():
+        p, pedidos = gemini(nivel, reserva="")
+        p.complete_json("s", "u", {}, simples=True)
+        p.complete_json("s", "u", {})
+        assert resumo(pedidos) == [("principal", "low"), ("principal", n.esforco)]
+
+
+def test_niveis__raciocinio_so_se_pede_ao_gemini_e_so_se_o_modelo_aceitar(gemini):
+    p, pedidos = gemini("high", url="https://api.groq.com/openai/v1")
+    p.complete_json("s", "u", {})
+    assert "reasoning_effort" not in pedidos[0]
+    # modelo do Gemini sem níveis de raciocínio: repete igual, só sem o pedir (mantém o json_schema)
+    respostas = [httpx.Response(400, json={"error": {"message": "reasoning_effort is not supported by this model"}}), 200]
+    p, pedidos = gemini("high", lambda m: respostas.pop(0))
+    assert p.complete_json("s", "u", {}).modelo == "principal"
+    assert resumo(pedidos) == [("principal", "high"), ("principal", None)]
+    assert pedidos[0]["response_format"] == pedidos[1]["response_format"]
+
+
+def test_niveis__limite_diario_do_principal_passa_para_a_reserva(gemini, monkeypatch):
+    """O plano gratuito do Gemini dá 20 pedidos por dia ao modelo principal; a reserva tem um limite à parte."""
+    p, pedidos = gemini("medium", lambda m: httpx.Response(429, json=DIARIO) if m == "principal" else 200)
+    assert p.complete_json("s", "u", {}).modelo == "rapido"
+    agora = time.monotonic()
+    monkeypatch.setattr(oc.time, "monotonic", lambda: agora + 30 * 60)  # meia hora depois ainda nem tenta o principal
+    pedidos.clear()
+    p.complete_json("s", "u", {})
+    assert resumo(pedidos) == [("rapido", "low")]
+
+
+def test_niveis__mensagens_de_limite_sem_alternativa(gemini):
+    p, _ = gemini("medium", lambda m: httpx.Response(429, json=DIARIO), reserva="")
+    with pytest.raises(LLMError, match="gastou os pedidos de hoje do modelo principal.*amanhã"):
+        p.complete_json("s", "u", {})
+    p, _ = gemini("medium", lambda m: httpx.Response(429), reserva="")
+    with pytest.raises(LLMError, match="espere um minuto"):
+        p.complete_json("s", "u", {})
+
+
+def test_niveis__high_espera_mais_do_que_medium_pelo_mesmo_modelo(gemini):
+    def lento(m):
+        if m == "principal":
+            raise httpx.ReadTimeout("sem resposta")
+        return 200
+    p, pedidos = gemini("medium", lento)
+    assert p.limite_s == 30 and p.complete_json("s", "u", {}).modelo == "rapido"
+    pedidos.clear()
+    p.complete_json("s", "u", {})
+    assert resumo(pedidos) == [("rapido", "low")]  # já se sabe que demora mais de 30 s
+    p, pedidos = gemini("high")
+    assert p.limite_s == 90 and p.complete_json("s", "u", {}).modelo == "principal"  # mas pode responder em 90 s
+
+
+def test_niveis__nivel_escolhe_o_esforco_do_claude():
+    vistos = []
+
+    def servidor(req):
+        b = json.loads(req.content)
+        vistos.append((b["output_config"]["effort"], b["max_tokens"]))
+        return httpx2.Response(200, json={
+            "id": "m", "type": "message", "role": "assistant", "model": "claude-opus-5-5", "stop_reason": "end_turn",
+            "content": [{"type": "text", "text": '{"ok": true}'}], "stop_sequence": None,
+            "usage": {"input_tokens": 1, "output_tokens": 1}})
+    client = anthropic.Anthropic(api_key="k", http_client=anthropic.DefaultHttpxClient(
+        transport=httpx2.MockTransport(servidor)))
+    for nivel, n in NIVEIS.items():
+        assert make_provider(Config(nivel=nivel), "claude", api_key="k").esforco == n.esforco == nivel
+        p = ClaudeProvider(ClaudeConfig(), "k", client=client, esforco=n.esforco)
+        p.complete_json("s", "u", {"type": "object"}, simples=True)
+        p.complete_json("s", "u", {"type": "object"})
+    assert vistos == [("low", 8000), ("low", 8000), ("low", 8000), ("medium", 8000), ("low", 8000), ("high", 16000)]
+
+
+# ---------------------------------------------------------------- pesquisa
+def pesquisador_niveis(store, project, nivel, log=None, progress=None):
+    cfg = make_cfg()
+    cfg.nivel = nivel
+    return Searcher(cfg, store, project.id, ligacoes(), web=WebSearcher(cfg, transport=fake_site_transport(log)), progress=progress)
+
+
+def test_niveis__low_faz_um_so_pedido_ao_motor(store, project):
+    prov = FakeProvider()
+    r = pesquisador_niveis(store, project, "low").search_item(Engine(prov), "tubo de 12 milímetros")
+    assert prov.calls == ["extracao"]
+    assert r.consultas == ["tubo de 12 milímetros", "tubo 12mm"]  # as palavras do pedido, como as lojas escrevem
+    for nivel in ("medium", "high"):
+        prov = FakeProvider()
+        r = pesquisador_niveis(store, project, nivel).search_item(Engine(prov), "tubo 12 mm")
+        assert prov.calls == ["consultas", "extracao"] and "tubo PU 1/2" in r.consultas
+
+
+def test_niveis__high_le_o_dobro_das_paginas(store, project, monkeypatch):
+    pedidas = []
+    original = WebSearcher.search
+    monkeypatch.setattr(WebSearcher, "search", lambda self, *a, paginas=None, **k: (
+        pedidas.append(paginas), original(self, *a, paginas=paginas, **k))[1])
+    for nivel in NIVEIS:
+        pesquisador_niveis(store, project, nivel).search_item(Engine(FakeProvider()), "tubo 12 mm")
+    assert pedidas == [2, 2, 4]  # web.paginas_por_site = 2 nestes testes
+
+
+def test_niveis__site_e_motor_trabalham_ao_mesmo_tempo(store, project):
+    """Enquanto o motor prepara os termos, o pedido já está a ser pesquisado no site, e só uma vez."""
+    log, visto = [], threading.Event()
+
+    class Motor(FakeProvider):
+        def complete_json(self, system, user, schema, *a, **k):
+            if "consultas" in schema["properties"]:
+                fim = time.monotonic() + 5
+                while not any("/pesquisa" in u for u in log) and time.monotonic() < fim:
+                    time.sleep(0.005)
+                if any("/pesquisa" in u for u in log):
+                    visto.set()
+            return super().complete_json(system, user, schema, *a, **k)
+    r = pesquisador_niveis(store, project, "medium", log).search_item(Engine(Motor()), "tubo 12 mm")
+    assert visto.is_set() and r.encontrado
+    assert len(log) == len(set(log))  # nenhuma página pedida duas vezes
+
+
+def test_niveis__paginas_lidas_tres_de_cada_vez_e_pela_ordem(monkeypatch):
+    juntas = threading.Barrier(3, timeout=5)
+
+    def ler(self, url, *a, **k):
+        juntas.wait()  # só passa quando houver 3 a ser lidas ao mesmo tempo
+        return Page(url, "a.pt")
+    monkeypatch.setattr(WebSearcher, "fetch_page", ler)
+    w = WebSearcher(make_cfg(), transport=fake_site_transport())
+    urls = [f"https://a.pt/{i}" for i in range(6)]
+    assert [p.url for p in w.ler_paginas(urls)] == urls
+
+
+@pytest.fixture
+def sonepar(store, project, tmp_path, monkeypatch):
+    monkeypatch.setattr(catalogo_mod, "CATALOGOS_DIR", tmp_path / "catalogos")
+    monkeypatch.setattr(atualizacao_mod, "_CATALOGOS", {})
+    log = []
+
+    def criar(nivel):
+        cfg = sonepar_cfg()
+        cfg.nivel = nivel
+        return Searcher(cfg, store, project.id, ligacoes(), web=WebSearcher(cfg, transport=sonepar_transport(log)))
+    return criar, lambda: any(p.startswith("/produtos/w02/01/01") and "_" not in p for p in log)
+
+
+def test_niveis__catalogo_completa_se_depois_de_responder_exceto_em_high(sonepar):
+    criar, leu_listagem = sonepar
+    nada = Engine(FakeProvider(extraction={"resultados": []}))
+    s = criar("medium")
+    s.search_item(nada, "disjuntor 16A curva C")
+    assert not leu_listagem()
+    parar = threading.Event()
+    parar.set()
+    s.completar_catalogo(parar)  # começou outra pesquisa: não lê nada
+    assert not leu_listagem()
+    s.completar_catalogo(threading.Event())
+    assert leu_listagem()
+
+
+def test_niveis__high_completa_o_catalogo_antes_de_responder(sonepar):
+    criar, leu_listagem = sonepar
+    criar("high").search_item(Engine(FakeProvider(extraction={"resultados": []})), "disjuntor 16A curva C")
+    assert leu_listagem()
+
+
+# ---------------------------------------------------------------- janela
+@pytest.fixture
+def janela_niveis(store, monkeypatch):
+    QApplication.instance() or QApplication([])
+    monkeypatch.setattr(MainWindow, "current_engine", lambda self: Engine(FakeProvider("openai", "Gemini")))
+    monkeypatch.setattr(ProjectView, "_shared_web", lambda self: WebSearcher(self.cfg, transport=fake_site_transport()))
+    w = nova_janela(make_cfg(), store)
+    a, b = store.create("Obra A"), store.create("Obra B")
+    w.reload_projects(a.id)
+    w.reload_projects(b.id)
+    yield w
+    w.close()
+    w.deleteLater()
+    QApplication.processEvents()
+
+
+def marcado(v) -> list[str]:
+    return [n for n, b in v.nivel.botoes.items() if b.isChecked()]
+
+
+def test_niveis__botao_muda_o_nivel_em_todo_o_programa(janela_niveis, tmp_path):
+    vistas = list(janela_niveis.views.values())
+    assert len(vistas) == 2 and [marcado(v) for v in vistas] == [["medium"], ["medium"]]
+    vistas[0].nivel.botoes["low"].click()
+    assert janela_niveis.cfg.nivel == "low" and [marcado(v) for v in vistas] == [["low"], ["low"]]
+    assert json.loads((tmp_path / "config.json").read_text(encoding="utf-8"))["nivel"] == "low"  # fica guardado
+    assert janela_niveis.statusBar().currentMessage().startswith("LOW: a mais rápida")  # diz o que muda
+    janela_niveis.a_niveis["high"].trigger()  # também pelo menu Pesquisa > Nível de pesquisa
+    assert janela_niveis.cfg.nivel == "high" and [marcado(v) for v in vistas] == [["high"], ["high"]]
+    assert janela_niveis.a_niveis["high"].isChecked() and not janela_niveis.a_niveis["low"].isChecked()
+
+
+def test_niveis__nivel_nao_muda_a_meio_de_uma_pesquisa(janela_niveis):
+    v = janela_niveis.vista()
+    v.busy(True)
+    assert not v.nivel.isEnabled() and not any(a.isEnabled() for a in janela_niveis.a_niveis.values())
+    v.busy(False)
+    assert v.nivel.isEnabled() and all(a.isEnabled() for a in janela_niveis.a_niveis.values())
+
+
+def test_niveis__resultados_mostram_nivel_tempo_e_modelo(janela_niveis, monkeypatch):
+    completou = threading.Event()
+    monkeypatch.setattr(Searcher, "completar_catalogo", lambda self, parar: completou.set())
+    v = janela_niveis.vista()
+    v.nivel.botoes["low"].click()
+    v.input.setText("tubo 12 mm")
+    v.send()
+    fim = time.monotonic() + 15
+    while v.worker.isRunning() and time.monotonic() < fim:
+        QApplication.processEvents()
+        time.sleep(0.01)
+    QApplication.processEvents()
+    assert re.fullmatch(r"Resultados  ·  LOW  ·  \d+\.\d s", v.t_main.header.text())
+    assert "Modelo: openai-teste" in v.t_main.header.toolTip()
+    assert completou.wait(5)  # com os resultados à vista, completa o catálogo em segundo plano
+    v._run(lambda wk: None, lambda r: None)
+    assert v._parar_catalogo is not None
+    while v.worker.isRunning():
+        QApplication.processEvents()
+
+
+def test_niveis__textos_dos_niveis_seguem_as_regras():
+    for n in NIVEIS.values():
+        for t in (n.nome, n.resumo, n.descricao):
+            assert "—" not in t and not re.search(r"\b(IA|Agente)\b", t), t
+
+
+# ====================================================================================================================
+# PESQUISA_GUIADA
+# Pesquisa guiada: tipos, materiais, medidas/requisitos/marca em caixas de seleção.
+# ====================================================================================================================
+# ---------------------------------------------------------------- dados
+def test_pesquisa_guiada__every_material_has_type_sections_and_unique_options():
+    assert {f.tipo for f in FAMILIAS} == {ELETRICO, AUTOMACAO, PNEUMATICO}
+    for f in FAMILIAS:
+        assert f.grupos and all(g.secao in (MEDIDAS, REQUISITOS, MARCA) and g.opcoes for g in f.grupos)
+        assert len({g.nome for g in f.grupos}) == len(f.grupos)
+        for g in f.grupos:
+            assert len(set(g.opcoes)) == len(g.opcoes)
+            assert not any("—" in o for o in g.opcoes)  # estilo dos textos
+
+
+def test_pesquisa_guiada__compose_one_search_per_combination_in_shop_order():
+    d = familia("Disjuntor")
+    esc = {"Polos": ["1P"], "Corrente": ["16A", "20A"], "Curva": ["curva C"], "Marca": ["ABB"]}
+    assert compor(d, esc) == ["disjuntor 1P 16A curva C ABB", "disjuntor 1P 20A curva C ABB"]
+    assert compor(d, {}, "Hager") == ["disjuntor Hager"]
+    assert total(d, esc) == 2
+    assert compor_livre("tomada schuko", ["Efapel", "Legrand"]) == ["tomada schuko Efapel", "tomada schuko Legrand"]
+    assert compor_livre("", ["Efapel"]) == []
+    assert [f.nome for f in familias_dos_tipos([PNEUMATICO])][:2] == ["Tubo pneumático", "Racor pneumático"]
+
+
+def test_pesquisa_guiada__composed_text_is_understood_by_the_index():
+    q = compor(familia("Diferencial"), {"Polos": ["2P"], "Corrente": ["40A"], "Sensibilidade": ["30mA"],
+                                        "Tipo": ["tipo A"]})[0]
+    assert simplify_query(q) == q  # nada se perde na simplificação ("tipo A" incluído)
+    certo = set(tokens("Interruptor diferencial 2p, tipo A, 40 A 30 mA"))
+    errado = set(tokens("Interruptor diferencial 2p, tipo AC, 40 A 30 mA"))
+    assert pontuar(tokens(q), certo, False) == 1.0 > pontuar(tokens(q), errado, False)
+
+
+# ---------------------------------------------------------------- painel
+def test_pesquisa_guiada__panel_types_filter_materials_and_sections(qapp):
+    p = PainelGuiado()
+    assert all(c.isChecked() for c in p.caixas_tipo.values())
+    p.caixas_tipo[ELETRICO].setChecked(False)
+    assert not p.caixas_tipo[TODOS].isChecked() and not p.botoes["Disjuntor"].isVisibleTo(p)
+    assert p.botoes["Cilindro pneumático"].isVisibleTo(p)
+    p.caixas_tipo[TODOS].setChecked(True)
+    assert all(c.isChecked() for c in p.caixas_tipo.values()) and p.botoes["Disjuntor"].isVisibleTo(p)
+
+    p.escolher_familia("Disjuntor")
+    p.caixa("Polos", "1P").setChecked(True)
+    p.caixa("Corrente", "16A").setChecked(True)
+    p.caixa("Corrente", "20A").setChecked(True)
+    p.caixa("Curva", "curva C").setChecked(True)
+    assert p.pesquisas() == ["disjuntor 1P 16A curva C", "disjuntor 1P 20A curva C"]
+    p.atualizar_resumo("")
+    assert p.resumo.text().startswith("Vai pesquisar 2 materiais")
+    p.caixas_tipo[ELETRICO].setChecked(False)  # o material escolhido sai dos tipos marcados
+    assert p.familia_atual() is None
+    p.limpar()
+    assert all(c.isChecked() for c in p.caixas_tipo.values()) and p.familia_atual() is None
+    p.deleteLater()
+
+
+def test_pesquisa_guiada__panel_brands_join_free_text_and_limit(qapp):
+    p = PainelGuiado()
+    assert p.caixa_marca_livre("Festo") is not None  # sem material: marcas de todos os tipos marcados
+    p.caixa_marca_livre("Festo").setChecked(True)
+    assert not p.tem_escolhas("") and p.tem_escolhas("cilindro 32mm")
+    assert p.pesquisas("cilindro 32mm") == ["cilindro 32mm Festo"]
+    p.escolher_familia("Disjuntor")
+    for c in ("6A", "10A", "16A", "20A", "25A", "32A", "40A"):
+        p.caixa("Corrente", c).setChecked(True)
+    p.caixa("Polos", "1P").setChecked(True)
+    p.caixa("Polos", "2P").setChecked(True)
+    assert p.n_pesquisas() == 14 > MAX_PESQUISAS
+    p.atualizar_resumo("")
+    assert "máximo" in p.resumo.text()
+    p.deleteLater()
+
+
+def test_pesquisa_guiada__every_brand_in_the_panel_is_recognized_by_the_index():
+    from app.dominio.medidas import chave_marca, MARCAS_COMUNS
+    from app.ui.familias import MARCAS_POR_TIPO
+    marcas = {m for f in FAMILIAS for g in f.grupos if g.secao == MARCA for m in g.opcoes}
+    marcas |= {m for v in MARCAS_POR_TIPO.values() for m in v}
+    assert {m for m in marcas if chave_marca(m) not in MARCAS_COMUNS} == set()
+
+
+def test_pesquisa_guiada__named_brand_pushes_other_brands_down(tmp_path):
+    from app.dados.catalogo_db import Catalogo
+    from app.dominio.modelos import EntradaCatalogo
+    cat = Catalogo("loja.teste", tmp_path)
+    cat.substituir([EntradaCatalogo("https://x/a_1", "contactor 3P 9A 24VDC", "1", marca="Hager"),
+                    EntradaCatalogo("https://x/b_2", "contactor TeSys D 3P 9A 24VDC", "2", marca="Schneider Electric")])
+    top = cat.pesquisar("contactor 9A 24V DC Schneider")
+    assert top[0]["codigo_loja"] == "2" and top[1]["score"] < top[0]["score"] / 2
+    assert cat.pesquisar("contactor 9A 24V DC")[0]["score"] == 1.0  # sem marca pedida, nada muda
+    cat.close()
+
+
+def test_pesquisa_guiada__unknown_brand_is_neutral_not_punished(tmp_path):
+    from app.dados.catalogo_db import Catalogo
+    from app.dominio.modelos import EntradaCatalogo
+    cat = Catalogo("loja.teste", tmp_path)
+    cat.substituir([EntradaCatalogo("https://x/a_1", "mcn116 disj 6ka 1p 16a curva c", "1"),     # marca por saber
+                    EntradaCatalogo("https://x/b_2", "Disjuntor 16 A, curva C, 1p", "2", marca="ABB")])
+    top = cat.pesquisar("disjuntor 1P 16A curva C Hager")
+    assert top[0]["codigo_loja"] == "1" and 0.8 < top[0]["score"] < 1.0  # pode ser Hager: fica à frente do ABB
+    cat.close()
+
+
+def test_pesquisa_guiada__portuguese_vcc_vca_are_dc_ac():
+    assert pontuar(tokens("contactor 9A 24V DC"), set(tokens("contactor tesys 9a 24vcc"))) == 1.0
+    assert pontuar(tokens("bobina 230V AC"), set(tokens("bobina 230Vca"))) == 1.0
+
+
+# ====================================================================================================================
+# ROBUSTEZ
+# Eficiência e robustez: repetição em falhas de rede, memória de páginas, isolamento de erros.
+# ====================================================================================================================
+def _flaky(falhas: int, erro=httpx.ConnectError):
+    estado = {"n": 0}
+    base = fake_site_transport()
+
+    def handler(req):
+        if req.url.path == "/pesquisa" and estado["n"] < falhas:
+            estado["n"] += 1
+            if erro == 502:
+                return httpx.Response(502)
+            raise erro("rede em baixo", request=req)
+        return base.handle_request(req)
+    return httpx.MockTransport(handler), estado
+
+
+def test_robustez__retries_transient_network_errors():
+    for erro in (httpx.ConnectError, httpx.ReadTimeout, 502):
+        transport, estado = _flaky(2, erro)
+        w = WebSearcher(make_cfg(), transport=transport)
+        page, items = w.search_site(make_cfg().sites[0], "tubo")
+        assert page is not None and items and estado["n"] == 2  # duas falhas, à terceira funciona
+
+
+def test_robustez__network_failure_is_not_cached():
+    transport, estado = _flaky(99)
+    w = WebSearcher(make_cfg(), transport=transport)
+    page, _ = w.search_site(make_cfg().sites[0], "tubo")
+    assert page is None
+    estado["n"] = 99 * 2  # a rede voltou
+    page, items = w.search_site(make_cfg().sites[0], "tubo")
+    assert page is not None and items  # tentou outra vez em vez de usar a falha guardada
+
+
+def test_robustez__pages_are_reused_between_searches():
+    log = []
+    w = WebSearcher(make_cfg(), transport=fake_site_transport(log))
+    w.search(["tubo pneumático 12 mm"], pedido="tubo pneumático 12 mm")
+    n = len(log)
+    w.search(["tubo pneumático 12 mm"], pedido="tubo pneumático 12 mm")
+    assert n > 0 and len(log) == n  # a segunda pesquisa não fez pedidos novos
+
+
+def test_robustez__one_broken_site_does_not_break_the_others():
+    cfg = make_cfg()
+    from app.dominio.modelos import Site
+    cfg.sites.append(Site("fabricante2.com", "https://fabricante2.com/s?q={q}"))
+    w = WebSearcher(cfg, transport=fake_site_transport())
+    pages = w.search(["tubo pneumático 12 mm"], pedido="tubo pneumático 12 mm")
+    assert any(p.domain == "fornecedor1.pt" for p in pages)
+    assert any(a.startswith("fabricante2.com:") for a in w.avisos)
+
+
+def test_robustez__brand_without_menu_categories_and_store_code_is_exact():
+    assert _last_brand("Reles Protecção Siemens") == "Siemens"
+    assert _last_brand("Quadros Schneider Electric") == "Schneider Electric"
+    p = Page("https://loja.sonepar.pt/produtos/x_248623", "loja.sonepar.pt",
+             titulo="3RT2936-4EA2 CONTACTOR | Sonepar Portugal",
+             texto="Reles Protecção Siemens - 3RT2936-4EA2 CONTACTOR Ref. fabricante 3RT29364EA2 Ref. Sonepar 248623")
+    r = extract_without_engine([p], "248623")[0]
+    assert r["referencia"] == "3RT2936-4EA2" and r["marca"] == "Siemens" and r["confianca"] == "exato"
+
+
+# ====================================================================================================================
+# SERVICOS
+# Serviços de projetos e de definições: sem janela, com pastas temporárias e peças simuladas.
+# ====================================================================================================================
+class Motor:
+    def __init__(self, motor, pronto):
+        self.motor, self.nome, self.pronto = motor, motor, pronto
+
+    def configured(self):
+        return self.pronto
+
+    def falta(self):
+        return None if self.pronto else "falta a chave da API"
+
+
+def com_motores(cfg, **prontos):
+    s = definicoes(cfg)
+    s.lig = replace(s.lig, novo_motor=lambda c, m: Motor(m, prontos[m]))
+    return s
+
+
+def test_servicos__projetos_criar_mudar_o_nome_e_apagar(tmp_path):
+    ps = Projetos(ProjectStore(tmp_path))
+    p = ps.criar("Obra A")
+    ps.mudar_nome(p.id, "Obra B")
+    assert [x.nome for x in ps.lista()] == ["Obra B"] and ps.obter(p.id).nome == "Obra B"
+    ps.dados(p.id).add_chat("utilizador", "olá")
+    assert ps.dados(p.id).chat_history()[0]["texto"] == "olá"
+    ps.apagar(p.id)
+    assert ps.lista() == [] and not (tmp_path / p.id).exists()
+    ps.fechar()
+
+
+@pytest.mark.parametrize("claude, openai, fallback, ha_motor", [
+    (True, False, False, True), (False, True, True, True), (False, True, False, False), (False, False, True, False)])
+def test_servicos__motor_a_usar(claude, openai, fallback, ha_motor):
+    m = com_motores(Config(fallback=fallback), claude=claude, openai=openai).motor_a_usar("claude")
+    assert (m is not None) == ha_motor
+    if m:
+        assert m.motor == "claude" and m.fallback == fallback
+
+
+def test_servicos__motores_prontos_e_em_falta():
+    s = com_motores(Config(), claude=False, openai=True)
+    assert [m.motor for m in s.motores_prontos()] == ["openai"]
+    assert s.motores_em_falta() == "Claude: falta a chave da API"
+
+
+def test_servicos__testar_um_site_usa_so_esse_site_e_fecha_o_leitor():
+    visto = []
+
+    class Leitor:
+        def __init__(self, cfg):
+            visto.append([x.domain for x in cfg.sites])
+
+        def test_site(self, site):
+            raise OSError("sem rede")
+
+        def close(self):
+            visto.append("fechado")
+
+    cfg = Config(sites=[Site("a.pt"), Site("b.pt")])
+    s = definicoes(cfg)
+    s.lig = replace(s.lig, novo_leitor=Leitor)
+    with pytest.raises(OSError):
+        s.teste_site(cfg, cfg.sites[1])()
+    assert visto == [["b.pt"], "fechado"] and len(cfg.sites) == 2
+
+
+def test_servicos__iniciar_partilha():
+    chamadas = []
+
+    class Partilha:
+        def __init__(self, repositorio, cfg, on_event):
+            chamadas.append((repositorio, cfg.token))
+
+        def start(self):
+            chamadas.append("start")
+
+    cfg = Config()
+    s = definicoes(cfg)
+    assert not s.partilha_ligada()
+    cfg.sync.enabled = True
+    assert not s.partilha_ligada()  # sem token não arranca
+    cfg.sync.token = "teste"
+    assert s.partilha_ligada()
+    s.lig = replace(s.lig, nova_partilha=Partilha)
+    s.iniciar_partilha("repositório", print)
+    assert chamadas == [("repositório", "teste"), "start"]
+
+
+def test_servicos__a_rede_local_so_se_carrega_quando_e_precisa():
+    codigo = ("import sys; from main import definicoes; from app.infra.config import Config; definicoes(Config()); "
+              "print('app.sync.lan' in sys.modules, 'anthropic' in sys.modules)")
+    r = subprocess.run([sys.executable, "-B", "-c", codigo], cwd=RAIZ, capture_output=True, text=True, timeout=60)
+    assert r.stdout.split() == ["False", "False"], r.stderr
+
+
+# ====================================================================================================================
+# TESTE_LIGACAO
+# Definições: "Testar ligação" e "Testar site" não prendem a janela; e o arranque não carrega o SDK do Claude (Qt
+# offscreen).
+# ====================================================================================================================
+class MotorLento:
+    """Só responde quando o teste mandar."""
+    nome = "Google Gemini"
+
+    def __init__(self, resposta):
+        self.resposta, self.responder, self.acabou = resposta, threading.Event(), threading.Event()
+
+    def complete_json(self, *a, **k):
+        self.responder.wait(10)
+        self.acabou.set()
+        if isinstance(self.resposta, Exception):
+            raise self.resposta
+        return self.resposta
+
+
+def ate(condicao, limite_s=5.0) -> bool:
+    fim = time.monotonic() + limite_s
+    while not condicao() and time.monotonic() < fim:
+        QApplication.processEvents()
+        time.sleep(0.01)
+    return condicao()
+
+
+@pytest.fixture
+def testar(qapp, monkeypatch):
+    """Abre as Definições e carrega em "Testar ligação" do Gemini: devolve (definições, botão, motor, mensagens)."""
+    abertos = []
+
+    def carregar(resposta=LLMResult({"ok": True}, "openai", "gemini-3.8-flash", 63.7)):
+        motor, mensagens = MotorLento(resposta), []
+        for tipo in ("information", "warning"):
+            monkeypatch.setattr(QMessageBox, tipo, lambda pai, titulo, texto, t=tipo: mensagens.append((t, texto)))
+        serv = definicoes(Config())
+        serv.lig = replace(serv.lig, novo_motor=lambda cfg, m: motor)
+        d = SettingsDialog(serv)
+        d.show()
+        botao = [b for b in d.findChildren(QPushButton) if b.text() == "Testar ligação"][1]
+        inicio = time.monotonic()
+        botao.click()
+        assert time.monotonic() - inicio < 1  # não ficou à espera da resposta
+        abertos.append((d, motor))
+        return d, botao, motor, mensagens
+
+    yield carregar
+    for d, motor in abertos:
+        motor.responder.set()
+        d.close()
+        d.deleteLater()
+    QApplication.processEvents()
+
+
+def test_teste_ligacao__a_janela_continua_viva_enquanto_o_servico_nao_responde(testar):
+    d, botao, motor, mensagens = testar()
+    assert not botao.isEnabled()
+    assert ate(lambda: botao.text() == "A testar… 1 s")  # os segundos avançam: a janela está a processar eventos
+    d.o_model.setText("outro-modelo")  # e pode-se continuar a editar
+    assert not mensagens
+    motor.responder.set()
+    assert ate(lambda: mensagens)
+    assert mensagens == [("information", "Google Gemini respondeu em 63.7 s (gemini-3.8-flash).")]
+    assert botao.isEnabled() and botao.text() == "Testar ligação"
+
+
+@pytest.mark.parametrize("erro, texto", [
+    (LLMError("Google Gemini: chave da API inválida ou revogada."),
+     "Falhou: Google Gemini: chave da API inválida ou revogada."),
+    (RuntimeError("inesperado"), "Falhou: RuntimeError: inesperado"),
+])
+def test_teste_ligacao__falha_mostra_o_erro_e_liberta_o_botao(testar, erro, texto):
+    _, botao, motor, mensagens = testar(erro)
+    motor.responder.set()
+    assert ate(lambda: mensagens)
+    assert mensagens == [("warning", texto)]
+    assert botao.isEnabled() and botao.text() == "Testar ligação"
+
+
+def test_teste_ligacao__fechar_as_definicoes_abandona_o_teste(testar):
+    d, _, motor, mensagens = testar()
+    d.reject()
+    motor.responder.set()
+    assert motor.acabou.wait(5)
+    assert not ate(lambda: mensagens, 0.6)  # nenhuma mensagem aparece depois de fechar
+
+
+# ---------------------------------------------------------------- testar site
+class SiteLento:
+    """Faz de WebSearcher: só responde quando o teste mandar."""
+    def __init__(self, resposta):
+        self.resposta, self.responder, self.fechado = resposta, threading.Event(), threading.Event()
+
+    def test_site(self, site):
+        self.responder.wait(10)
+        if isinstance(self.resposta, Exception):
+            raise self.resposta
+        return f"{self.resposta} {site.domain}"
+
+    def close(self):
+        self.fechado.set()
+
+
+@pytest.fixture
+def sites(qapp):
+    """Abre as Definições com dois sites, o 2.º escolhido, e carrega em "Testar site selecionado"."""
+    abertos = []
+
+    def carregar(web):
+        serv = definicoes(Config(sites=[Site("a.pt"), *make_cfg().sites]))
+        serv.lig = replace(serv.lig, novo_leitor=web if callable(web) else lambda cfg: web)
+        d = SettingsDialog(serv, aba=1)
+        d.show()
+        d.sites.setCurrentCell(1, 0)
+        botao = next(b for b in d.findChildren(QPushButton) if b.text() == "Testar site selecionado")
+        inicio = time.monotonic()
+        botao.click()
+        assert time.monotonic() - inicio < 1  # não ficou à espera do site
+        abertos.append((d, web))
+        return d, botao
+
+    yield carregar
+    for d, web in abertos:
+        if isinstance(web, SiteLento):
+            web.responder.set()
+        d.close()
+        d.deleteLater()
+    QApplication.processEvents()
+
+
+def estados(d) -> dict:
+    return {d.sites.item(i, 0).text(): d.sites.item(i, 2).text() for i in range(d.sites.rowCount())}
+
+
+def test_teste_ligacao__site_lento_nao_prende_a_janela(sites):
+    web = SiteLento("OK:")
+    d, botao = sites(web)
+    assert not botao.isEnabled()
+    assert ate(lambda: botao.text() == "A testar… 1 s")
+    assert estados(d) == {"a.pt": "", "fornecedor1.pt": "A testar…"}  # vê-se qual está a ser testado
+    web.responder.set()
+    assert ate(botao.isEnabled)
+    assert botao.text() == "Testar site selecionado"
+    assert estados(d) == {"a.pt": "", "fornecedor1.pt": "OK: fornecedor1.pt"}
+    assert web.fechado.is_set()
+
+
+def test_teste_ligacao__site_com_a_pesquisa_verdadeira(sites):
+    """O WebSearcher verdadeiro (com um site simulado) também funciona fora da janela."""
+    d, botao = sites(lambda cfg: WebSearcher(cfg, transport=fake_site_transport()))
+    assert ate(botao.isEnabled)
+    # a loja simulada só tem tubos, e o teste pergunta por "disjuntor"
+    assert estados(d)["fornecedor1.pt"].startswith("Atenção: a pesquisa responde mas sem produtos para 'disjuntor'")
+
+
+def test_teste_ligacao__lista_alterada_durante_o_teste_do_site(sites):
+    web = SiteLento("OK:")
+    d, botao = sites(web)
+    d.sites.removeRow(0)  # o site em teste passou a ser a 1.ª linha
+    d._add_site("novo.pt", "")
+    web.responder.set()
+    assert ate(botao.isEnabled)
+    assert estados(d) == {"fornecedor1.pt": "OK: fornecedor1.pt", "novo.pt": ""}
+
+
+def test_teste_ligacao__site_removido_durante_o_teste(sites):
+    web = SiteLento("OK:")
+    d, botao = sites(web)
+    d.sites.removeRow(1)
+    web.responder.set()
+    assert ate(botao.isEnabled)
+    assert estados(d) == {"a.pt": ""}
+
+
+def test_teste_ligacao__erro_inesperado_no_site_aparece_no_estado(sites):
+    web = SiteLento(RuntimeError("inesperado"))
+    d, botao = sites(web)
+    web.responder.set()
+    assert ate(botao.isEnabled)
+    assert estados(d)["fornecedor1.pt"] == "Falhou: RuntimeError: inesperado"
+    assert web.fechado.is_set()
+
+
+# ---------------------------------------------------------------- arranque e motor Claude
+def test_teste_ligacao__arranque_nao_carrega_o_sdk_do_claude():
+    """Era quase todo o tempo de arranque, mesmo com outro motor escolhido. Sem chave, também não é preciso."""
+    codigo = ("import sys; import app.ui.main_window; from app.infra.config import Config; "
+              "from app.llm.motor import make_provider; make_provider(Config(), 'claude', api_key='k'); sys.exit('anthropic' in sys.modules)")
+    assert subprocess.run([sys.executable, "-c", codigo], cwd=RAIZ, timeout=60).returncode == 0
+
+
+def test_teste_ligacao__claude_sem_chave_continua_a_explicar_o_que_falta():
+    with pytest.raises(LLMError, match="falta a chave"):
+        ClaudeProvider(ClaudeConfig(), None).complete_json("s", "u", {})
+
+
+# ====================================================================================================================
+# UI
+# Teste da interface (Qt offscreen) com motores e sites simulados.
+# ====================================================================================================================
+def wait(view, timeout=15):
+    end = time.time() + timeout
+    while view.worker and view.worker.isRunning() and time.time() < end:
+        QApplication.processEvents()
+        time.sleep(0.02)
+    for _ in range(20):
+        QApplication.processEvents()
+
+
+@pytest.fixture
+def win(qapp, store, monkeypatch):
+    cfg = make_cfg()
+    claude, other = FakeProvider("claude", "Claude"), FakeProvider("openai", "OpenRouter", vision=False, extraction={
+        "resultados": [{"referencia": "não encontrado", "fonte": 0, "confianca": "não encontrado",
+                        "duvida": "Não encontro."}]})
+    monkeypatch.setattr(MainWindow, "current_engine",
+                        lambda self: Engine(claude if self.engine_box.currentData() == "claude" else other))
+    monkeypatch.setattr(MainWindow, "all_engines", lambda self: [Engine(claude), Engine(other)])
+    monkeypatch.setattr(ProjectView, "_searcher", lambda self, wk: Searcher(
+        self.cfg, self.store, self.project.id, ligacoes(), web=WebSearcher(self.cfg, transport=fake_site_transport()),
+        progress=wk.progress.emit))
+    w = nova_janela(cfg, store)
+    p = store.create("Obra UI")
+    w.reload_projects(p.id)
+    yield w
+    w.close()
+
+
+def test_ui__full_flow(win, store, tmp_path):
+    v = win.views[win.plist.currentItem().data(Qt.UserRole)]
+    assert win.engine_box.count() == 2  # seletor de motor visível com os dois motores
+    assert not v.btn_photo.isEnabled()  # foto só depois de uma pesquisa falhar
+
+    v.input.setText("10 x tubo pneumático 12 mm")
+    v.send()
+    wait(v)
+    assert v.t_main.rows and v.t_main.rows[0]["referencia"] == "PUN-12X2-BL"
+    assert v.t_main.rows[0]["quantidade"] == 10
+    assert "PUN-12X2-BL" in v.chat.toPlainText()
+
+    # validação individual: marcar a checkbox e gravar
+    v.t_main.table.item(0, 0).setCheckState(Qt.Checked)
+    v.validate_checked()
+    assert v.db.references()[0]["referencia"] == "PUN-12X2-BL"
+    assert v.t_main.rows[0]["_estado"] == "validado"
+
+    # filtros
+    v.t_main.f_text.setText("inexistente")
+    assert v.t_main.visible_rows() == []
+    v.t_main.f_text.setText("")
+
+    # rascunhos: item validado sem preço? (tem preço) -> nenhum rascunho
+    v.db.update_reference(v.db.references()[0]["id"], preco=None)
+    v.generate_drafts()
+    assert v.req_list.count() == 1 and "PUN-12X2-BL" in v.req_text.toPlainText()
+
+    # modo comparação: duas tabelas lado a lado
+    v.chk_compare.setChecked(True)
+    v.input.setText("tubo 8 mm")
+    v.send()
+    wait(v)
+    assert not v.t_cmp.isHidden() and v.t_cmp.rows
+    assert "OpenRouter" in v.t_cmp.header.text() or "openai" in v.t_cmp.header.text().lower() or "USD" in v.t_cmp.header.text()
+    v._refresh_comp()
+    assert v.comp_table.rowCount() == 2 and v.stats_table.rowCount() == 2
+
+    # exportação
+    from app.servicos.exportacao import export
+    out = tmp_path / "r.xlsx"
+    export(v.t_main.visible_rows(), out)
+    assert out.exists()
+
+
+def test_ui__photo_button_only_after_failure_and_with_vision(win):
+    v = win.views[win.plist.currentItem().data(Qt.UserRole)]
+    win.engine_box.setCurrentIndex(1)  # motor sem visão, que não encontra nada
+    v.input.setText("peça rara xyz")
+    v.send()
+    wait(v)
+    assert v.last_failed is not None
+    assert not v.btn_photo.isEnabled() and "não suporta imagens" in v.btn_photo.toolTip()
+    win.engine_box.setCurrentIndex(0)  # Claude (com visão)
+    assert v.btn_photo.isEnabled()
+
+
+def test_ui__qt_texts_in_european_portuguese(qapp):
+    from PySide6.QtCore import QCoreApplication, QLibraryInfo, QTranslator
+
+    from app.ui.theme import _PtPt
+    base = QTranslator()
+    assert base.load("qtbase_pt_BR", QLibraryInfo.path(QLibraryInfo.TranslationsPath))
+    tr = _PtPt(base)
+    qapp.installTranslator(tr)
+    try:
+        assert QCoreApplication.translate("QLineEdit", "Delete") == "Eliminar"   # pt_BR diria "Excluir"
+        assert QCoreApplication.translate("QPlatformTheme", "Save") == "Guardar"  # pt_BR diria "Salvar"
+        assert QCoreApplication.translate("QPlatformTheme", "&Yes") == "&Sim"
+        # sem tradução: tem de ficar o texto original, nunca vazio
+        assert QCoreApplication.translate("Qualquer", "Texto sem tradução") == "Texto sem tradução"
+    finally:
+        qapp.removeTranslator(tr)
+
+
+def test_ui__search_without_engine_uses_local_db_and_sites(win, monkeypatch):
+    v = win.views[win.plist.currentItem().data(Qt.UserRole)]
+    monkeypatch.setattr(MainWindow, "current_engine", lambda self: None)
+    monkeypatch.setattr(MainWindow, "missing_engines", lambda self: "Claude: falta a chave da API")
+    v.db.save_reference({"referencia": "PUN-12X2-BL", "marca": "Festo", "fornecedor": "fornecedor1.pt",
+                         "descricao": "Tubo pneumático PU 12 mm azul", "validado": 1})
+    v.input.setText("tubo pneumático PU 12 mm azul")
+    v.send()
+    wait(v)
+    txt = v.chat.toPlainText()
+    assert "Nenhum motor pronto (Claude: falta a chave da API)" in txt and "confirme" in txt
+    assert v.t_main.rows[-1]["referencia"] == "PUN-12X2-BL"  # a base local funciona sem chaves
+    v.input.setText("XYZ-999 inexistente")
+    v.send()
+    wait(v)
+    assert v.t_main.rows[-1]["referencia"] == "não encontrado"
+    assert not v.btn_photo.isEnabled() and "motor com chave" in v.btn_photo.toolTip()
+
+
+def test_ui__gemini_preset_fills_free_model(qapp):
+    from app.infra.config import Config
+    from app.ui.settings_dialog import SettingsDialog
+    d = SettingsDialog(definicoes(Config()))
+    d.o_preset.setCurrentText("Google Gemini (gratuito)")
+    assert d.o_url.text().startswith("https://generativelanguage.googleapis.com/")
+    assert d.o_model.text() == "gemini-3.8-flash" and d.o_vision.isChecked()
+    assert d.o_reserva.text() == "gemini-3.5-flash-lite"
+    assert d.o_pin.value() == 0 and d.o_pout.value() == 0
+    assert "aistudio.google.com/apikey" in d.o_dica.text() and not d.o_dica.isHidden()
+    d.o_preset.setCurrentText("Groq")  # as outras predefinições não mexem no modelo
+    assert d.o_model.text() == "gemini-3.8-flash" and d.o_dica.isHidden()
+    d.deleteLater()
+
+
+def test_ui__settings_pages_scroll_and_fit_screen(qapp):
+    from PySide6.QtGui import QGuiApplication
+    from PySide6.QtWidgets import QScrollArea, QTabWidget
+    from app.infra.config import Config
+    from app.ui.settings_dialog import SettingsDialog
+    d = SettingsDialog(definicoes(Config()))
+    tabs = d.findChild(QTabWidget)
+    assert all(isinstance(tabs.widget(i), QScrollArea) for i in range(tabs.count()))
+    assert d.height() <= QGuiApplication.primaryScreen().availableGeometry().height()
+    d.deleteLater()
+
+
+def test_ui__guided_search_sends_composed_items(win, monkeypatch):
+    v = win.views[win.plist.currentItem().data(Qt.UserRole)]
+    enviados = []
+    monkeypatch.setattr(v, "search", lambda itens: enviados.append(itens))
+    assert v.chk_guiada.isChecked() and v.guiado.isVisibleTo(v)
+    v.guiado.escolher_familia("Disjuntor")
+    v.guiado.caixa("Corrente", "16A").setChecked(True)
+    v.guiado.caixa("Corrente", "20A").setChecked(True)
+    assert v.btn_send.text().strip() == "Pesquisar (2)"
+    v.input.setText("10 x Hager")
+    v.send()
+    assert enviados == [[{"descricao": "disjuntor 16A Hager", "quantidade": 10.0},
+                         {"descricao": "disjuntor 20A Hager", "quantidade": 10.0}]]
+    v.chk_guiada.setChecked(False)  # desligada: volta ao texto livre
+    assert not v.guiado.isVisibleTo(v) and v.btn_send.text().strip() == "Pesquisar"
+    v.input.setText("tomada schuko")
+    v.send()
+    assert enviados[-1] == [{"descricao": "tomada schuko", "quantidade": None}]
+
+
+if __name__ == "__main__":
+    sys.exit(pytest.main(["-q", __file__, *sys.argv[1:]]))

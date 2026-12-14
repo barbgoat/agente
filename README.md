@@ -125,7 +125,7 @@ Os prompts estão em `prompts\*.txt` e são iguais para os dois motores. Pode ed
 ## Módulos (arquitetura)
 
 Cada parte é um módulo independente; a pesquisa só os coordena. Dependências: `ui` usa `servicos`, e ambas usam `dominio`;
-`fontes`, `llm`, `dados` e `sync` cumprem as interfaces de `dominio/portas.py`. O teste `test_dependencias.py` verifica-o.
+`fontes`, `llm`, `dados` e `sync` cumprem as interfaces de `dominio/portas.py`. Os testes da área `dependencias` verificam-no.
 
 | Módulo | Faz |
 |---|---|
@@ -183,17 +183,22 @@ chave, mas é só uma segurança extra. Se não for possível escrever o ficheir
 
 ```powershell
 scripts\correr_testes.bat            # todos
-scripts\correr_testes.bat ui         # só os que têm "ui" no nome
+scripts\correr_testes.bat ui         # só os que têm "ui" no nome (ver as áreas em baixo)
 scripts\correr_testes.bat -x         # para no primeiro erro (aceita opções do pytest)
 ```
 
-337 testes em `scripts\testes`: um ficheiro por fase (`test_fase1…6_*.py`), avisos e motores
-(`test_avisos_motor.py`), robustez (`test_robustez.py`), catálogo e fontes (`test_catalogo_fontes.py`), pesquisa
-guiada (`test_pesquisa_guiada.py`), janela (`test_janela.py`: abre maximizada, F11, menus, nada esmagado em ecrãs
-de portátil), uma só janela de cada vez (`test_instancia_unica.py`), testes de ligação e de
-sites sem prender a janela, arranque rápido (`test_teste_ligacao.py`), níveis de pesquisa (`test_niveis.py`), pasta do programa e camadas (`test_arquitetura.py`), regras de dependência entre camadas (`test_dependencias.py`), serviços de projetos e de definições (`test_servicos.py`), registo de erros e métricas (`test_logs.py`), falha do motor a meio da pesquisa (`test_motor_falha.py`), confirmação do preço, da marca e da descrição
-(`test_confirmacao.py`), referências guardadas confirmadas na loja (`test_local_confirmado.py`) e a
-interface (`test_ui.py`).
+337 testes, todos em `scripts\testes\test_articlab.py`, com os sites e motores falsos que usam. O ficheiro está dividido
+por áreas, e o nome de cada teste começa pela área (`test_<área>__…`), por isso `correr_testes.bat niveis` corre só essa:
+
+| Área | Testa |
+|---|---|
+| `fase1_pesquisa` a `fase6_sync` | Pesquisa, comparação, validação e base de dados, orçamento e emails, fotos, rede local |
+| `catalogo_fontes`, `robustez` | Catálogo e módulo da Sonepar; falhas de rede e memória de páginas |
+| `avisos_motor`, `motor_falha`, `niveis` | Mensagens e limites dos motores; falha a meio da pesquisa; LOW, MEDIUM e HIGH |
+| `confirmacao`, `local_confirmado` | Preço, marca e descrição confirmados na página; referências guardadas confirmadas na loja |
+| `ui`, `janela`, `pesquisa_guiada`, `instancia_unica`, `teste_ligacao` | Interface, ecrãs de portátil, menus, uma só janela, testes de ligação e arranque rápido |
+| `arquitetura`, `dependencias`, `servicos`, `logs` | Camadas e as suas dependências, serviços, registo de erros e métricas |
+
 Usam sites e motores simulados, por isso não gastam créditos nem precisam de rede.
 
 ## Sites testados

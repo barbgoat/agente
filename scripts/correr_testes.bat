@@ -1,5 +1,5 @@
 @echo off
-REM Corre a bateria de testes da app (pasta scripts\testes).
+REM Corre a bateria de testes da app (scripts\testes\test_articlab.py).
 REM Uso:  scripts\correr_testes.bat            -> todos os testes
 REM       scripts\correr_testes.bat ui         -> so os testes com "ui" no nome
 REM       scripts\correr_testes.bat -x         -> para no primeiro erro (aceita opcoes do pytest)
@@ -22,7 +22,7 @@ set PRIMEIRO=%~1
 if not "%PRIMEIRO:~0,1%"=="-" set ARGS=-k %*
 
 :todos
-echo A correr os testes (scripts\testes)...
+echo A correr os testes (scripts\testes\test_articlab.py)...
 ".venv\Scripts\python.exe" -m pytest -q %ARGS%
 set RC=%ERRORLEVEL%
 echo.
