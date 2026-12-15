@@ -4,7 +4,9 @@ Aplica as regras independentemente do motor:
 - links e datasheets só dos domínios permitidos e só se estiverem na fonte citada;
 - código tem de estar escrito na fonte citada, senão o resultado não aparece;
 - "exato" só quando o pedido traz o código e a referência é essa. De uma descrição, por melhor que seja, há quase sempre
-  mais do que uma peça que a cumpre: fica "provável", ou "alternativa" se alguma característica for outra;
+  mais do que uma peça que a cumpre: fica "provável" se todas as medidas pedidas conferem, "a confirmar" se nenhuma
+  contradiz mas falta confirmar alguma, ou "alternativa" se alguma for outra. "a confirmar" dá-o o código, não o motor;
+- o código pedido fica "exato" mesmo que uma medida do pedido o contradiga, mas com um aviso bem visível;
 - referências rejeitadas nunca reaparecem;
 - no máximo N alternativas por material;
 - preço, marca e medidas da descrição têm de estar na página (confirmacao.py);
@@ -17,11 +19,11 @@ from collections.abc import Iterable
 
 from .caracteristicas import comparar, Comparacao
 from .confirmacao import confirmar_descricao, confirmar_marca, confirmar_preco, sem_precos
-from .modelos import NAO_ENCONTRADO, today
+from .modelos import A_CONFIRMAR, NAO_ENCONTRADO, ORDEM_CONFIANCAS, today
 from .texto import codigo_no_pedido, looks_like_code, norm_ref, terms
 from .dominios_web import url_allowed
 
-CONFIANCAS = ("exato", "provável", "alternativa", NAO_ENCONTRADO)
+CONFIANCAS = ("exato", "provável", "alternativa", NAO_ENCONTRADO)  # as que o motor pode propor
 
 EXTRACTION_SCHEMA = {
     "type": "object",
@@ -118,29 +120,66 @@ def variantes_do_codigo(codigo: str, textos: Iterable[str]) -> dict[str, str]:
     return out
 
 
-def _confianca(codigo: str | None, e_este: bool, variante: bool, n_variantes: int, so_codigo: bool, c: Comparacao,
-               proposta: str) -> tuple[str, str | None]:
-    """(confiança, porquê) de uma referência. proposta: a que o motor ou a semelhança lhe dão; aqui só desce, ou passa a
-    "exato" se for o código pedido."""
-    partes = []
-    if c.diferentes:
+def decidir(codigo: str | None, e_este: bool, variante: bool, n_variantes: int, so_codigo: bool, c: Comparacao,
+            proposta: str) -> dict:
+    """A confiança de uma referência e porquê: {"confianca", "duvida", "alerta", "motivo"}. proposta: a que o motor ou a
+    semelhança lhe dão; aqui só desce, ou passa a "exato" se for o código pedido.
+    - "provável": todas as medidas pedidas conferem;
+    - "a confirmar": nenhuma contradiz, mas falta confirmar pelo menos uma (diz qual na dúvida);
+    - "alternativa": pelo menos uma é diferente;
+    - "exato": o código pedido é o deste produto, com medidas por confirmar; se uma medida do pedido o contradisser,
+      continua "exato", com um aviso (alerta): o código ou a medida do pedido pode estar errado."""
+    partes, alerta = [], None
+    if c.diferentes and e_este:
+        alerta = (f"Atenção: o código pedido é o deste produto, mas o pedido diz outra coisa ({'; '.join(c.diferentes)}). "
+                  "O código ou a medida do pedido pode estar errado.")
+        partes.append(alerta)
+    elif c.diferentes:
         partes.append(f"Diferente do pedido: {'; '.join(c.diferentes)}.")
     if c.em_falta and not e_este:
         partes.append(f"Por confirmar: {', '.join(c.em_falta)}.")
     if e_este:
-        conf = "provável" if c.diferentes else "exato"
+        conf = "exato"
+        motivo = "Exato: o código pedido é o deste produto."
     elif variante:
         conf = "alternativa" if n_variantes > 1 or c.diferentes else "provável"
         partes.insert(0, f"O código {codigo} não está completo" + (": há mais do que um que começa assim." if n_variantes > 1 else "."))
+        motivo = (f"O código {codigo} do pedido não está completo"
+                  + ("; há mais do que um que começa assim." if n_variantes > 1 else "; este é o único que começa assim."))
     elif so_codigo:
         conf = "alternativa"
         partes.insert(0, f"Não é o código pedido ({codigo}).")
+        motivo = f"Alternativa: não é o código pedido ({codigo})."
     else:
         conf = "alternativa" if c.diferentes else "provável" if proposta == "exato" else proposta
-    return conf, " ".join(partes) or None
+        motivo = ("Alternativa: o pedido é vago ou o produto é pouco parecido com ele." if conf == "alternativa"
+                  else "Provável: corresponde à descrição do pedido.")
+    if c.diferentes and not e_este:
+        motivo = f"Alternativa: pelo menos uma medida é diferente ({'; '.join(c.diferentes)})."
+    elif conf == "provável" and c.em_falta:
+        conf = A_CONFIRMAR
+        motivo = (f"A confirmar: nenhuma medida contradiz o pedido, mas falta confirmar {', '.join(c.em_falta)} "
+                  "(não está no nome nem na página do produto).")
+    elif conf == "provável":
+        motivo += " Todas as medidas pedidas conferem." if c.medidas else " O pedido não diz medidas para comparar."
+    elif e_este and c.em_falta:
+        motivo += f" Por confirmar: {', '.join(c.em_falta)}."
+    if alerta:
+        motivo += " " + alerta
+    return {"confianca": conf, "duvida": " ".join(partes) or None, "alerta": alerta, "motivo": motivo}
 
 
-_ORDEM = {c: i for i, c in enumerate(CONFIANCAS)}
+def com_processo(r: dict, c: Comparacao, decisao: dict) -> dict:
+    """Junta à linha o que explica o resultado: cada medida (pedido, encontrado, estado), o aviso e porque ficou com esta
+    confiança. Tudo em listas e textos, para ir para JSON com a comparação."""
+    r["medidas"] = [list(m) for m in c.medidas]
+    r["porque"] = decisao["motivo"]
+    if decisao["alerta"]:
+        r["alerta"] = decisao["alerta"]
+    return r
+
+
+_ORDEM = {c: i for i, c in enumerate(ORDEM_CONFIANCAS)}
 
 
 def _s(v) -> str | None:
@@ -267,12 +306,17 @@ def postprocess(raw: list[dict], *, pedido: str, quantidade, sources: list[dict]
         c = _confirmar(r, ref, nref, src, sources)
         provas, nome = ((src.get("texto", ""), local.get("descricao") or "") if local else _provas(nref, src, sources))
         e_este = bool(codigo) and (nref == ncod or (src.get("url") and any(sources[i] is src for i in da_loja)))
-        conf, porque = _confianca(codigo, e_este, nref in variantes, len(variantes), bool(da_loja) or looks_like_code(pedido),
-                                  comparar(pedido, nome or c["descricao"] or "", provas, c["marca"]), conf)
+        comp = comparar(pedido, nome or c["descricao"] or "", provas, c["marca"])
+        decisao = decidir(codigo, e_este, nref in variantes, len(variantes), bool(da_loja) or looks_like_code(pedido),
+                          comp, conf)
+        conf, porque = decisao["confianca"], decisao["duvida"]
         duvida = " ".join(x for x in (porque, duvida) if x) or None
         if conf == "alternativa" or main_taken:  # só um resultado principal; os restantes são alternativas
             if n_alt >= max_alt:
                 continue
+            if conf != "alternativa":
+                decisao = {**decisao, "motivo": "Alternativa: já há um resultado principal para este pedido. "
+                           + decisao["motivo"]}
             conf, n_alt = "alternativa", n_alt + 1
         else:
             main_taken = True
@@ -292,6 +336,7 @@ def postprocess(raw: list[dict], *, pedido: str, quantidade, sources: list[dict]
             "confianca": conf, "duvida": _one_line(duvida, 300), "origem": (src or {}).get("tipo", "web"),
             "verificado": verificado, "motor": motor,
         })
+        com_processo(out[-1], comp, decisao)
     out.sort(key=lambda r: _ORDEM[r["confianca"]])  # o resultado principal primeiro
 
     if not out:
@@ -303,12 +348,14 @@ def postprocess(raw: list[dict], *, pedido: str, quantidade, sources: list[dict]
 
 def candidate(pedido: str, quantidade, ref: str, marca, fornecedor: str, nome: str, link: str,
               datasheet=None, preco=None, score: float = 0.0, origem: str = "web", nota: str = "", estado: str = "",
-              e_este: bool = False) -> dict:
-    """e_este: o código pedido é o deste produto (mesmo que seja o código da loja e não a referência)."""
+              e_este: bool = False, texto: str = "") -> dict:
+    """e_este: o código pedido é o deste produto (mesmo que seja o código da loja e não a referência). texto: o da página
+    do produto, onde se confirmam as medidas que o nome não diz."""
     return {"pedido": pedido, "quantidade": quantidade, "referencia": ref, "marca": marca,
             "fornecedor": fornecedor, "descricao": (nome or "")[:160] or None, "preco": preco,
             "data": today() if preco else None, "datasheet": datasheet, "link": link, "origem": origem,
-            "verificado": True, "motor": None, "_score": score, "_nota": nota, "_estado": estado, "_este": e_este}
+            "verificado": True, "motor": None, "_score": score, "_nota": nota, "_estado": estado, "_este": e_este,
+            "_texto": texto}
 
 
 def rank_candidates(found: list[dict], pedido: str, max_alt: int = 3, rejected: set[str] | None = None) -> list[dict]:
@@ -321,7 +368,7 @@ def rank_candidates(found: list[dict], pedido: str, max_alt: int = 3, rejected: 
     unicos: list[dict] = []
     for r in found:
         r["_este"] = bool(codigo) and (r.get("_este", False) or norm_ref(r["referencia"]) == ncod)
-        r["_comparacao"] = comparar(pedido, r["descricao"] or "", marca=r["marca"])
+        r["_comparacao"] = comparar(pedido, r["descricao"] or "", r.pop("_texto", "") or "", marca=r["marca"])
     for r in sorted(found, key=lambda r: (not r["_este"], bool(r["_comparacao"].diferentes), -r["_score"])):
         n = norm_ref(r["referencia"])
         if n in rejected:
@@ -341,9 +388,13 @@ def rank_candidates(found: list[dict], pedido: str, max_alt: int = 3, rejected: 
         score, nota, este, c = r.pop("_score"), r.pop("_nota", ""), r.pop("_este"), r.pop("_comparacao")
         # uma palavra só ("válvula") é vaga demais para ter uma resposta provável
         proposta = "provável" if score >= 0.75 and n_termos >= 2 else "alternativa"
-        conf, porque = _confianca(codigo, este, norm_ref(r["referencia"]) in variantes, len(variantes),
-                                  ha_este or looks_like_code(pedido), c, proposta)
+        decisao = decidir(codigo, este, norm_ref(r["referencia"]) in variantes, len(variantes),
+                          ha_este or looks_like_code(pedido), c, proposta)
+        conf, porque = decisao["confianca"], decisao["duvida"]
+        if i and conf != "alternativa":
+            decisao = {**decisao, "motivo": "Alternativa: já há um resultado principal para este pedido. " + decisao["motivo"]}
         r["confianca"] = conf if i == 0 else "alternativa"
+        com_processo(r, c, decisao)
         r["duvida"] = " ".join(x for x in (porque, (
             f"Sem motor: {nota or 'lido da página da loja'} (semelhança com o pedido {min(score, 1):.0%}). "
             "Confirme no link se é o material pedido.")) if x)

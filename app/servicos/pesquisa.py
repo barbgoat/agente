@@ -26,11 +26,11 @@ from typing import Callable
 from ..dominio.confirmacao import comparar_preco
 from ..dominio.dominios_web import matching_domain
 from ..dominio.modelos import NAO_ENCONTRADO, OPCAO, Site, today
-from ..dominio.caracteristicas import comparar, palavras_em_falta
+from ..dominio.caracteristicas import comparar, CONFERE, entender, palavras_em_falta
 from ..dominio.texto import as_written, code_norm, codigo_no_pedido, codigos_em, looks_like_code, norm_ref, terms
 from ..dominio.medidas import chave_marca, PENAL_OUTRA_MARCA, simplify_query
-from ..dominio.regras import (candidate, code_in_text, EXTRACTION_SCHEMA, not_found, PHOTO_SCHEMA, postprocess, QUERIES_SCHEMA,
-                              rank_candidates)
+from ..dominio.regras import (candidate, code_in_text, com_processo, decidir, EXTRACTION_SCHEMA, not_found, PHOTO_SCHEMA,
+                              postprocess, QUERIES_SCHEMA, rank_candidates)
 from ..dominio.portas import (Catalogo, Definicoes, Image, LeitorWeb, Ligacoes, LLMError, MetricaPesquisa, Motor,
                               Pagina, Repositorio)
 from ..dominio.niveis import NIVEIS, PAGINAS_EM_PARALELO
@@ -70,6 +70,8 @@ class ItemResult:
     erro: str | None = None
     comparacao_id: str | None = None
     n_opcoes: int = 0  # quantos produtos dos sites correspondem ao pedido, ao todo (as opções)
+    # como se chegou aos resultados: {"entendido": {tipo, marcas, medidas}, "termos": [...], "sites": {domínio: [...]}}
+    processo: dict = field(default_factory=dict)
 
     @property
     def encontrado(self) -> bool:
@@ -90,6 +92,40 @@ class Searcher:
         self.paginas = cfg.web.paginas_por_site * self.nivel.vezes_paginas
         self._por_completar: list[tuple] = []  # (fonte, catálogo, categorias) a completar depois de responder
 
+    # ------------------------------------------------------------------ o processo
+    @staticmethod
+    def _anotar(res: "ItemResult", dominio: str, texto: str) -> None:
+        """Regista o que se fez num site, para se ver depois como se chegou ao resultado."""
+        res.processo.setdefault("sites", {}).setdefault(dominio, []).append(texto)
+
+    def _na_loja(self, res: "ItemResult", consultas: list[str], sites: list[Site], **kw) -> list[Pagina]:
+        """Pesquisa da loja (web.search), registada no processo."""
+        for s in sites:
+            self._anotar(res, s.domain, f"Pesquisa da loja: {'; '.join(consultas)}")
+        return self.web.search(consultas, progress=self.progress, sites=sites, paginas=self.paginas, **kw)
+
+    def _processo(self, res: "ItemResult") -> None:
+        """Completa o processo: o que se entendeu do pedido, os termos e os sites (os não consultados, com o motivo)."""
+        p = res.processo
+        p["pedido"] = res.pedido
+        p["entendido"] = {**entender(res.pedido), "codigo": codigo_no_pedido(res.pedido)}
+        p["termos"] = list(res.consultas)
+        p["motor"] = res.motor or "sem motor"
+        sites = p.setdefault("sites", {})
+        e_codigo = bool(codigo_no_pedido(res.pedido))
+        local = any(r.get("origem") == "local" for r in res.resultados) and not res.consultas
+        for s in self.cfg.sites:
+            if sites.get(s.domain):
+                continue
+            fonte = self.lig.fonte_para(s, self.web)
+            if local:
+                motivo = "a base local já tinha uma referência guardada que serve (confirmada na loja)"
+            elif not fonte.tem_pesquisa and fonte.catalogo_de_codigos != e_codigo:
+                motivo = "só se procura por " + ("palavras, não por código" if e_codigo else "código, não por palavras")
+            else:
+                motivo = "não foi preciso com estes termos"
+            sites[s.domain] = [f"Não consultado: {motivo}."]
+
     # ------------------------------------------------------------------ local
     def local_candidates(self, pedido: str) -> list[dict]:
         rej = self.db.rejected_set()
@@ -108,24 +144,29 @@ class Searcher:
         if codigo or h["score"] < self.cfg.limiar_local:
             return False  # pediu um código e não é este: os sites dizem qual é
         guardado = " ".join(str(h.get(k) or "") for k in ("descricao", "marca", "referencia", "pedido_original"))
-        return self._comparar_local(pedido, h).cumpre and not palavras_em_falta(pedido, guardado)
+        c = self._comparar_local(pedido, h)  # todas as medidas pedidas têm de conferir (os números soltos também)
+        return c.cumpre and all(m[3] == CONFERE for m in c.medidas) and not palavras_em_falta(pedido, guardado)
 
     def _local_results(self, pedido: str, qty, hits: list[dict]) -> list[dict]:
         out = []
         for i, h in enumerate(hits[: 1 + self.cfg.max_alternativas]):
             c = self._comparar_local(pedido, h)
+            # "exato" só se o pedido traz o código desta referência; o resto é tão bom quanto a descrição mostra
+            decisao = decidir(codigo_no_pedido(pedido), bool(h.get("codigo")), False, 0, False, c, "provável")
+            if i:
+                decisao = {**decisao, "confianca": "alternativa",
+                           "motivo": "Alternativa: já há um resultado principal para este pedido. " + decisao["motivo"]}
             duvida = f"Da base local (projeto {h.get('projeto')}, semelhança {h['score']:.0%})."
-            if c.em_falta:
-                duvida += f" Por confirmar: {', '.join(c.em_falta)}."
+            if decisao["duvida"]:
+                duvida += " " + decisao["duvida"]
             out.append({
                 "pedido": pedido, "quantidade": qty, "referencia": h["referencia"], "marca": h.get("marca"),
                 "fornecedor": h.get("fornecedor"), "descricao": h.get("descricao"), "preco": h.get("preco"),
                 "data": h.get("data") if h.get("preco") else None, "datasheet": h.get("datasheet"),
-                # "exato" só se o pedido traz o código desta referência; o resto é tão bom quanto a descrição mostra
-                "link": h.get("link"), "confianca": ("exato" if h.get("codigo") else "provável") if i == 0
-                else "alternativa", "duvida": duvida,
+                "link": h.get("link"), "confianca": decisao["confianca"], "duvida": duvida,
                 "origem": "local", "verificado": True, "motor": None,
             })
+            com_processo(out[-1], c, decisao)
         return out
 
     def _confirmar_na_loja(self, guardadas: list[dict], avisos: list[str]) -> list[dict]:
@@ -185,6 +226,9 @@ class Searcher:
             fortes = [h for h in fortes if h.get("codigo")]
         fortes = fortes[: 1 + self.cfg.max_alternativas]
         vivas = self._confirmar_na_loja(fortes, res.avisos)
+        for h in hits[:5]:
+            self._anotar(res, "base local", f"{h['referencia']} (projeto {h.get('projeto')}, semelhança {h['score']:.0%})"
+                         + (": serve sozinha" if h in fortes else ""))
         if vivas:
             res.resultados = self._local_results(res.pedido, res.quantidade, vivas)
             for r, h in zip(res.resultados, vivas):
@@ -266,6 +310,8 @@ class Searcher:
                 hits = self._por_codigos(cat, pedido)
             else:
                 hits = self._catalog_hits(fonte, cat, termos, limite or self.paginas)
+            self._anotar(res, site.domain, f"Catálogo guardado ({codigo or termos}): "
+                         + (f"{len(hits)} produto(s) parecido(s)" if hits else "nada parecido"))
             if servidos is not None and (not codigo and hits or any(
                     norm_ref(h.get("referencia") or "") == norm_ref(codigo) or h.get("codigo_loja") == codigo
                     for h in hits)):
@@ -292,6 +338,7 @@ class Searcher:
                 self._rejeitadas_noutros(res)
                 if opcoes:
                     self._juntar_opcoes(res)
+                self._processo(res)
                 if not res.encontrado:
                     res.avisos += self._avisos_do_que_nao_se_procura(bool(codigo_no_pedido(pedido)))
                 if not res.erro and res.resultados:
@@ -323,6 +370,7 @@ class Searcher:
         if antes:
             for r in depois:
                 r["confianca"] = "alternativa"
+                r["porque"] = f"Alternativa: rejeitada noutro projeto. {r.get('porque') or ''}".strip()
         res.resultados = antes + depois
 
     # ------------------------------------------------------------------ todas as opções
@@ -350,6 +398,7 @@ class Searcher:
                 continue
             escondidas += n - len(hits)
             hits = [h for h in hits if h["score"] > fonte.semelhanca_minima]
+            self._anotar(res, site.domain, f"Todas as opções no catálogo guardado: {len(hits)} produto(s)")
             for i, h in enumerate(hits):
                 ref = h.get("referencia") or ""
                 if h["url"] in links or (ref and (norm_ref(ref) in ja or norm_ref(ref) in rejeitadas)):
@@ -363,7 +412,8 @@ class Searcher:
             "pedido": res.pedido, "quantidade": res.quantidade, "referencia": ref, "marca": h.get("marca") or None,
             "fornecedor": dominio, "descricao": (h.get("nome") or "")[:160] or None, "preco": None, "data": None,
             "datasheet": None, "link": h["url"], "confianca": OPCAO, "origem": "catalogo", "verificado": True,
-            "motor": None, "duvida": None if ref else
+            "motor": None, "porque": "Opção: produto do catálogo guardado do site que corresponde às palavras do pedido. "
+            "Não foi comparado medida a medida com a página: confirme no link.", "duvida": None if ref else
             "A loja ainda não mostrou a referência: clique duas vezes na linha para a ler na página.",
         } for _, dominio, h, ref in achadas[:MAX_OPCOES]]
         if not opcoes:
@@ -484,6 +534,9 @@ class Searcher:
                 if not hits and fonte.tem_pesquisa:  # a pesquisa da loja é fraca com palavras, mas é o que resta
                     sites_web.append(site)
             marcas_pedidas = cat.marcas_em(termos) if cat is not None else []
+            if cat is not None:
+                self._anotar(res, site.domain, f"Catálogo guardado ({codigo or termos}): "
+                             + (f"{len(hits)} produto(s) parecido(s)" if hits else "nada parecido"))
             if hits:
                 self.progress(f"A ler {len(hits)} páginas de produto de {site.domain}")
             with ThreadPoolExecutor(PAGINAS_EM_PARALELO) as ex:
@@ -518,10 +571,10 @@ class Searcher:
                     nota += f", marca {marca} (diferente da pedida)"
                 cands.append(candidate(termos, quantidade, as_written(ref, nome), marca or None, site.domain,
                                        nome, link, datasheet, preco, score, nota=nota,
-                                       estado=prod.estado if prod else "", e_este=este))
+                                       estado=prod.estado if prod else "", e_este=este,
+                                       texto=prod.texto if prod else ""))
         if sites_web:
-            pages = self.web.search([codigo or termos], progress=self.progress, pedido=codigo or termos,
-                                    sites=sites_web, paginas=self.paginas)
+            pages = self._na_loja(res, [codigo or termos], sites_web, pedido=codigo or termos)
             n_pag += len(pages)
             res.avisos += [a for a in self.web.avisos if a not in res.avisos]
             cands += self.lig.candidatos_das_paginas(pages, codigo or termos, quantidade)
@@ -543,6 +596,8 @@ class Searcher:
             return consultas
         sites = self._sites_com_pesquisa() if adiantar is None else adiantar
         # a primeira pesquisa-se sempre: não espera pelo motor
+        for s in sites:
+            self._anotar(res, s.domain, f"Pesquisa da loja: {consultas[0]}")
         adiantado = ex.submit(self.web.adiantar, consultas[0], sites) if sites else None
         try:
             self.progress("A preparar termos de pesquisa…")
@@ -606,8 +661,7 @@ class Searcher:
                     res.consultas = [codigo]  # o catálogo já conhece o código: chega pesquisá-lo na loja
                 else:
                     res.consultas = self._termos(pedido, call, ex, res, codigo, com_pesquisa)
-                pages = self.web.search(res.consultas, progress=self.progress, pedido=codigo, sites=com_pesquisa,
-                                        paginas=self.paginas)
+                pages = self._na_loja(res, res.consultas, com_pesquisa, pedido=codigo)
             else:
                 # nos sites sem catálogo, o pedido já se pesquisa na loja enquanto o motor pensa
                 sem_lista = [s for s in com_pesquisa if not self.lig.fonte_para(s, self.web).tem_catalogo]
@@ -621,14 +675,12 @@ class Searcher:
                 com_cat = [s for s in com_pesquisa if s.domain in servidos]
                 pages = []
                 if sem_cat:
-                    pages += self.web.search(res.consultas, progress=self.progress, pedido=pedido, sites=sem_cat,
-                                             paginas=self.paginas)
+                    pages += self._na_loja(res, res.consultas, sem_cat, pedido=pedido)
                     avisos = list(self.web.avisos)
                 else:
                     avisos = []
                 if codigos and com_cat:
-                    pages += self.web.search(codigos, progress=self.progress, pedido=pedido, sites=com_cat,
-                                             paginas=self.paginas)
+                    pages += self._na_loja(res, codigos, com_cat, pedido=pedido)
                     avisos += self.web.avisos
                 self.web.avisos = avisos
                 for q in palavras[1:]:  # os outros termos do motor, no catálogo

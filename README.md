@@ -114,7 +114,7 @@ demorou; com o rato em cima, o modelo usado e o tempo à espera do motor.
      Se pesquisar pelo próprio código, só levam a nota; se já a validou neste projeto, nem isso.
 
 Resultados por material, em ordem fixa: referência · marca · fornecedor · descrição · preço (com data) ·
-datasheet · página de origem · confiança (exato / provável / alternativa / não encontrado):
+datasheet · página de origem · confiança (exato / provável / a confirmar / opção / alternativa / não encontrado):
 - **exato**: o pedido traz um código e esta é a referência desse código. Uma descrição nunca dá "exato";
 - **provável**: cumpre o pedido tanto quanto a página mostra (a coluna da dúvida diz o que falta confirmar), ou é uma
   variante do código pedido quando há só uma (`5SY4116` e `5SY4116-7`);

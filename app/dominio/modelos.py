@@ -13,13 +13,16 @@ from typing import Literal, TypedDict
 
 NAO_ENCONTRADO = "não encontrado"
 OPCAO = "opção"  # mais um produto dos sites que corresponde ao pedido (todas as opções, a seguir à resposta)
+A_CONFIRMAR = "a confirmar"  # nenhuma medida contradiz o pedido, mas falta confirmar pelo menos uma (dá-o o código, não o motor)
+# da melhor para a pior: é a ordem da tabela e dos filtros (os registos antigos não têm "a confirmar" e continuam válidos)
+ORDEM_CONFIANCAS = ("exato", "provável", A_CONFIRMAR, OPCAO, "alternativa", NAO_ENCONTRADO)
 
 
 def today() -> str:
     return time.strftime("%Y-%m-%d")
 
 
-Confianca = Literal["exato", "provável", "alternativa", "não encontrado"]
+Confianca = Literal["exato", "provável", "a confirmar", "opção", "alternativa", "não encontrado"]
 
 
 class Material(TypedDict):

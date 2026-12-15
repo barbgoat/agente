@@ -98,7 +98,8 @@ def page_candidates(pages: list[Page], pedido: str, quantidade=None) -> list[dic
             score = max(score, 1.0)  # código incompleto
         preco = p.produto.get("preco")
         out.append(candidate(pedido, quantidade, ref, marca, p.domain, nome, p.url, _datasheet(p),
-                             f"{preco} {p.produto.get('moeda') or ''}".strip() if preco else None, score, e_este=este))
+                             f"{preco} {p.produto.get('moeda') or ''}".strip() if preco else None, score, e_este=este,
+                             texto=p.texto or ""))
     return out
 
 

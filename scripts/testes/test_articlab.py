@@ -369,8 +369,9 @@ def test_fase1_pesquisa__full_search_output_order_and_fields(store, project):
     assert r["fornecedor"] == "fornecedor1.pt"
     assert r["link"] == "https://www.fornecedor1.pt/p/tubo-pneumatico-pu-12mm-azul"
     assert r["datasheet"] == "https://www.fornecedor1.pt/docs/pun.pdf"
-    # o pedido não traz código: a descrição dá no máximo "provável"
-    assert r["preco"] and r["data"] and r["confianca"] == "provável" and r["verificado"]
+    # o pedido não traz código: a descrição dá no máximo "provável"; a página não diz 1/2": fica "a confirmar"
+    assert r["preco"] and r["data"] and r["confianca"] == "a confirmar" and r["verificado"]
+    assert "Por confirmar: 1/2\"" in r["duvida"]
     assert r["quantidade"] == 10 and r["motor"] == "claude"
     assert res.custo_usd == 0.02 and res.tempo_llm_s == 1.0
     assert any(m.startswith("A pesquisar em ") for m in msgs)

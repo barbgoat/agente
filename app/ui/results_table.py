@@ -6,7 +6,7 @@ from PySide6.QtGui import QAction, QColor, QDesktopServices, QGuiApplication
 from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMenu,
                                QPushButton, QSizePolicy, QStackedWidget, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
 
-from ..dominio.modelos import NAO_ENCONTRADO, OPCAO
+from ..dominio.modelos import A_CONFIRMAR, NAO_ENCONTRADO, OPCAO, ORDEM_CONFIANCAS
 from ..servicos.validacao import can_validate
 from .theme import ACCENT, ACCENT_HOVER, DANGER, MUTED, OK, VIOLET, WARN, icon
 
@@ -19,7 +19,9 @@ COLS = [
 ]
 C_DESCRICAO, L_DESCRICAO, L_DUVIDA = 4, 180, 150  # a descrição cresce com a janela; mínimos em px
 C_MOTOR = [k for _, k in COLS].index("motor")
-CONF_COLORS = {"exato": OK, "provável": WARN, OPCAO: ACCENT, "alternativa": VIOLET, NAO_ENCONTRADO: DANGER}
+LARANJA = "#f0883e"
+CONF_COLORS = {"exato": OK, "provável": WARN, A_CONFIRMAR: LARANJA, OPCAO: ACCENT, "alternativa": VIOLET,
+               NAO_ENCONTRADO: DANGER}
 POR_LER = "A loja ainda não mostrou a referência deste produto: clique duas vezes na linha para a ler na página."
 STATE_BG = {"validado": QColor("#12301d"), "rejeitado": QColor("#3a1a1d")}
 
@@ -50,7 +52,7 @@ class ResultsTable(QWidget):
         self.f_text = QLineEdit(placeholderText="Filtrar por referência, marca, descrição ou fornecedor")
         self.f_text.addAction(icon("search", MUTED), QLineEdit.LeadingPosition)
         self.f_conf = QComboBox()
-        self.f_conf.addItems(["Todas as confianças", "exato", "provável", OPCAO, "alternativa", NAO_ENCONTRADO])
+        self.f_conf.addItems(["Todas as confianças", *ORDEM_CONFIANCAS])
         self.f_state = QComboBox()
         self.f_state.addItems(["Todos os estados", "Por validar", "Validados", "Rejeitados"])
         filt.addWidget(self.f_text, 1)
@@ -94,6 +96,7 @@ class ResultsTable(QWidget):
         self.on_validate = None   # callbacks definidos pela vista do projeto
         self.on_reject = None
         self.on_ler = None        # lê na loja a referência das opções que ainda não a têm
+        self.on_processo = None   # mostra como se chegou a uma linha (o que se entendeu, onde se procurou, cada medida)
         self.engine_name = None   # motor -> nome legível (ex: "openai" -> "OpenRouter")
 
     # ------------------------------------------------------------------ dados
@@ -182,8 +185,18 @@ class ResultsTable(QWidget):
                 item.setForeground(QColor(ACCENT_HOVER))
             if key == "confianca":
                 item.setForeground(QColor(CONF_COLORS.get(r.get("confianca"), MUTED)))
+                if r.get("porque"):
+                    item.setToolTip(r["porque"])
             if key in ("marca", "fornecedor", "descricao", "preco", "duvida", "pedido") and v:
                 item.setToolTip(str(v))
+            if r.get("alerta") and key in ("confianca", "duvida"):  # o código ou a medida do pedido pode estar errado
+                item.setForeground(QColor(DANGER))
+                item.setToolTip(r["alerta"])
+                f = item.font()
+                f.setBold(True)
+                item.setFont(f)
+                if key == "confianca":
+                    item.setIcon(icon("eye", DANGER))
             if key == "referencia":
                 f = item.font()
                 f.setBold(True)
@@ -285,6 +298,10 @@ class ResultsTable(QWidget):
             texto = "Ler a referência na loja" + (f" ({len(por_ler)})" if len(por_ler) > 1 else "")
             a = QAction(icon("search"), texto, m)
             a.triggered.connect(lambda: self.on_ler(por_ler))
+            m.addAction(a)
+        if self.on_processo and r.get("pedido"):
+            a = QAction(icon("eye"), "Ver como foi decidido", m)
+            a.triggered.connect(lambda: self.on_processo(r))
             m.addAction(a)
         c = QAction(icon("copy"), "Copiar referência", m)
         c.triggered.connect(lambda: QGuiApplication.clipboard().setText(r.get("referencia") or ""))

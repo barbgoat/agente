@@ -28,6 +28,7 @@ from ..servicos.pesquisa import ItemResult, Searcher
 from ..servicos.validacao import can_validate, reject, validate
 from .nivel import SeletorNivel
 from .pesquisa_guiada import AreaGuiada, PainelGuiado
+from .processo import ProcessoDialog
 from .results_table import ResultsTable
 from .theme import ACCENT, ACCENT_HOVER, DANGER, MUTED, TEXT, WARN, icon
 from .worker import Worker
@@ -194,6 +195,7 @@ class ProjectView(QWidget):
             t.on_validate = lambda rows, t=t: self._validate(t, rows)
             t.on_reject = lambda rows, t=t: self._reject(t, rows)
             t.on_ler = lambda rows, t=t: self._ler_opcoes(t, rows)
+            t.on_processo = lambda r, t=t: self._ver_processo(t, r)
             t.engine_name = self.main.engine_name
             t.mudou.connect(self._atualizar_acoes)
             self.res_split.addWidget(t)
@@ -216,12 +218,17 @@ class ProjectView(QWidget):
         b_exp = QPushButton(" Exportar")
         b_exp.setIcon(icon("download"))
         b_exp.clicked.connect(self.export_results)
-        for b in (b_val, b_rej, b_clear):
+        b_porque = QPushButton(" Porquê?", objectName="Ghost")
+        b_porque.setIcon(icon("eye", MUTED))
+        b_porque.setToolTip("Como se chegou à linha selecionada: o que se entendeu do pedido, onde se procurou, cada "
+                            "medida e porque ficou com aquela confiança")
+        b_porque.clicked.connect(self._ver_processo_selecionada)
+        for b in (b_val, b_rej, b_clear, b_porque):
             bar.addWidget(b)
         bar.addStretch()
         bar.addWidget(b_exp)
         rl.addWidget(self.barra_acoes)
-        self.b_val, self.b_rej = b_val, b_rej
+        self.b_val, self.b_rej, self.b_porque = b_val, b_rej, b_porque
         self._atualizar_acoes()
 
         lay = QVBoxLayout(w)
@@ -256,6 +263,7 @@ class ProjectView(QWidget):
         self.b_val.setEnabled(n > 0)
         self.b_val.setText(f" Guardar marcadas ({n})" if n else " Guardar marcadas")
         self.b_rej.setEnabled(any(not r.get("_estado") and can_validate(r) for t in tabelas for r in t.selected()))
+        self.b_porque.setEnabled(sum(len(t.selected()) for t in tabelas) == 1)
         self.barra_acoes.setVisible(any(t.rows for t in tabelas))
 
     # ------------------------------------------------------------------ histórico
@@ -500,9 +508,24 @@ class ProjectView(QWidget):
 
         self._run(job, self._search_done, self._show_item)
 
+    def _ver_processo(self, t: ResultsTable, r: dict) -> None:
+        """Como se chegou a esta linha. As opções não levam o processo (são muitas): vem da resposta do mesmo pedido."""
+        processo = r.get("processo") or next((x["processo"] for x in t.rows
+                                              if x.get("processo") and x.get("pedido") == r.get("pedido")), None)
+        ProcessoDialog(r, processo, self).exec()
+
+    def _ver_processo_selecionada(self) -> None:
+        for t in (self.t_main, self.t_cmp):
+            if t.selected():
+                self._ver_processo(t, t.selected()[0])
+                return
+
     def _show_item(self, results: list[ItemResult]) -> None:
         tables = [self.t_main, self.t_cmp] if len(results) > 1 else [self.t_main]
         for t, r in zip(tables, results):
+            for x in r.resultados:  # o processo liga-se às linhas da resposta (as opções vão buscá-lo a estas)
+                if r.processo and x["confianca"] != OPCAO and x["referencia"] != NAO_ENCONTRADO:
+                    x["processo"] = r.processo
             t.add_results(r.resultados)
         parts = []
         for r in results:
@@ -512,6 +535,9 @@ class ProjectView(QWidget):
             parts.append(linha)
             for a in r.avisos:
                 self.say(a, "aviso")
+            for x in r.resultados:
+                if x.get("alerta"):
+                    self.say(f"{x['referencia']}: {x['alerta']}", "aviso")
         self.say("\n".join(parts))
         if len(results) > 1:
             for t, r in zip(tables, results):
