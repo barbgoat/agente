@@ -5,7 +5,7 @@ Executar:  .venv\\Scripts\\python main.py
 import sys
 from pathlib import Path
 
-from PySide6.QtCore import QTimer
+from PySide6.QtCore import QStandardPaths, QTimer
 from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import QApplication, QMessageBox
 
@@ -15,6 +15,14 @@ from app.ui.instancia import InstanciaUnica
 ASSETS = Path(__file__).resolve().parent / "assets"
 ICON = ASSETS / "icon.ico"
 COPIAR_DE_QUANTO_EM_QUANTO_MS = 60 * 60 * 1000  # cópias de segurança dos projetos, com o programa aberto
+PROJETOS_EM_DOCUMENTOS = Path("ArticLab", "Projetos")
+
+
+def pasta_dos_projetos() -> Path:
+    """Documentos\\ArticLab\\Projetos: onde ficam os projetos, cada um na sua pasta. Documentos é a pasta que o Windows
+    tiver para isso (pode estar noutro disco ou no OneDrive)."""
+    docs = QStandardPaths.writableLocation(QStandardPaths.DocumentsLocation)
+    return (Path(docs) if docs else Path.home() / "Documents") / PROJETOS_EM_DOCUMENTOS
 
 
 def ligacoes():
@@ -75,7 +83,8 @@ def main() -> int:
         app.setWindowIcon(QIcon(str(ICON)))
     cfg, aviso = abrir()
     segredos.abrir_token(cfg)
-    store = ProjectStore()
+    store = ProjectStore(pasta_projetos=pasta_dos_projetos())
+    store.pasta_dos_projetos()  # cria-a logo, para estar à vista em Documentos
     avisos, repostos = store.verificar()
     if repostos:
         from app.sync.lan import receber_de_novo

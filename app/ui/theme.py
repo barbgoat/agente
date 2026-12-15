@@ -111,14 +111,17 @@ QMenuBar::item:pressed {{ background: {ACCENT_SOFT}; color: {TEXT}; }}
 #Pill {{ background: {SURFACE_2}; border: 1px solid {BORDER}; border-radius: 11px; padding: 2px 10px; color: {MUTED}; }}
 #PillOk {{ background: #10301c; border: 1px solid #1f6f3a; border-radius: 11px; padding: 2px 10px; color: {OK}; }}
 #PillWarn {{ background: #332611; border: 1px solid #6b4f12; border-radius: 11px; padding: 2px 10px; color: {WARN}; }}
+QToolButton#Projeto {{ background: {SURFACE_2}; border: 1px solid {BORDER}; border-radius: 8px;
+    padding: 4px 24px 4px 8px; color: {TEXT}; }}
+QToolButton#Projeto:hover {{ border-color: {ACCENT}; }}
+QToolButton#Projeto:disabled {{ color: {MUTED}; }}
+QToolButton#Projeto::menu-indicator {{ image: url("{chevron}"); width: 12px; height: 12px;
+    subcontrol-origin: padding; subcontrol-position: center right; right: 6px; }}
 
-/* barra lateral */
+/* barra lateral: a pesquisa */
 #Sidebar {{ background: {SURFACE}; border-right: 1px solid {BORDER}; }}
 #SectionTitle {{ color: {MUTED}; font-size: 8.5pt; font-weight: 600; letter-spacing: 1px; }}
-#Sidebar QListWidget {{ background: transparent; border: none; outline: 0; }}
-#Sidebar QListWidget::item {{ padding: 8px 10px; border-radius: 8px; margin: 1px 0; }}
-#Sidebar QListWidget::item:hover {{ background: {SURFACE_2}; }}
-#Sidebar QListWidget::item:selected {{ background: {ACCENT_SOFT}; color: {TEXT}; }}
+#Sidebar QPushButton#Chip {{ padding: 4px 11px; border-radius: 12px; }}
 
 /* cartões */
 #Card {{ background: {SURFACE}; border: 1px solid {BORDER}; border-radius: 12px; }}

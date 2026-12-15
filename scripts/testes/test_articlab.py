@@ -38,9 +38,9 @@ import anthropic
 import httpx
 import httpx2
 import pytest
-from PySide6.QtCore import QPoint, Qt
-from PySide6.QtWidgets import (QAbstractButton, QApplication, QCheckBox, QComboBox, QDialog, QLineEdit, QMessageBox,
-                               QPushButton, QToolButton, QWidget)
+from PySide6.QtCore import QPoint, QStandardPaths, Qt
+from PySide6.QtWidgets import (QAbstractButton, QApplication, QCheckBox, QComboBox, QDialog, QFileDialog, QInputDialog,
+                               QLabel, QLineEdit, QMessageBox, QPushButton, QToolButton, QWidget)
 from openpyxl import load_workbook
 
 import app.dados.catalogo_db as catalogo_mod
@@ -50,7 +50,7 @@ import app.servicos.pesquisa as pesquisa_mod
 import app.sync.catalogo as atualizacao_mod
 from app.dados.catalogo_db import Catalogo, EXISTE, INEXISTENTE
 from app.dados.copias import Copias, em_bom_estado
-from app.dados.projeto_db import ProjectDB, ProjectStore
+from app.dados.projeto_db import PASTA_DADOS, ProjectDB, ProjectStore
 from app.dominio import portas
 from app.dominio.caracteristicas import comparar
 from app.dominio.confirmacao import comparar_preco, confirmar_descricao, confirmar_marca, confirmar_preco
@@ -83,7 +83,7 @@ from app.servicos.exportacao import export
 from app.servicos.orcamento import parse_line, parse_text, read_file
 from app.servicos.pedidos import build_drafts, items_without_price
 from app.servicos.pesquisa import Searcher
-from app.servicos.projetos import Projetos
+from app.servicos.projetos import nome_de_pasta, Projetos
 from app.servicos.validacao import reject, validate
 from app.sync.lan import receber_de_novo, sign, SyncService, verify
 from app.ui.familias import (AUTOMACAO, compor, compor_livre, ELETRICO, familia, FAMILIAS, familias_dos_tipos, MARCA,
@@ -91,9 +91,9 @@ from app.ui.familias import (AUTOMACAO, compor, compor_livre, ELETRICO, familia,
 from app.ui.instancia import InstanciaUnica
 from app.ui.main_window import MainWindow
 from app.ui.pesquisa_guiada import PainelGuiado
-from app.ui.project_view import ProjectView
+from app.ui.project_view import ABAS, ProjectView
 from app.ui.settings_dialog import SettingsDialog
-from main import definicoes, ligacoes, nova_janela
+from main import definicoes, ligacoes, nova_janela, pasta_dos_projetos
 
 
 # ====================================================================================================================
@@ -2641,19 +2641,21 @@ def test_janela__menus_atuam_no_projeto_aberto(janela_medida):
     assert v.tabs.currentIndex() == 0
     w.a_comparar.trigger()
     assert v.chk_compare.isChecked()
-    w.a_lista.trigger()  # Ctrl+B: esconde e mostra a lista de projetos
-    assert w.left.isHidden()
-    w.a_lista.trigger()
-    assert not w.left.isHidden()
+    w.a_painel.trigger()  # Ctrl+B: esconde e mostra a barra da pesquisa
+    assert v.painel.isHidden() and not w.a_painel.isChecked()
+    acao(w, "Pesquisa", "Nova pesquisa").trigger()  # Ctrl+F com a barra escondida: ela volta
+    assert not v.painel.isHidden() and w.a_painel.isChecked()
 
 
 def test_janela__sem_projeto_as_acoes_do_projeto_ficam_inativas(janela_medida):
     w = janela_medida(com_projeto=False)
     w._atualizar_menus()
-    assert w.vista() is None
+    assert w.vista() is None and w.stack.currentWidget() is w.empty
     assert not acao(w, "Ficheiro", "Exportar resultados…").isEnabled()
-    assert acao(w, "Ficheiro", "Novo projeto…").isEnabled()
+    assert acao(w, "Ficheiro", "Novo projeto…").isEnabled() and acao(w, "Ficheiro", "Abrir projeto…").isEnabled()
     acao(w, "Ficheiro", "Exportar resultados…").trigger()  # desativada: não faz nada nem rebenta
+    textos = [b.text().strip() for b in w.empty.findChildren(QPushButton)]
+    assert textos == ["Novo projeto", "Abrir projeto"]  # o ecrã vazio diz como começar
 
 
 def test_janela__ajuda_lista_os_atalhos(janela_medida):
@@ -2685,39 +2687,158 @@ def test_janela__ecra_grande_mostra_o_painel_inteiro(janela_medida):
     v.guiado.escolher_familia("Disjuntor")
     processar()
     assert v.guiado_area.verticalScrollBar().maximum() == 0  # sem barra: cabe tudo
-    v._dar_lugar_aos_resultados()  # mesmo depois de pesquisar
-    processar()
-    assert not v.guiado_area.isHidden() and v.guiado_area.verticalScrollBar().maximum() == 0
+
+
+def test_janela__portatil_mostra_todos_os_materiais_sem_deslizar(janela_medida):
+    v = janela_medida(PORTATIL_1080_150).vista()
+    assert v.guiado_area.verticalScrollBar().maximum() == 0
+    assert all(b.isVisible() for b in v.guiado.botoes.values())
 
 
 def test_janela__descricao_aproveita_a_largura_livre(janela_medida):
     larguras = []
     for tamanho in (PORTATIL_1080_150, ECRA_1080):
-        t = janela_medida(tamanho).vista().t_main
+        w = janela_medida(tamanho)
+        t = w.vista().t_main
         t.add_results([{"referencia": "R1", "confianca": "exato", "pedido": "disjuntor"}])
         processar()
         larguras.append(t.table.columnWidth(4))
-    assert larguras[0] == 180 and larguras[1] > 400
+        w.a_painel.trigger()  # sem a barra da pesquisa, os resultados ficam com a largura dela
+        processar()
+        larguras.append(t.table.columnWidth(4))
+        w.a_painel.trigger()
+    assert larguras[0] == larguras[1] == 180 and larguras[2] > 300 and larguras[3] > larguras[2] + 250
 
 
-def test_janela__pesquisar_recolhe_as_escolhas_e_mostra_resultados(janela_medida, monkeypatch):
+def test_janela__pesquisa_a_esquerda_e_resultados_com_a_altura_toda(janela_medida, monkeypatch):
     w = janela_medida(PORTATIL_1080_150)
     v = w.vista()
+    assert not hasattr(w, "plist")  # a lista de projetos saiu: no lugar dela está a pesquisa
+    assert v.input.mapTo(w, QPoint(0, 0)).x() < 40 and v.painel.width() <= 360
+    assert v.t_main.mapTo(w, QPoint(0, 0)).x() > v.painel.width() and v.tabs.tabText(0) == "Resultados"
     monkeypatch.setattr(v, "_run", lambda *a, **k: None)  # só a disposição interessa aqui
     v.guiado.escolher_familia("Disjuntor")
+    v.tabs.setCurrentIndex(ABAS.index("Base de dados"))
     processar()
     v.search([{"descricao": "disjuntor 16A", "quantidade": None}])
     v.t_main.add_results([{"referencia": f"R{i}", "confianca": "exato", "pedido": "disjuntor"} for i in range(3)])
     processar()
-    cima, baixo = v.divisor.sizes()
-    assert baixo >= 0.55 * (cima + baixo) and v.t_main.table.viewport().height() >= 3 * 36  # 3 linhas à vista
-    assert v.guiado_area.isHidden() and v.guiado.resumo.isVisible()  # as escolhas resumem-se a uma linha
+    assert v.tabs.currentIndex() == 0  # pesquisou noutro separador: os resultados vêm para a frente
+    assert v.t_main.table.viewport().height() >= 10 * 36  # dez linhas à vista num portátil
+    assert not v.guiado_area.isHidden() and v.guiado.familia_atual().nome == "Disjuntor"  # as escolhas ficam
     assert esmagados(w) == []
-    v.btn_painel.click()  # "Mostrar escolhas": voltam, com o que estava marcado
-    assert not v.guiado_area.isHidden() and v.guiado.familia_atual().nome == "Disjuntor"
-    v._recolher_painel(True)
     v.guiado.limpar()  # limpar volta à escolha do material
-    assert not v.guiado_area.isHidden() and v.guiado.botoes["Relé"].isVisibleTo(v.guiado)
+    assert v.guiado.botoes["Relé"].isVisibleTo(v.guiado)
+
+
+def test_janela__projeto_aberto_no_botao_e_no_titulo(janela_medida):
+    w = janela_medida(PORTATIL_1080_150)
+    nome = w.vista().project.nome
+    assert w.b_projeto.text() == nome and w.windowTitle() == f"{nome} · ArticLab"
+    menu = w.barra_menus.mapTo(w, QPoint(0, 0)).x() + w.barra_menus.width()
+    assert 0 <= w.b_projeto.mapTo(w, QPoint(0, 0)).x() - menu < 30  # logo a seguir aos menus
+    w._preencher_projetos(w.menu_projeto, acoes=True)
+    textos = [a.text() for a in w.menu_projeto.actions() if not a.isSeparator()]
+    assert textos == [nome, "Novo projeto…", "Abrir projeto…", "Abrir a pasta do projeto"]
+    assert w.menu_projeto.actions()[0].isChecked()
+
+
+def explorador(monkeypatch, escolha: dict, abertas: list) -> None:
+    """O explorador de ficheiros devolve escolha["pasta"] e anota onde abriu."""
+    monkeypatch.setattr(QFileDialog, "getExistingDirectory",
+                        lambda pai, titulo, inicio: abertas.append(Path(inicio)) or str(escolha["pasta"]))
+
+
+def test_janela__novo_projeto_abre_o_explorador_na_pasta_dos_projetos(janela_medida, store, tmp_path, monkeypatch):
+    w = janela_medida(com_projeto=False)
+    raiz = tmp_path / "Projetos"
+    (raiz / "Obra Norte").mkdir(parents=True)
+    escolha, abertas = {"pasta": raiz / "Obra Norte"}, []
+    explorador(monkeypatch, escolha, abertas)
+    acao(w, "Ficheiro", "Novo projeto…").trigger()  # escolhe a pasta de uma obra que já tem
+    p = w.vista().project
+    assert (p.nome, p.pasta) == ("Obra Norte", raiz / "Obra Norte") and w.windowTitle() == "Obra Norte · ArticLab"
+    assert (raiz / "Obra Norte" / PASTA_DADOS / "projeto.db").exists()
+    # da próxima vez abre na pasta dos projetos; escolher a própria pasta pede o nome e cria lá a pasta do projeto
+    escolha["pasta"] = raiz
+    monkeypatch.setattr(QInputDialog, "getText", lambda *a, **k: ("Obra Sul: fase 2", True))
+    acao(w, "Ficheiro", "Novo projeto…").trigger()
+    p = w.vista().project
+    assert abertas[1] == raiz and (p.nome, p.pasta) == ("Obra Sul: fase 2", raiz / "Obra Sul fase 2")
+    escolha["pasta"] = raiz / "Obra Norte"  # a pasta já tem um projeto: abre-o, não cria outro
+    acao(w, "Ficheiro", "Novo projeto…").trigger()
+    assert w.vista().project.nome == "Obra Norte" and len(store.list()) == 2
+    escolha["pasta"] = ""  # cancelou: nada muda
+    acao(w, "Ficheiro", "Novo projeto…").trigger()
+    assert w.vista().project.nome == "Obra Norte" and len(store.list()) == 2
+
+
+def test_janela__projetos_ficam_em_documentos_articlab_projetos(janela_medida, store, tmp_path, monkeypatch):
+    docs = Path(QStandardPaths.writableLocation(QStandardPaths.DocumentsLocation))
+    assert pasta_dos_projetos() == docs / "ArticLab" / "Projetos"  # a do programa verdadeiro (main.py)
+    w = janela_medida(com_projeto=False)
+    projetos = tmp_path / "Documentos" / "ArticLab" / "Projetos"
+    store.pasta_projetos = projetos  # como o main.py faz, mas numa pasta de teste
+    escolha, abertas = {"pasta": projetos}, []
+    explorador(monkeypatch, escolha, abertas)
+    nomes = iter(["Obra Norte", "Obra Sul"])
+    monkeypatch.setattr(QInputDialog, "getText", lambda *a, **k: (next(nomes), True))
+    acao(w, "Ficheiro", "Novo projeto…").trigger()  # abre na pasta dos projetos (criada) e escolhe-a: pede o nome
+    p = w.vista().project
+    assert abertas == [projetos] and (p.nome, p.pasta) == ("Obra Norte", projetos / "Obra Norte")
+    perguntas = []
+    monkeypatch.setattr(QMessageBox, "question", lambda pai, titulo, texto: perguntas.append(texto) or QMessageBox.Yes)
+    escolha["pasta"] = projetos.parent  # Abrir projeto na pasta do programa, acima da dos projetos: não é a de um
+    acao(w, "Ficheiro", "Abrir projeto…").trigger()
+    p = w.vista().project
+    assert "não a pasta de um projeto" in perguntas[0] and (p.nome, p.pasta) == ("Obra Sul", projetos.parent / "Obra Sul")
+    assert not (projetos / PASTA_DADOS).exists() and not (projetos.parent / PASTA_DADOS).exists()
+    escolha["pasta"] = ""  # cancela: só interessa onde o explorador abre
+    acao(w, "Ficheiro", "Novo projeto…").trigger()
+    assert abertas == [projetos] * 3  # um projeto fora dela não muda a pasta dos projetos
+
+
+def test_janela__abrir_projeto_e_mudar_pelo_menu(janela_medida, tmp_path, monkeypatch):
+    w = janela_medida()  # "Obra 1"
+    pasta = tmp_path / "Obra Antiga"
+    pasta.mkdir()
+    explorador(monkeypatch, {"pasta": pasta}, [])
+    perguntas = []
+    monkeypatch.setattr(QMessageBox, "question", lambda pai, titulo, texto: perguntas.append(texto) or QMessageBox.No)
+    acao(w, "Ficheiro", "Abrir projeto…").trigger()
+    assert "ainda não tem um projeto" in perguntas[0] and w.vista().project.nome == "Obra 1"  # não criou nada
+    monkeypatch.setattr(QMessageBox, "question", lambda *a: QMessageBox.Yes)
+    acao(w, "Ficheiro", "Abrir projeto…").trigger()
+    assert (w.vista().project.nome, w.vista().project.pasta) == ("Obra Antiga", pasta)
+    w._preencher_projetos(w.menu_projetos)
+    assert [a.text() for a in w.menu_projetos.actions()] == ["Obra 1", "Obra Antiga"]  # por ordem alfabética
+    w.menu_projetos.actions()[0].trigger()
+    assert w.vista().project.nome == "Obra 1"
+
+
+def test_janela__projeto_antigo_passa_para_uma_pasta(janela_medida, tmp_path, monkeypatch):
+    w = janela_medida()  # "Obra 1", na pasta do programa
+    v = w.vista()
+    v.db.save_reference({"referencia": "R-1", "descricao": "tubo", "fornecedor": "a.pt"})
+    pasta = tmp_path / "Obras" / "Obra 1"
+    pasta.mkdir(parents=True)
+    explorador(monkeypatch, {"pasta": pasta}, [])
+    monkeypatch.setattr(QMessageBox, "question", lambda *a: QMessageBox.Yes)
+    acao(w, "Ficheiro", "Abrir a pasta do projeto").trigger()  # ainda não tem pasta: oferece escolher uma
+    p = w.vista().project
+    assert p.pasta == pasta and p.nome == "Obra 1" and (pasta / PASTA_DADOS / "projeto.db").exists()
+    assert [r["referencia"] for r in w.vista().db.references()] == ["R-1"]
+
+
+def test_janela__mudar_de_projeto_a_meio_de_uma_pesquisa_nao_se_pode(janela_medida):
+    w = janela_medida()
+    w.vista().busy(True)
+    w._atualizar_menus()
+    assert not w.b_projeto.isEnabled() and not acao(w, "Ficheiro", "Novo projeto…").isEnabled()
+    assert not acao(w, "Ficheiro", "Apagar projeto…").isEnabled()
+    w.vista().busy(False)
+    w._atualizar_menus()
+    assert w.b_projeto.isEnabled() and acao(w, "Ficheiro", "Apagar projeto…").isEnabled()
 
 
 # ====================================================================================================================
@@ -3617,6 +3738,30 @@ def test_pesquisa_guiada__panel_brands_join_free_text_and_limit(qapp):
     p.deleteLater()
 
 
+def test_pesquisa_guiada__tudo_por_ordem_alfabetica(qapp):
+    p = PainelGuiado()
+    assert list(p.linhas_tipo) == ["Automação", "Elétrico", "Pneumático / mecânico"]
+    chips = {t: [b.text() for b in linha.findChildren(QPushButton) if b.objectName() == "Chip"]
+             for t, (_rot, linha) in p.linhas_tipo.items()}
+    assert chips == {"Automação": ["Botão / sinalizador", "Fonte de alimentação", "Relé", "Sensor indutivo"],
+                     "Elétrico": ["Contactor", "Diferencial", "Disjuntor", "Fio / cabo", "Interruptor", "Tomada"],
+                     "Pneumático / mecânico": ["Cilindro pneumático", "Eletroválvula", "Racor pneumático",
+                                               "Tubo pneumático"]}
+    p.atualizar_resumo("tomada")  # marcas para juntar ao texto: por tipo e por ordem alfabética
+    assert [c.text() for c in p._marcas_livres][:7] == ["Finder", "Omron", "Phoenix Contact", "Schneider", "Sick",
+                                                         "Siemens", "Weidmüller"]
+    p.escolher_familia("Disjuntor")
+    widgets = [p.grade.itemAt(i).widget() for i in range(p.grade.count())]
+    assert [x.text() for x in widgets if isinstance(x, QLabel)] == ["Marca", "Medidas", "Corrente", "Poder de corte",
+                                                                    "Requisitos", "Curva", "Polos"]
+    assert [c.text() for c in p._caixas["Marca"]] == ["ABB", "Hager", "Legrand", "Schneider", "Siemens"]
+    assert [c.text() for c in p._caixas["Corrente"]][:3] == ["6A", "10A", "16A"]  # medidas da menor para a maior
+    for g, o in (("Marca", "ABB"), ("Corrente", "16A"), ("Polos", "1P")):
+        p.caixa(g, o).setChecked(True)
+    assert p.pesquisas() == ["disjuntor 1P 16A ABB"]  # o texto pesquisado continua na ordem em que as lojas escrevem
+    p.deleteLater()
+
+
 def test_pesquisa_guiada__every_brand_in_the_panel_is_recognized_by_the_index():
     from app.dominio.medidas import chave_marca, MARCAS_COMUNS
     from app.ui.familias import MARCAS_POR_TIPO
@@ -4089,6 +4234,130 @@ def test_servicos__projetos_criar_mudar_o_nome_e_apagar(tmp_path):
     ps.fechar()
 
 
+# ---------------------------------------------------------------- cada projeto na sua pasta
+@pytest.fixture
+def pastas(tmp_path):
+    """(repositório, pasta dos projetos do utilizador)."""
+    s = ProjectStore(tmp_path / "data" / "projetos")
+    raiz = tmp_path / "Projetos"
+    raiz.mkdir()
+    yield s, raiz
+    s.close_all()
+
+
+def test_servicos__projeto_fica_na_pasta_escolhida(pastas):
+    s, raiz = pastas
+    (raiz / "Obra 1").mkdir()
+    (raiz / "Obra 1" / "planta.pdf").write_text("do utilizador")
+    p = s.create("Obra 1", pasta=raiz / "Obra 1")
+    assert p.pasta == raiz / "Obra 1" and (raiz / "Obra 1" / PASTA_DADOS / "projeto.db").exists()
+    assert s.pasta_dos_projetos() == raiz  # a escolha de pasta abre aqui da próxima vez
+    s.lembrar_aberto(p.id)
+    s.close_all()
+    outra = ProjectStore(s.base)  # o programa voltou a abrir: lembra-se de tudo
+    assert [(x.nome, x.pasta) for x in outra.list()] == [("Obra 1", raiz / "Obra 1")]
+    assert outra.ultimo_aberto() == p.id and outra.pasta_dos_projetos() == raiz
+    with pytest.raises(FileExistsError):
+        outra.create("Outra", pasta=raiz / "Obra 1")  # uma pasta, um projeto
+    outra.close_all()
+
+
+def test_servicos__pasta_dos_projetos_criada_nos_documentos(tmp_path):
+    projetos = tmp_path / "Documentos" / "ArticLab" / "Projetos"
+    s = ProjectStore(tmp_path / "data" / "projetos", pasta_projetos=projetos)
+    assert s.pasta_dos_projetos() == projetos and projetos.is_dir()  # criada da primeira vez
+    obra = tmp_path / "Clientes" / "Obra 1"
+    s.create("Obra 1", pasta=obra)
+    assert s.pasta_dos_projetos() == projetos  # um projeto noutro sítio não a muda
+    s.close_all()
+    (tmp_path / "bloqueada").write_text("um ficheiro com o nome da pasta")
+    outra = ProjectStore(s.base, pasta_projetos=tmp_path / "bloqueada" / "Projetos")
+    assert outra.pasta_dos_projetos() == tmp_path / "Clientes"  # sem a poder criar: a do último projeto
+    outra.close_all()
+
+
+def test_servicos__pastas_dos_projetos_nao_ficam_presas(pastas):
+    """O Windows não deixa mudar o nome a uma pasta com um ficheiro aberto: só o projeto em uso fica aberto."""
+    s, raiz = pastas
+    a = s.create("Obra A", pasta=raiz / "Obra A")
+    b = s.create("Obra B", pasta=raiz / "Obra B")
+    gravar_ref(s, b.id, "B-1")
+    s.soltar(b.id)
+    assert [x.nome for x in s.list()] == ["Obra A", "Obra B"]
+    assert [r["referencia"] for r in s.search_all("tubo azul")] == ["B-1"] and s.rejected_elsewhere(a.id) == {}
+    s.copiar()
+    os.rename(raiz / "Obra B", raiz / "Obra B (2026)")  # muda o nome no explorador, com o programa aberto
+    assert [x.nome for x in s.list()] == ["Obra A"]
+    volta = s.abrir_pasta(raiz / "Obra B (2026)")  # abre-o no sítio novo: é o mesmo projeto
+    assert volta.id == b.id and refs_de(s, b.id) == {"B-1"} and [x.nome for x in s.list()] == ["Obra A", "Obra B"]
+
+
+def test_servicos__abrir_a_pasta_de_um_projeto(pastas):
+    s, raiz = pastas
+    p = s.create("Obra 1", pasta=raiz / "Obra 1")
+    gravar_ref(s, p.id, "R-1")
+    assert s.abrir_pasta(raiz / "Obra 1").id == p.id
+    assert s.abrir_pasta(raiz / "Obra 1" / PASTA_DADOS).id == p.id  # escolheu a subpasta: também serve
+    (raiz / "Vazia").mkdir()
+    assert s.abrir_pasta(raiz / "Vazia") is None
+    s.soltar(p.id)
+    shutil.copytree(raiz / "Obra 1", raiz / "Obra 1 - cópia")  # cópia da pasta no explorador
+    copia = s.abrir_pasta(raiz / "Obra 1 - cópia")
+    assert copia.id != p.id and copia.nome == "Obra 1 - cópia"  # projeto à parte, com o nome da pasta
+    assert refs_de(s, copia.id) == {"R-1"} and len(s.list()) == 2
+    (raiz / "Estragada" / PASTA_DADOS).mkdir(parents=True)
+    (raiz / "Estragada" / PASTA_DADOS / "projeto.db").write_bytes(b"lixo" * 100)
+    with pytest.raises(ValueError, match="estragada"):
+        s.abrir_pasta(raiz / "Estragada")
+
+
+def test_servicos__apagar_so_tira_a_base_de_dados_da_pasta(pastas):
+    s, raiz = pastas
+    p = s.create("Obra 1", pasta=raiz / "Obra 1")
+    (raiz / "Obra 1" / "orcamento.xlsx").write_text("do utilizador")
+    gravar_ref(s, p.id, "R-1")
+    s.delete(p.id)
+    assert sorted(os.listdir(raiz / "Obra 1")) == ["orcamento.xlsx"] and s.list() == []
+    assert s.copias.lista(p.id)  # fica a cópia de segurança
+    assert s.abrir_pasta(raiz / "Obra 1") is None
+    assert s.create("Obra 1", pasta=raiz / "Obra 1").id != p.id  # e pode ter um projeto novo
+
+
+def test_servicos__projeto_antigo_muda_para_uma_pasta(pastas):
+    s, raiz = pastas
+    antigo = s.create("Antigo")  # da pasta do programa, de antes de cada projeto ter a sua pasta
+    gravar_ref(s, antigo.id, "A-1")
+    assert antigo.pasta is None
+    s.soltar(antigo.id)
+    novo = s.mover(antigo.id, raiz / "Antigo")
+    assert novo.id == antigo.id and novo.pasta == raiz / "Antigo" and refs_de(s, antigo.id) == {"A-1"}
+    assert not (s.base / antigo.id).exists() and [x.pasta for x in s.list()] == [raiz / "Antigo"]
+    s.soltar(antigo.id)
+    s.mover(antigo.id, raiz / "Outra")  # e de uma pasta para outra
+    assert not (raiz / "Antigo" / PASTA_DADOS).exists() and refs_de(s, antigo.id) == {"A-1"}
+    with pytest.raises(FileExistsError):
+        s.mover(antigo.id, raiz / "Outra")
+
+
+def test_servicos__pasta_de_rede_desligada_nao_atrasa_as_pesquisas(pastas, monkeypatch):
+    s, raiz = pastas
+    p = s.create("Obra 1", pasta=raiz / "Obra 1")
+    s.soltar(p.id)
+    shutil.rmtree(raiz / "Obra 1")  # como um disco de rede desligado
+    procuras = []
+    existe = Path.exists
+    monkeypatch.setattr(Path, "exists", lambda self: procuras.append(self) or existe(self))
+    for _ in range(3):
+        assert s.list() == [] and s.search_all("tubo") == []
+    assert sum(1 for x in procuras if PASTA_DADOS in str(x)) == 1  # só se procurou uma vez
+    assert s.receive(p.id) is None  # e a rede local não a recria noutro sítio
+
+
+def test_servicos__nome_de_pasta_valido_no_windows():
+    assert nome_de_pasta('Obra: "Fábrica" 1/2?') == "Obra Fábrica 1 2"
+    assert nome_de_pasta("  Obra 3. ") == "Obra 3" and nome_de_pasta("CON") == "CON_" and nome_de_pasta("??") == "Projeto"
+
+
 @pytest.mark.parametrize("claude, openai, fallback, ha_motor", [
     (True, False, False, True), (False, True, True, True), (False, True, False, False), (False, False, True, False)])
 def test_servicos__motor_a_usar(claude, openai, fallback, ha_motor):
@@ -4385,7 +4654,7 @@ def win(qapp, store, monkeypatch):
 
 
 def test_ui__full_flow(win, store, tmp_path):
-    v = win.views[win.plist.currentItem().data(Qt.UserRole)]
+    v = win.vista()
     assert win.engine_box.count() == 2  # seletor de motor visível com os dois motores
     assert not v.btn_photo.isEnabled()  # foto só depois de uma pesquisa falhar
 
@@ -4449,7 +4718,7 @@ def test_ui__message_shows_last_search_warning_first_and_links_to_history(win):
 
 
 def test_ui__photo_button_only_after_failure_and_with_vision(win):
-    v = win.views[win.plist.currentItem().data(Qt.UserRole)]
+    v = win.vista()
     win.engine_box.setCurrentIndex(1)  # motor sem visão, que não encontra nada
     v.input.setText("peça rara xyz")
     v.send()
@@ -4479,7 +4748,7 @@ def test_ui__qt_texts_in_european_portuguese(qapp):
 
 
 def test_ui__search_without_engine_uses_local_db_and_sites(win, monkeypatch):
-    v = win.views[win.plist.currentItem().data(Qt.UserRole)]
+    v = win.vista()
     monkeypatch.setattr(MainWindow, "current_engine", lambda self: None)
     monkeypatch.setattr(MainWindow, "missing_engines", lambda self: "Claude: falta a chave da API")
     v.db.save_reference({"referencia": "PUN-12X2-BL", "marca": "Festo", "fornecedor": "fornecedor1.pt",
@@ -4525,7 +4794,7 @@ def test_ui__settings_pages_scroll_and_fit_screen(qapp):
 
 
 def test_ui__guided_search_sends_composed_items(win, monkeypatch):
-    v = win.views[win.plist.currentItem().data(Qt.UserRole)]
+    v = win.vista()
     enviados = []
     monkeypatch.setattr(v, "search", lambda itens: enviados.append(itens))
     assert v.chk_guiada.isChecked() and v.guiado.isVisibleTo(v)

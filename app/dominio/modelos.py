@@ -72,7 +72,8 @@ class Referencia(TypedDict, total=False):
 class Projeto:
     id: str
     nome: str
-    path: Path
+    path: Path                 # onde está a base de dados (projeto.db)
+    pasta: Path | None = None  # a pasta do projeto, escolhida pelo utilizador (None: guardado na pasta do programa)
 
     @property
     def db_path(self) -> Path:

@@ -1,16 +1,22 @@
-"""Janela principal: barra de menus, caixas de projeto e seletor de motor sempre visível."""
+"""Janela principal: barra de menus, projeto aberto e seletor de motor sempre visíveis.
+
+Cada projeto fica numa pasta escolhida pelo utilizador (Novo projeto abre o explorador de ficheiros na pasta dos
+projetos, Documentos\\ArticLab\\Projetos). Muda-se de projeto no botão com o nome dele, ao lado dos menus, ou no menu
+Ficheiro.
+"""
 from __future__ import annotations
 
 import html
+import os
 from pathlib import Path
 
-from PySide6.QtCore import QEvent, QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QAction, QActionGroup, QGuiApplication, QKeySequence, QPixmap
-from PySide6.QtWidgets import (QApplication, QComboBox, QHBoxLayout, QInputDialog, QLabel, QListWidget,
-                               QListWidgetItem, QMainWindow, QMenu, QMenuBar, QMessageBox, QPushButton,
-                               QSizePolicy, QSplitter, QStackedWidget, QVBoxLayout, QWidget)
+from PySide6.QtCore import QEvent, QStandardPaths, Qt, QTimer, QUrl, Signal
+from PySide6.QtGui import QAction, QActionGroup, QDesktopServices, QGuiApplication, QKeySequence, QPixmap
+from PySide6.QtWidgets import (QApplication, QComboBox, QFileDialog, QHBoxLayout, QInputDialog, QLabel, QMainWindow,
+                               QMenu, QMenuBar, QMessageBox, QPushButton, QSizePolicy, QStackedWidget, QToolButton,
+                               QVBoxLayout, QWidget)
 
-from ..dominio.modelos import MOTORES, outro_motor
+from ..dominio.modelos import MOTORES, Projeto, outro_motor
 from ..dominio.niveis import NIVEIS
 from .project_view import ABAS, ProjectView
 from .settings_dialog import PAGINAS, SettingsDialog
@@ -18,9 +24,35 @@ from .theme import ACCENT, MUTED, icon
 from ..dominio.portas import DefinicoesPrograma, Ligacoes, Motor
 from ..servicos.definicoes import ServicoDefinicoes
 from ..servicos.indices import Indices
-from ..servicos.projetos import Projetos
+from ..servicos.projetos import nome_de_pasta, Projetos
 
-NAME_ROLE = Qt.UserRole + 1
+TITULO = "ArticLab · Pesquisa de Referências"
+
+
+def _mesma(a: Path, b: Path) -> bool:
+    return os.path.normcase(os.path.abspath(a)) == os.path.normcase(os.path.abspath(b))
+
+
+def _dentro(a: Path, b: Path) -> bool:
+    """a fica dentro de b (em qualquer nível)?"""
+    return Path(os.path.abspath(b)) in Path(os.path.abspath(a)).parents
+
+
+def _local(onde) -> Path | None:
+    p = QStandardPaths.writableLocation(onde)
+    return Path(p) if p else None
+
+
+def _documentos() -> Path:
+    return _local(QStandardPaths.DocumentsLocation) or Path.home()
+
+
+def _pasta_geral(p: Path) -> bool:
+    """Uma pasta que não é de um projeto: a raiz de um disco, a pasta do utilizador, Documentos, Ambiente de trabalho
+    ou Transferências."""
+    gerais = [_local(x) for x in (QStandardPaths.HomeLocation, QStandardPaths.DesktopLocation,
+                                  QStandardPaths.DocumentsLocation, QStandardPaths.DownloadLocation)]
+    return p.parent == p or any(g is not None and _mesma(p, g) for g in gerais)
 
 
 class MainWindow(QMainWindow):
@@ -32,8 +64,12 @@ class MainWindow(QMainWindow):
         self.projetos = projetos
         self.ligacoes = ligacoes
         self.views: dict[str, ProjectView] = {}
+        self.atual: str | None = None               # o projeto aberto
+        self._ids_conhecidos: set[str] = set()
+        self._painel_visivel = True                 # a barra da pesquisa (Ctrl+B)
+        self._ocupado = False                       # a meio de uma pesquisa não se muda de projeto
         self.sync = None
-        self.setWindowTitle("ArticLab · Pesquisa de Referências")
+        self.setWindowTitle(TITULO)
         # tamanho em janela (ao sair de maximizada): nunca maior do que o ecrã
         ecra = QGuiApplication.primaryScreen().availableGeometry()
         self.resize(min(1440, ecra.width() - 40), min(880, ecra.height() - 60))
@@ -55,7 +91,20 @@ class MainWindow(QMainWindow):
         tl.addLayout(name)
         tl.addSpacing(8)
         self.barra_menus = QMenuBar(top)  # na linha do logótipo, e não numa barra própria por cima
+        self.barra_menus.setSizePolicy(QSizePolicy.Maximum, QSizePolicy.Preferred)  # não estica: o projeto vem logo a seguir
         tl.addWidget(self.barra_menus, 0, Qt.AlignVCenter)
+        tl.addSpacing(6)
+        # o projeto aberto: clicar mostra os outros (por ordem alfabética) e as ações de criar e abrir
+        self.b_projeto = QToolButton(objectName="Projeto")
+        self.b_projeto.setIcon(icon("folder", ACCENT))
+        self.b_projeto.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
+        self.b_projeto.setPopupMode(QToolButton.InstantPopup)
+        self.b_projeto.setCursor(Qt.PointingHandCursor)
+        self.menu_projeto = QMenu(self.b_projeto)
+        self.menu_projeto.setToolTipsVisible(True)
+        self.menu_projeto.aboutToShow.connect(lambda: self._preencher_projetos(self.menu_projeto, acoes=True))
+        self.b_projeto.setMenu(self.menu_projeto)
+        tl.addWidget(self.b_projeto, 0, Qt.AlignVCenter)
         tl.addStretch()
         tl.addWidget(QLabel("Motor", objectName="FieldLabel"))
         self.engine_box = QComboBox()
@@ -68,38 +117,7 @@ class MainWindow(QMainWindow):
         tl.addWidget(self.sync_label, 0, Qt.AlignVCenter)
         self._fill_engines()
 
-        # ---- barra lateral: projetos
-        left = QWidget(objectName="Sidebar")
-        ll = QVBoxLayout(left)
-        ll.setContentsMargins(12, 16, 12, 12)
-        ll.setSpacing(8)
-        head = QHBoxLayout()
-        head.addWidget(QLabel("PROJETOS", objectName="SectionTitle"))
-        head.addStretch()
-        ll.addLayout(head)
-        self.plist = QListWidget()
-        self.plist.setIconSize(QSize(18, 18))
-        self.plist.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        self.plist.setTextElideMode(Qt.ElideRight)
-        self.plist.currentItemChanged.connect(self._select_project)
-        self.plist.itemDoubleClicked.connect(lambda _: self.rename_project())
-        ll.addWidget(self.plist)
-        b_new = QPushButton(" Novo projeto", objectName="Primary")
-        b_new.setIcon(icon("plus", "#ffffff"))
-        b_new.clicked.connect(self.new_project)
-        ll.addWidget(b_new)
-        row = QHBoxLayout()
-        b_ren = QPushButton(" Renomear", objectName="Ghost")
-        b_ren.setIcon(icon("pencil", MUTED))
-        b_ren.clicked.connect(self.rename_project)
-        b_del = QPushButton(" Apagar", objectName="Ghost")
-        b_del.setIcon(icon("trash", MUTED))
-        b_del.clicked.connect(self.delete_project)
-        row.addWidget(b_ren)
-        row.addWidget(b_del)
-        ll.addLayout(row)
-
-        # ---- conteúdo
+        # ---- conteúdo: o projeto aberto (pesquisa à esquerda, resultados à direita) ou, sem nenhum, como começar
         self.stack = QStackedWidget()
         self.empty = QWidget()
         el = QVBoxLayout(self.empty)
@@ -109,22 +127,29 @@ class MainWindow(QMainWindow):
             big.setPixmap(QPixmap(str(logotipo)).scaled(120, 120, Qt.KeepAspectRatio, Qt.SmoothTransformation))
         big.setAlignment(Qt.AlignCenter)
         el.addWidget(big)
-        t = QLabel("Sem projetos ainda", objectName="EmptyTitle")
+        t = QLabel("Nenhum projeto aberto", objectName="EmptyTitle")
         t.setAlignment(Qt.AlignCenter)
         el.addWidget(t)
-        s = QLabel("Crie um projeto na barra lateral para começar a pesquisar referências.", objectName="Hint")
+        s = QLabel("Cada projeto fica na sua pasta. Crie um projeto novo ou abra a pasta de um projeto.",
+                   objectName="Hint")
         s.setAlignment(Qt.AlignCenter)
         el.addWidget(s)
+        botoes = QHBoxLayout()
+        botoes.setSpacing(10)
+        botoes.addStretch()
+        b_novo = QPushButton(" Novo projeto", objectName="Primary")
+        b_novo.setIcon(icon("plus", "#ffffff"))
+        b_novo.clicked.connect(self.new_project)
+        b_abrir = QPushButton(" Abrir projeto")
+        b_abrir.setIcon(icon("folder"))
+        b_abrir.clicked.connect(self.open_project)
+        botoes.addWidget(b_novo)
+        botoes.addWidget(b_abrir)
+        botoes.addStretch()
+        el.addSpacing(8)
+        el.addLayout(botoes)
         el.addStretch()
         self.stack.addWidget(self.empty)
-        split = QSplitter()
-        split.setHandleWidth(1)
-        split.addWidget(left)
-        split.addWidget(self.stack)
-        split.setSizes([210, 1230])
-        split.setStretchFactor(1, 1)
-        split.setChildrenCollapsible(False)  # a lista esconde-se pelo menu Ver (Ctrl+B), não por engano
-        self.left = left
 
         central = QWidget()
         cl = QVBoxLayout(central)
@@ -132,7 +157,7 @@ class MainWindow(QMainWindow):
         cl.setSpacing(0)
         top.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
         cl.addWidget(top)
-        cl.addWidget(split, 1)
+        cl.addWidget(self.stack, 1)
         self.setCentralWidget(central)
         self._criar_menus()
         self.statusBar().showMessage("Pronto.")
@@ -209,8 +234,9 @@ class MainWindow(QMainWindow):
         self._atualizar_menus()
 
     def set_busy(self, on: bool) -> None:
+        self._ocupado = on
         self.engine_box.setEnabled(not on)
-        self.plist.setEnabled(not on)
+        self.b_projeto.setEnabled(not on)
         self.statusBar().showMessage("A pesquisar…" if on else "Pronto.")
         self._atualizar_menus()
 
@@ -244,9 +270,20 @@ class MainWindow(QMainWindow):
             return a
 
         m = menu("&Ficheiro")
-        self._acao(m, "Novo projeto…", self.new_project, "Ctrl+N")
+        self.a_novo = self._acao(m, "Novo projeto…", self.new_project, "Ctrl+N",
+                                 "Escolher ou criar a pasta do projeto, na pasta dos projetos")
+        self.a_abrir = self._acao(m, "Abrir projeto…", self.open_project, "Ctrl+Shift+O",
+                                  "Abrir o projeto de uma pasta")
+        self.menu_projetos = m.addMenu("Projetos")
+        self.menu_projetos.setToolTipsVisible(True)
+        self.menu_projetos.aboutToShow.connect(lambda: self._preencher_projetos(self.menu_projetos))
+        self.a_pasta = proj(self._acao(m, "Abrir a pasta do projeto", self.abrir_pasta_do_projeto,
+                                       dica="Mostrar a pasta do projeto no explorador de ficheiros"))
+        self.a_mudar_pasta = proj(self._acao(m, "Mudar o projeto de pasta…", self.mudar_pasta,
+                                             dica="Passar o projeto para outra pasta"))
+        m.addSeparator()
         proj(self._acao(m, "Renomear projeto…", self.rename_project))
-        proj(self._acao(m, "Apagar projeto…", self.delete_project))
+        self.a_apagar = proj(self._acao(m, "Apagar projeto…", self.delete_project))
         m.addSeparator()
         self.a_importar = proj(self._acao(
             m, "Importar orçamento…", lambda: na(ProjectView.load_budget, 0, livre=True), "Ctrl+O",
@@ -295,7 +332,8 @@ class MainWindow(QMainWindow):
         for i, nome in enumerate(ABAS):
             proj(self._acao(m, nome, lambda i=i: na(lambda v: None, i), f"Ctrl+{i + 1}"))
         m.addSeparator()
-        self.a_lista = self._acao(m, "Lista de projetos", self.alternar_lista_projetos, "Ctrl+B", marcavel=True)
+        self.a_painel = self._acao(m, "Barra da pesquisa", self.alternar_painel, "Ctrl+B",
+                                   "Esconder a pesquisa à esquerda, para os resultados ficarem com a largura toda", True)
         self.a_ecra = self._acao(m, "Ecrã inteiro", self.alternar_ecra_inteiro, "F11",
                                  "Sem barra de título nem barra de tarefas (F11 outra vez para sair)", True)
 
@@ -328,13 +366,16 @@ class MainWindow(QMainWindow):
         for a in self._de_projeto:
             a.setEnabled(v is not None)
         if v is not None:
-            livre = not v.ocupado()
-            self.a_importar.setEnabled(livre)
+            livre = not (v.ocupado() or self._ocupado)
+            for a in (self.a_importar, self.a_mudar_pasta, self.a_apagar):
+                a.setEnabled(livre)
             self.a_foto.setEnabled(livre and v.btn_photo.isEnabled())
             for a, chk in ((self.a_guiada, v.chk_guiada), (self.a_comparar, v.chk_compare),
                            (self.a_web, v.chk_web)):
                 a.setChecked(chk.isChecked())
-        self.a_lista.setChecked(not self.left.isHidden())
+        for a in (self.a_novo, self.a_abrir, self.menu_projetos.menuAction()):
+            a.setEnabled(not self._ocupado)  # a meio de uma pesquisa não se muda de projeto
+        self.a_painel.setChecked(self._painel_visivel)
         self.a_ecra.setChecked(self.isFullScreen())
         atual = self.engine_box.currentData()
         for mo, a in self.a_motores.items():
@@ -389,9 +430,15 @@ class MainWindow(QMainWindow):
             self.statusBar().showMessage("Ecrã inteiro. Prima F11 para sair.", 6000)
         self._atualizar_menus()
 
-    def alternar_lista_projetos(self) -> None:
-        self.left.setVisible(self.left.isHidden())
+    def mostrar_painel(self, on: bool) -> None:
+        """A barra da pesquisa, à esquerda, em todos os projetos (Ctrl+B esconde e mostra, como no VS Code)."""
+        self._painel_visivel = on
+        for v in self.views.values():
+            v.mostrar_painel(on)
         self._atualizar_menus()
+
+    def alternar_painel(self) -> None:
+        self.mostrar_painel(not self._painel_visivel)
 
     def changeEvent(self, e) -> None:
         super().changeEvent(e)
@@ -436,66 +483,203 @@ class MainWindow(QMainWindow):
 
     # ------------------------------------------------------------------ projetos
     def reload_projects(self, select: str | None = None) -> None:
-        cur = select or (self.plist.currentItem().data(Qt.UserRole) if self.plist.currentItem() else None)
-        self.plist.blockSignals(True)
-        self.plist.clear()
-        for p in self.projetos.lista():
-            it = QListWidgetItem(icon("folder", ACCENT), p.nome)
-            it.setData(Qt.UserRole, p.id)
-            it.setData(NAME_ROLE, p.nome)
-            self.plist.addItem(it)
-            if p.id == cur:
-                self.plist.setCurrentItem(it)
-        self.plist.blockSignals(False)
-        if self.plist.currentItem() is None and self.plist.count():
-            self.plist.setCurrentRow(0)
-        self._select_project(self.plist.currentItem(), None)
+        """Abre o projeto `select` ou, sem ele, o que está aberto, o último aberto ou o primeiro por ordem alfabética.
+        Fecha os que deixaram de existir (apagados, ou com a pasta inacessível)."""
+        ids = [p.id for p in self.projetos.lista()]
+        self._ids_conhecidos = set(ids)
+        for pid in [pid for pid, v in self.views.items() if pid not in self._ids_conhecidos and not v.ocupado()]:
+            self._fechar_vista(pid)
+        pid = next((x for x in (select, self.atual, self.projetos.ultimo_aberto()) if x in self._ids_conhecidos),
+                   ids[0] if ids else None)
+        self._mostrar(pid)
 
-    def _select_project(self, cur, _prev) -> None:
-        if cur is None:
+    def _mostrar(self, pid: str | None) -> None:
+        if pid is None:
+            self.atual = None
             self.stack.setCurrentWidget(self.empty)
         else:
-            pid = cur.data(Qt.UserRole)
             if pid not in self.views:
-                p = self.projetos.obter(pid)
-                self.views[pid] = ProjectView(p, self.projetos, self)
-                self.stack.addWidget(self.views[pid])
+                v = ProjectView(self.projetos.obter(pid), self.projetos, self)
+                v.mostrar_painel(self._painel_visivel)
+                self.views[pid] = v
+                self.stack.addWidget(v)
             self.stack.setCurrentWidget(self.views[pid])
+            if pid != self.atual:
+                self.projetos.lembrar_aberto(pid)  # é este que abre da próxima vez
+            self.atual = pid
+        self._mostrar_projeto()
         self._atualizar_menus()
 
-    def new_project(self) -> None:
-        nome, ok = QInputDialog.getText(self, "Novo projeto", "Nome do projeto:")
-        if ok and nome.strip():
-            p = self.projetos.criar(nome.strip())
-            self.reload_projects(p.id)
+    def _mostrar_projeto(self) -> None:
+        """O nome do projeto aberto no botão ao lado dos menus e no título da janela (barra de tarefas)."""
+        v = self.vista()
+        if v is None:
+            self.b_projeto.setText("Sem projeto")
+            self.b_projeto.setToolTip("Criar ou abrir um projeto")
+            self.setWindowTitle(TITULO)
+            return
+        p = v.project
+        self.b_projeto.setText(self.b_projeto.fontMetrics().elidedText(p.nome, Qt.ElideRight, 240))
+        self.b_projeto.setToolTip(f"Projeto aberto: {p.nome}\nPasta: {p.pasta or 'na pasta do programa'}\n"
+                                  "Clique para mudar de projeto.")
+        self.setWindowTitle(f"{p.nome} · ArticLab")
 
-    def rename_project(self) -> None:
-        it = self.plist.currentItem()
-        if not it:
-            return
-        pid = it.data(Qt.UserRole)
-        nome, ok = QInputDialog.getText(self, "Renomear", "Novo nome:", text=it.data(NAME_ROLE))
-        if ok and nome.strip():
-            self.projetos.mudar_nome(pid, nome.strip())
-            if pid in self.views:
-                self.views[pid].project.nome = nome.strip()
-            self.reload_projects(pid)
+    def _preencher_projetos(self, menu: QMenu, acoes: bool = False) -> None:
+        """Os projetos por ordem alfabética, com o aberto marcado; no botão do projeto, também criar e abrir."""
+        menu.clear()
+        projetos = self.projetos.lista()
+        for p in projetos:
+            a = menu.addAction(p.nome)
+            a.setCheckable(True)
+            a.setChecked(p.id == self.atual)
+            a.setToolTip(str(p.pasta) if p.pasta else "Na pasta do programa")
+            a.setEnabled(not self._ocupado)
+            a.triggered.connect(lambda _=False, pid=p.id: self.reload_projects(pid))
+        if not projetos:
+            menu.addAction("Ainda não há projetos").setEnabled(False)
+        if acoes:
+            menu.addSeparator()
+            for a in (self.a_novo, self.a_abrir, self.a_pasta):
+                menu.addAction(a)
 
-    def delete_project(self) -> None:
-        it = self.plist.currentItem()
-        if not it:
-            return
-        if QMessageBox.question(self, "Apagar projeto",
-                                f"Apagar o projeto {it.data(NAME_ROLE)} e a sua base de dados neste PC?\n"
-                                "Fica uma cópia de segurança durante 30 dias.") != QMessageBox.Yes:
-            return
-        pid = it.data(Qt.UserRole)
+    def _fechar_vista(self, pid: str) -> None:
         v = self.views.pop(pid, None)
-        if v:
+        if v is not None:
             v.close_web()
             self.stack.removeWidget(v)
             v.deleteLater()
-        self.projetos.apagar(pid)
+        self.projetos.soltar(pid)  # a pasta do projeto fica livre
+
+    def _pasta_de_projetos(self, pasta: Path) -> bool:
+        """A pasta dos projetos, uma pasta acima dela (ex: Documentos\\ArticLab) ou uma pasta geral (Documentos,
+        Ambiente de trabalho...): não é a pasta de um projeto, é onde se cria uma."""
+        raiz = self.projetos.pasta_dos_projetos()
+        return _pasta_geral(pasta) or (raiz is not None and (_mesma(pasta, raiz) or _dentro(raiz, pasta)))
+
+    def _pedir_pasta_nova(self, pasta: Path, nome: str = "") -> tuple[Path, str] | None:
+        """Pede o nome do projeto: fica numa pasta nova, com esse nome, dentro desta."""
+        nome, ok = QInputDialog.getText(self, "Pasta do projeto",
+                                        f"Nome do projeto (fica numa pasta nova, dentro de {pasta}):", text=nome)
+        if not ok or not nome.strip():
+            return None
+        return pasta / nome_de_pasta(nome.strip()), nome.strip()
+
+    def _escolher_pasta(self, titulo: str, nome: str = "") -> tuple[Path, str] | None:
+        """O explorador de ficheiros, aberto na pasta dos projetos. Devolve (pasta escolhida, nome do projeto).
+        Se a escolhida for a própria pasta dos projetos (ou uma acima dela, ou uma pasta geral, como Documentos), pede
+        o nome e o projeto fica numa pasta nova lá dentro: cada projeto na sua pasta."""
+        inicio = self.projetos.pasta_dos_projetos() or _documentos()
+        escolhida = QFileDialog.getExistingDirectory(self, titulo, str(inicio))
+        if not escolhida:
+            return None
+        pasta = Path(escolhida)
+        return self._pedir_pasta_nova(pasta, nome) if self._pasta_de_projetos(pasta) else (pasta, pasta.name)
+
+    def _abrir_ou_criar(self, pasta: Path, nome: str) -> Projeto:
+        """O projeto que a pasta já tem (com um aviso) ou um novo, criado nela."""
+        p = self.projetos.abrir_pasta(pasta)
+        if p is not None:
+            self.statusBar().showMessage(f"A pasta {pasta} já tinha o projeto {p.nome}: ficou aberto.", 8000)
+            return p
+        return self.projetos.criar(nome, pasta)
+
+    def new_project(self) -> None:
+        """Abre o explorador de ficheiros na pasta dos projetos: o projeto fica na pasta escolhida (ou numa nova)."""
+        escolha = self._escolher_pasta("Novo projeto: escolha a pasta do projeto ou crie uma nova")
+        if escolha is None:
+            return
+        pasta, nome = escolha
+        try:
+            p = self._abrir_ou_criar(pasta, nome)
+        except (OSError, ValueError) as e:
+            QMessageBox.warning(self, "Novo projeto", f"Não consegui criar o projeto na pasta {pasta}: {e}")
+            return
+        self.reload_projects(p.id)
+
+    def open_project(self) -> None:
+        inicio = self.projetos.pasta_dos_projetos() or _documentos()
+        escolhida = QFileDialog.getExistingDirectory(self, "Abrir projeto: escolha a pasta do projeto", str(inicio))
+        if not escolhida:
+            return
+        pasta = Path(escolhida)
+        try:
+            p = self.projetos.abrir_pasta(pasta)
+            if p is None:
+                geral = self._pasta_de_projetos(pasta)  # ex: a pasta dos projetos, em vez da de um deles
+                texto = (f"Escolheu a pasta {pasta}, e não a pasta de um projeto.\nCriar um projeto novo, numa pasta "
+                         "dentro desta?" if geral else
+                         f"A pasta {pasta} ainda não tem um projeto do ArticLab.\nCriar um projeto nesta pasta?")
+                if QMessageBox.question(self, "Abrir projeto", texto) != QMessageBox.Yes:
+                    return
+                escolha = self._pedir_pasta_nova(pasta) if geral else (pasta, pasta.name)
+                if escolha is None:
+                    return
+                p = self._abrir_ou_criar(*escolha)
+        except (OSError, ValueError) as e:
+            QMessageBox.warning(self, "Abrir projeto", f"Não consegui abrir o projeto da pasta {pasta}: {e}")
+            return
+        self.reload_projects(p.id)
+
+    def abrir_pasta_do_projeto(self) -> None:
+        v = self.vista()
+        if v is None:
+            return
+        if v.project.pasta is None:
+            if QMessageBox.question(self, "Pasta do projeto",
+                                    f"O projeto {v.project.nome} está guardado na pasta do programa, e não numa pasta "
+                                    "sua.\nQuer escolher uma pasta para ele?") == QMessageBox.Yes:
+                self.mudar_pasta()
+            return
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(v.project.pasta)))
+
+    def mudar_pasta(self) -> None:
+        """Passa o projeto aberto para outra pasta (ex: um projeto antigo, guardado na pasta do programa)."""
+        v = self.vista()
+        if v is None or self._esperar(v):
+            return
+        p = v.project
+        escolha = self._escolher_pasta(f"Escolha a pasta do projeto {p.nome}", p.nome)
+        if escolha is None or (p.pasta is not None and _mesma(escolha[0], p.pasta)):
+            return
+        pasta = escolha[0]
+        self._fechar_vista(p.id)
+        try:
+            self.projetos.mover(p.id, pasta)
+            self.statusBar().showMessage(f"O projeto {p.nome} está agora na pasta {pasta}.", 8000)
+        except (OSError, LookupError) as e:
+            QMessageBox.warning(self, "Mudar o projeto de pasta", f"Não consegui passar o projeto para {pasta}: {e}\n"
+                                "O projeto continua onde estava.")
+        self.reload_projects(p.id)
+
+    def _esperar(self, v: ProjectView) -> bool:
+        if v.ocupado():
+            self.statusBar().showMessage("Aguarde: há uma pesquisa a decorrer.", 4000)
+        return v.ocupado()
+
+    def rename_project(self) -> None:
+        v = self.vista()
+        if v is None:
+            return
+        nome, ok = QInputDialog.getText(self, "Renomear projeto", "Novo nome (a pasta do projeto fica como está):",
+                                        text=v.project.nome)
+        if ok and nome.strip():
+            self.projetos.mudar_nome(v.project.id, nome.strip())
+            v.project.nome = nome.strip()
+            self._mostrar_projeto()
+
+    def delete_project(self) -> None:
+        v = self.vista()
+        if v is None or self._esperar(v):
+            return
+        p = v.project
+        onde = (f"\nSai só a base de dados do programa: a pasta {p.pasta} e os seus outros ficheiros ficam."
+                if p.pasta else "")
+        if QMessageBox.question(self, "Apagar projeto", f"Apagar o projeto {p.nome} neste PC?{onde}\n"
+                                "Fica uma cópia de segurança durante 30 dias.") != QMessageBox.Yes:
+            return
+        self._fechar_vista(p.id)
+        self.projetos.apagar(p.id)
+        self.atual = None
         self.reload_projects()
 
     # ------------------------------------------------------------------ definições
@@ -530,9 +714,8 @@ class MainWindow(QMainWindow):
         n = len(self.sync.peers) if self.sync else 0
         self._pill(self.sync_label, f"Rede local: {n} PC(s)", "PillOk", msg)
         if msg.startswith("Recebidas"):
-            existing = {self.plist.item(i).data(Qt.UserRole) for i in range(self.plist.count())}
-            if {p.id for p in self.projetos.lista()} != existing:
-                self.reload_projects()
+            if {p.id for p in self.projetos.lista()} != self._ids_conhecidos:
+                self.reload_projects()  # chegou um projeto novo de outro PC: fica no menu Projetos
             for v in self.views.values():
                 QTimer.singleShot(0, v.refresh_all)
 

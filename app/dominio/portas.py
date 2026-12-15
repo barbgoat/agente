@@ -5,6 +5,7 @@ import threading
 from abc import ABC, abstractmethod
 from contextlib import nullcontext
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, Callable, ContextManager, Iterator, Protocol
 
 from .modelos import EntradaCatalogo, Produto, Projeto, Referencia, Resultado, Site
@@ -217,11 +218,23 @@ class RepositorioProjeto(Protocol):
 
 
 class Repositorio(Protocol):
-    """Todos os projetos."""
+    """Todos os projetos. Cada um pode estar numa pasta escolhida pelo utilizador."""
 
     def list(self) -> list[Projeto]: ...
 
-    def create(self, nome: str) -> Projeto: ...
+    def create(self, nome: str, pid: str | None = ..., pasta: Path | None = ...) -> Projeto: ...
+
+    def abrir_pasta(self, pasta: Path) -> Projeto | None: ...
+
+    def mover(self, pid: str, pasta: Path) -> Projeto: ...
+
+    def soltar(self, pid: str) -> None: ...
+
+    def pasta_dos_projetos(self) -> Path | None: ...
+
+    def lembrar_aberto(self, pid: str) -> None: ...
+
+    def ultimo_aberto(self) -> str | None: ...
 
     def delete(self, pid: str) -> None: ...
 

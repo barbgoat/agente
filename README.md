@@ -124,10 +124,11 @@ datasheet · página de origem · confiança (exato / provável / alternativa / 
 
 | | |
 |---|---|
-| Projetos | "Caixas" à esquerda, cada uma com o seu chat e a sua base `data\projetos\<id>\projeto.db` |
-| Pesquisa guiada | Um passo de cada vez: escolha o **Material** (Elétrico, Automação ou Pneumático / mecânico) e aparecem só as **Medidas**, os **Requisitos** e a **Marca** dele; **Mudar material** volta atrás. Várias opções no mesmo grupo dão várias pesquisas (até 12 de uma vez); o texto a pesquisar aparece antes de carregar em Pesquisar. A caixa de texto continua: serve para detalhes e quantidade (`10 x`). Sem material escolhido, ao escrever aparecem as marcas, para juntar ao texto. Desliga-se em **Opções** ou com `Ctrl+G`. Com uma marca pedida, os produtos de outras marcas descem para alternativa |
-| Menus e atalhos | Barra no topo, à esquerda, como no VS Code: **Ficheiro** (projetos, importar orçamento, exportar), **Pesquisa** (nova pesquisa, foto, opções), **Resultados** (guardar, rejeitar, pedidos de preço), **Ver** (separadores, lista de projetos, ecrã inteiro), **Definições** (motores, sites, rede local, motor a usar) e **Ajuda**. Atalhos: `Ctrl+N` novo projeto, `Ctrl+O` importar orçamento, `Ctrl+E` exportar, `Ctrl+F` nova pesquisa, `Ctrl+G` pesquisa guiada, `Ctrl+S` guardar marcadas, `Ctrl+1` a `Ctrl+5` separadores, `Ctrl+Shift+1` a `Ctrl+Shift+3` nível de pesquisa, `Ctrl+B` lista de projetos, `F11` ecrã inteiro, `Ctrl+,` Definições, `F1` lista de atalhos. `Alt` abre os menus pelo teclado |
-| Ecrã | Abre maximizada; `F11` ecrã inteiro. Cabe em 1278 x 661 (portátil Full HD a 150%). Ao pesquisar, se faltar altura, as escolhas recolhem-se e fica só o resumo; **Mostrar escolhas** volta a abri-las. A barra entre a pesquisa e os resultados arrasta-se |
+| Projetos | Cada projeto fica na sua pasta. Os projetos ficam em `Documentos\ArticLab\Projetos`, que o programa cria ao abrir. **Novo projeto** abre o explorador de ficheiros nessa pasta: escolha a pasta da obra, ou crie uma com **Nova pasta**. Escolher a própria pasta dos projetos (ou uma acima dela, como Documentos) pede o nome e cria lá dentro a pasta do projeto. Um projeto também pode ficar noutro sítio (ex: numa pasta de rede): basta escolher essa pasta. A base de dados do programa fica em `<pasta do projeto>\ArticLab\projeto.db`; os orçamentos, as fotos e as exportações abrem nessa pasta. O projeto aberto aparece no botão ao lado dos menus (clicar mostra os outros, por ordem alfabética) e no título da janela; também em **Ficheiro > Projetos**. **Abrir projeto** (`Ctrl+Shift+O`) abre o de uma pasta: uma pasta mudada de nome ou de sítio no explorador volta a abrir-se assim, e uma cópia da pasta passa a ser um projeto à parte. Só o projeto aberto prende a pasta: as dos outros podem mudar de nome com o programa aberto. **Apagar projeto** tira só a base de dados do programa: a pasta e os seus outros ficheiros ficam. Os projetos de antes (em `data\projetos\<id>`) continuam a abrir; **Ficheiro > Mudar o projeto de pasta** passa-os para uma pasta sua. Numa pasta de rede, não abra o mesmo projeto em dois PCs ao mesmo tempo (para isso há a rede local) |
+| Pesquisa | Na barra à esquerda: a caixa de texto, o nível (LOW, MEDIUM, HIGH), **Pesquisar**, **Orçamento**, **Foto**, **Opções** e, por baixo, a pesquisa guiada. Os resultados ficam à direita, com a altura toda; pesquisar com outro separador à frente traz os resultados para a frente. `Ctrl+B` esconde a barra, para os resultados ficarem com a largura toda; arrastar a beira alarga-a |
+| Pesquisa guiada | Um passo de cada vez: escolha o **Material** e aparecem só a **Marca**, as **Medidas** e os **Requisitos** dele; **Mudar material** volta atrás. Tudo por ordem alfabética: tipos (Automação, Elétrico, Pneumático / mecânico), materiais, secções, grupos e marcas; as medidas ficam da menor para a maior. O texto pesquisado segue a ordem em que as lojas escrevem (`disjuntor 1P 16A curva C ABB`). Os botões e as caixas passam à linha seguinte quando não cabem. Várias opções no mesmo grupo dão várias pesquisas (até 12 de uma vez); o texto a pesquisar aparece em baixo, antes de carregar em Pesquisar. A caixa de texto continua: serve para detalhes e quantidade (`10 x`). Sem material escolhido, ao escrever aparecem as marcas, para juntar ao texto. Desliga-se em **Opções** ou com `Ctrl+G`. Com uma marca pedida, os produtos de outras marcas descem para alternativa |
+| Menus e atalhos | Barra no topo, à esquerda, como no VS Code: **Ficheiro** (novo, abrir, projetos, pasta do projeto, importar orçamento, exportar), **Pesquisa** (nova pesquisa, foto, opções), **Resultados** (guardar, rejeitar, pedidos de preço), **Ver** (separadores, barra da pesquisa, ecrã inteiro), **Definições** (motores, sites, rede local, motor a usar) e **Ajuda**. Atalhos: `Ctrl+N` novo projeto, `Ctrl+Shift+O` abrir projeto, `Ctrl+O` importar orçamento, `Ctrl+E` exportar, `Ctrl+F` nova pesquisa, `Ctrl+G` pesquisa guiada, `Ctrl+S` guardar marcadas, `Ctrl+1` a `Ctrl+5` separadores, `Ctrl+Shift+1` a `Ctrl+Shift+3` nível de pesquisa, `Ctrl+B` barra da pesquisa, `F11` ecrã inteiro, `Ctrl+,` Definições, `F1` lista de atalhos. `Alt` abre os menus pelo teclado |
+| Ecrã | Abre maximizada; `F11` ecrã inteiro. Cabe em 1278 x 661 (portátil Full HD a 150%), com todos os materiais à vista; quando a pesquisa guiada não cabe (ex: depois de escolher o material), desliza em vez de esmagar as linhas |
 | Mensagens | Os avisos e a resposta da última pesquisa aparecem por cima dos resultados; tudo o que foi dito fica no separador **Histórico** |
 | Opções | O botão **Opções** junta pesquisa guiada, comparar motores e procurar sempre nos sites; mostra quantas das duas últimas estão ligadas |
 | Motor | Seletor sempre visível na barra superior; com o rato em cima, o modelo, se lê fotos e o motor de reserva (também em **Definições > Motor a usar**). Fallback opcional para o outro motor, com aviso nos resultados |
@@ -161,18 +162,18 @@ Cada parte é um módulo independente; a pesquisa só os coordena. Dependências
 | `app/llm/` | Motores (Claude, compatível OpenAI). |
 | `app/dominio/niveis.py` | O que muda em LOW, MEDIUM e HIGH (só dados: para afinar um nível basta mexer aqui). |
 | `app/servicos/pesquisa.py` | Coordena: base local → catálogo/site → (motor) → resultados. |
-| `app/dados/projeto_db.py` | Base de dados de cada projeto. Uma estragada não impede de usar as outras. |
+| `app/dados/projeto_db.py` | Base de dados de cada projeto, na pasta dele (`data/projetos/pastas.json` diz onde está cada um). Só a do projeto em uso fica aberta. Uma estragada não impede de usar as outras. |
 | `app/dados/copias.py` | Cópias de segurança dos projetos: quando fazer, quantas guardar, repor uma base estragada. |
 | `app/infra/ficheiros.py` | Gravar sem deixar ficheiros a meio: escreve ao lado e troca de uma vez. |
 | `app/infra/config.py`, `segredos.py` | Definições (`config.json`) e, encriptados, as chaves e o token da rede local. |
 | `app/infra/logs.py` | Registo de erros e métricas: ficheiro, máscara de chaves e exceções não tratadas. |
-| `app/servicos/projetos.py` | Projetos: listar, criar, mudar o nome, apagar e chegar aos dados de cada um. |
+| `app/servicos/projetos.py` | Projetos: listar, criar numa pasta, abrir o de uma pasta, mudar de pasta, mudar o nome, apagar e chegar aos dados de cada um. |
 | `app/servicos/definicoes.py` | Guardar definições e chaves, escolher o motor, testes de ligação e rede local. |
 | `app/servicos/` (`orcamento.py`, `validacao.py`, `pedidos.py`, `exportacao.py`) | orçamento.txt, validar e rejeitar, rascunhos, exportação. |
 | `app/sync/` | `catalogo.py`: quando atualizar e completar o índice de cada site. `lan.py`: rede local. |
 | `app/ui/familias.py` | Pesquisa guiada: tipos, materiais e as suas medidas, requisitos e marcas (só dados; para juntar um material novo basta acrescentar aqui). |
 | `app/ui/instancia.py` | Uma só janela: um cadeado (`data/programa.lock`) e um canal local, por onde o segundo arranque pede à janela aberta que venha para a frente. |
-| `app/ui/` | Interface (`main_window.py`: janela, menus e atalhos; `pesquisa_guiada.py`: o painel das caixas de seleção e a área que desliza; `nivel.py`: os botões LOW, MEDIUM e HIGH). |
+| `app/ui/` | Interface (`main_window.py`: janela, menus, atalhos e projetos; `project_view.py`: a pesquisa à esquerda e os separadores à direita; `pesquisa_guiada.py`: o painel das caixas de seleção, por ordem alfabética, e a área que desliza; `nivel.py`: os botões LOW, MEDIUM e HIGH). |
 
 Sonepar: o catálogo vem do mapa do site público (cerca de 124 mil produtos, ~15 s na 1.ª vez). O mapa abrevia os nomes
 e ainda lista produtos que já não existem; por isso a app lê também as listagens das categorias dos melhores
@@ -205,11 +206,12 @@ cópias dele ficam mais 30 dias.
 - **`config.json` estragado**: são usadas as definições da última vez que o programa abriu bem
   (`data\config.anterior.json`), com um aviso. O ficheiro estragado fica em `data\config.estragado.json`.
 - **Voltar a um dia anterior**, ou recuperar um projeto apagado: com o programa fechado, copie o ficheiro desse dia para
-  `data\projetos\<id do projeto>\projeto.db` (se a pasta já não existir, crie-a). Se usa a rede local e o projeto tinha
-  sido apagado, tire também a linha dele de `data\projetos\apagados.json`.
+  `<pasta do projeto>\ArticLab\projeto.db` (nos projetos de antes, `data\projetos\<id do projeto>\projeto.db`; se a
+  pasta já não existir, crie-a) e abra-o com **Ficheiro > Abrir projeto**.
 
-As cópias estão no mesmo disco. Para se proteger da perda do PC, copie de vez em quando a pasta `data` para outro sítio. As
-chaves (`chave_*.bin`) só funcionam nesta conta do Windows: noutro PC, volte a escrevê-las.
+As cópias estão no mesmo disco. Para se proteger da perda do PC, copie de vez em quando para outro sítio a pasta `data` e
+as pastas dos projetos (cada uma leva o seu projeto, na subpasta `ArticLab`). As chaves (`chave_*.bin`) só funcionam nesta
+conta do Windows: noutro PC, volte a escrevê-las.
 
 ## Registo de erros e métricas
 
@@ -239,7 +241,7 @@ scripts\correr_testes.bat ui         # só os que têm "ui" no nome (ver as áre
 scripts\correr_testes.bat -x         # para no primeiro erro (aceita opções do pytest)
 ```
 
-448 testes, todos em `scripts\testes\test_articlab.py`, com os sites e motores falsos que usam. O ficheiro está dividido
+464 testes, todos em `scripts\testes\test_articlab.py`, com os sites e motores falsos que usam. O ficheiro está dividido
 por áreas, e o nome de cada teste começa pela área (`test_<área>__…`), por isso `correr_testes.bat niveis` corre só essa:
 
 | Área | Testa |

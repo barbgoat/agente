@@ -83,7 +83,7 @@ class ResultsTable(QWidget):
         self.table.itemSelectionChanged.connect(self.mudou)
         self.table.itemChanged.connect(lambda it: it.column() == 0 and self.mudou.emit())
         self.table.setColumnHidden(C_MOTOR, True)  # só interessa ao comparar
-        self.vazio = QLabel("Os resultados aparecem aqui.\nEscolha um material em cima ou escreva o que procura.",
+        self.vazio = QLabel("Os resultados aparecem aqui.\nEscolha um material à esquerda ou escreva o que procura.",
                             objectName="Hint", alignment=Qt.AlignCenter)
         self.pilha = QStackedWidget()
         self.pilha.addWidget(self.vazio)

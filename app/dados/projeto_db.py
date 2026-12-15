@@ -1,4 +1,4 @@
-"""Base de dados SQLite: uma por projeto (data/projetos/<id>/projeto.db).
+"""Base de dados SQLite: uma por projeto (<pasta do projeto>/ArticLab/projeto.db, ou data/projetos/<id>/projeto.db).
 
 Tabelas: projetos, referencias, rejeitadas, pedidos, comparacoes (+ chat local e índice FTS5).
 Cada linha sincronizável tem:
@@ -14,22 +14,24 @@ import functools
 import inspect
 import json
 import logging
+import os
 import re
 import shutil
 import sqlite3
 import threading
 import time
 import uuid
+from contextlib import closing, contextmanager
 from pathlib import Path
 from typing import Iterator
 
 from ..dominio import texto as embeddings
 from ..infra.config import PROJECTS_DIR
-from ..infra.ficheiros import gravar, ler
+from ..infra.ficheiros import gravar, ler, trocar
 from ..dominio.modelos import NAO_ENCONTRADO, Projeto, SYNC_TABLES, today
 from ..dominio.regras import code_in_text
-from ..dominio.texto import looks_like_code, norm_ref
-from .copias import Copias
+from ..dominio.texto import looks_like_code, norm_ref, sem_acentos
+from .copias import Copias, em_bom_estado
 
 log = logging.getLogger(__name__)
 
@@ -470,42 +472,258 @@ class ProjectDB:
         return applied
 
 
+PASTA_DADOS = "ArticLab"  # dentro da pasta de cada projeto: a base de dados do programa
+REVER_PASTA_EM_FALTA_S = 60  # uma pasta inacessível (disco de rede desligado) só se volta a procurar passado este tempo
+
+
+def _mesma_pasta(a: Path, b: Path) -> bool:
+    return os.path.normcase(os.path.abspath(a)) == os.path.normcase(os.path.abspath(b))
+
+
+def _mesmo_ficheiro(a: Path, b: Path) -> bool:
+    """O mesmo ficheiro, mesmo escrito de outra maneira (ex: Z:\\Obra e \\\\servidor\\partilha\\Obra)."""
+    try:
+        return os.path.samefile(a, b)
+    except OSError:
+        return _mesma_pasta(a, b)
+
+
+def _ler_info(ficheiro: Path) -> dict | None:
+    """Dados do projeto (id, nome) de uma base fechada, só a ler. None se não for de um projeto."""
+    try:
+        with closing(sqlite3.connect(f"{Path(ficheiro).resolve().as_uri()}?mode=ro", uri=True)) as c:
+            c.row_factory = sqlite3.Row
+            linha = c.execute("SELECT * FROM projetos LIMIT 1").fetchone()
+            return dict(linha) if linha else None
+    except sqlite3.Error:
+        return None
+
+
 @um_de_cada_vez
 class ProjectStore:
-    """Gere as "caixas" de projeto: cada uma tem a sua pasta e base de dados.
+    """Gere os projetos: cada um tem a sua pasta e base de dados.
 
+    Um projeto fica na pasta que o utilizador escolher, com a base em <pasta>/ArticLab/projeto.db; os antigos e os que
+    chegam de outro PC ficam em <base>/<id>/projeto.db. A pasta dos projetos (Documentos\\ArticLab\\Projetos, dada pelo
+    main.py) é onde a escolha de pasta abre. pastas.json guarda a pasta de cada projeto, a pasta onde ficou o último
+    criado ou aberto (serve de pasta dos projetos se a outra faltar) e o último aberto.
+    Só ficam abertas as bases em uso: as outras abrem-se para ler e fecham-se logo, para não prender as pastas dos
+    projetos (o Windows não deixa mudar o nome a uma pasta com um ficheiro aberto).
     Os projetos apagados ficam anotados em apagados.json, para a rede local não os trazer de volta dos outros PCs.
     Uma base estragada não impede de usar as outras: verificar() repõe-na com a cópia mais recente (copias.py).
     """
 
-    def __init__(self, base: Path = PROJECTS_DIR, copias: Path | None = None):
+    def __init__(self, base: Path = PROJECTS_DIR, copias: Path | None = None, pasta_projetos: Path | None = None):
         self._vez = threading.RLock()
         self.base = Path(base)
+        self.pasta_projetos = Path(pasta_projetos) if pasta_projetos else None
         self.base.mkdir(parents=True, exist_ok=True)
         self._dbs: dict[str, ProjectDB] = {}
         self.copias = Copias(copias or self.base.parent / "copias")
         self._com_erro: set[str] = set()  # para o registo não repetir o mesmo erro a cada leitura
+        self._em_falta: dict[str, float] = {}  # id -> quando a pasta não estava acessível
+        self._registo = self._ler_registo()
 
     @staticmethod
     def valid_id(pid: str) -> bool:
         return bool(re.fullmatch(r"[0-9a-fA-F-]{8,64}", pid or ""))
 
     def list(self) -> list[Projeto]:
-        """Os que abrem. Um estragado não esconde os outros."""
+        """Os que abrem, por ordem alfabética. Um estragado não esconde os outros."""
         out = []
         for pid in self._ids():
             try:
-                info = self.db(pid).project_info()
+                with self._usar(pid) as db:
+                    info = db.project_info()
             except sqlite3.Error as e:
                 self._registar_erro(pid, e)
                 continue
-            out.append(Projeto(pid, info["nome"] if info else pid, self.base / pid))
-        return sorted(out, key=lambda p: p.nome.lower())
+            out.append(self._projeto(pid, info["nome"] if info else pid))
+        return sorted(out, key=lambda p: sem_acentos(p.nome))
 
     def _ids(self) -> Iterator[str]:
+        externos = self._registo["pastas"]
         for d in self.base.iterdir():
-            if d.is_dir() and self.valid_id(d.name) and (d / "projeto.db").exists():
+            if d.is_dir() and self.valid_id(d.name) and d.name not in externos and (d / "projeto.db").exists():
                 yield d.name
+        for pid in list(externos):
+            if self._acessivel(pid):
+                yield pid
+
+    # ---------------------------------------------------------------- onde está cada projeto
+    def _ler_registo(self) -> dict:
+        try:
+            dados = json.loads(ler(self.base / "pastas.json"))
+        except FileNotFoundError:
+            dados = {}
+        except (OSError, ValueError) as e:
+            log.warning("não consegui ler as pastas dos projetos: %s", type(e).__name__)
+            dados = {}
+        dados = dados if isinstance(dados, dict) else {}
+        pastas = dados.get("pastas") if isinstance(dados.get("pastas"), dict) else {}
+        dados["pastas"] = {pid: p for pid, p in pastas.items() if self.valid_id(pid) and isinstance(p, str) and p}
+        return dados
+
+    def _gravar_registo(self, obrigatorio: bool = True) -> None:
+        try:
+            gravar(self.base / "pastas.json", json.dumps(self._registo, indent=1, ensure_ascii=False))
+        except OSError as e:
+            log.error("não consegui gravar as pastas dos projetos: %s", type(e).__name__)
+            if obrigatorio:
+                raise
+
+    def _pasta(self, pid: str) -> Path | None:
+        p = self._registo["pastas"].get(pid)
+        return Path(p) if p else None
+
+    def _dados(self, pid: str) -> Path:
+        """A pasta da base de dados do projeto."""
+        pasta = self._pasta(pid)
+        return pasta / PASTA_DADOS if pasta else self.base / pid
+
+    def _ficheiro(self, pid: str) -> Path:
+        return self._dados(pid) / "projeto.db"
+
+    def _projeto(self, pid: str, nome: str) -> Projeto:
+        return Projeto(pid, nome, self._dados(pid), self._pasta(pid))
+
+    def _acessivel(self, pid: str) -> bool:
+        """A base do projeto está na pasta dele? Se não estiver (disco desligado, pasta mudada de sítio), não se volta a
+        procurar durante REVER_PASTA_EM_FALTA_S: um disco de rede desligado atrasava cada pesquisa."""
+        if pid in self._dbs:
+            return True
+        falhou = self._em_falta.get(pid)
+        if falhou is not None and time.monotonic() - falhou < REVER_PASTA_EM_FALTA_S:
+            return False
+        if self._ficheiro(pid).exists():
+            self._em_falta.pop(pid, None)
+            return True
+        self._em_falta[pid] = time.monotonic()
+        return False
+
+    def _registar_pasta(self, pid: str, pasta: Path) -> None:
+        """Passa a procurar o projeto nesta pasta; a pasta de cima fica anotada, para o caso de faltar a pasta dos
+        projetos."""
+        antes = dict(self._registo)
+        self._registo["pastas"] = {**self._registo["pastas"], pid: str(pasta)}
+        self._registo["raiz"] = str(pasta.parent)
+        try:
+            self._gravar_registo()
+        except OSError:
+            self._registo = antes
+            raise
+        self._em_falta.pop(pid, None)
+
+    @contextmanager
+    def _usar(self, pid: str) -> Iterator[ProjectDB]:
+        """A base do projeto: a que está aberta ou, se nenhuma estiver, uma aberta só para isto e fechada no fim."""
+        db = self._dbs.get(pid)
+        if db is not None:
+            yield db
+            return
+        db = ProjectDB(self._ficheiro(pid))
+        try:
+            yield db
+        finally:
+            db.close()
+
+    def pasta_dos_projetos(self) -> Path | None:
+        """Onde os projetos ficam e a escolha de pasta abre: a pasta dos projetos, criada se faltar. Sem ela (ou se não
+        se puder criar), a pasta onde ficou o último projeto criado ou aberto."""
+        if self.pasta_projetos is not None:
+            try:
+                self.pasta_projetos.mkdir(parents=True, exist_ok=True)
+                return self.pasta_projetos
+            except OSError as e:
+                log.warning("não consegui criar a pasta dos projetos: %s", type(e).__name__)
+        raiz = self._registo.get("raiz")
+        return Path(raiz) if isinstance(raiz, str) and raiz and Path(raiz).is_dir() else None
+
+    def lembrar_aberto(self, pid: str) -> None:
+        if self._registo.get("ultimo") != pid:
+            self._registo["ultimo"] = pid
+            self._gravar_registo(obrigatorio=False)
+
+    def ultimo_aberto(self) -> str | None:
+        pid = self._registo.get("ultimo")
+        return pid if isinstance(pid, str) else None
+
+    def abrir_pasta(self, pasta: Path) -> Projeto | None:
+        """O projeto guardado nesta pasta (aceita também a própria subpasta ArticLab). None se a pasta não tiver nenhum.
+        Uma cópia da pasta de um projeto que continua no sítio antigo passa a ser um projeto à parte."""
+        pasta = Path(pasta)
+        if pasta.name.lower() == PASTA_DADOS.lower() and (pasta / "projeto.db").exists():
+            pasta = pasta.parent
+        ficheiro = pasta / PASTA_DADOS / "projeto.db"
+        if not ficheiro.exists():
+            return None
+        info = _ler_info(ficheiro)
+        if info is None or not self.valid_id(info.get("id") or ""):
+            raise ValueError("a base de dados desta pasta está estragada ou não é de um projeto do ArticLab.")
+        pid, nome = info["id"], info["nome"]
+        if self.exists(pid) and not _mesmo_ficheiro(self._ficheiro(pid), ficheiro):
+            # o original continua no sítio dele: esta é uma cópia, que fica com o nome da pasta
+            pid, nome = str(uuid.uuid4()), pasta.name
+            with closing(sqlite3.connect(ficheiro)) as c:
+                c.execute("UPDATE projetos SET id=?, nome=?, updated_at=?, changed_at=?", (pid, nome, *_now2()))
+                c.commit()
+        if not (self._pasta(pid) and _mesma_pasta(self._pasta(pid), pasta)):
+            self._registar_pasta(pid, pasta)  # nova, ou mudada de sítio (ou de nome) no explorador
+        self._em_falta.pop(pid, None)
+        self._desanotar_apagado(pid)
+        return self._projeto(pid, nome)
+
+    def mover(self, pid: str, pasta: Path) -> Projeto:
+        """Passa o projeto para <pasta>/ArticLab. Copia, verifica a cópia e só depois apaga a base do sítio antigo.
+        Quem estava a usar a base fecha-a antes (soltar)."""
+        pasta = Path(pasta)
+        destino = pasta / PASTA_DADOS / "projeto.db"
+        if destino.exists():
+            raise FileExistsError(f"a pasta {pasta} já tem um projeto do ArticLab.")
+        if not self.exists(pid):
+            raise LookupError("O projeto já não existe neste PC.")
+        self.soltar(pid)
+        antes = self._dados(pid)
+        destino.parent.mkdir(parents=True, exist_ok=True)
+        novo = destino.with_name("projeto.tmp")
+        try:
+            with self._usar(pid) as db:
+                info = db.project_info()
+                db.copy_to(novo)
+            if em_bom_estado(novo) is None:
+                raise OSError("a cópia não ficou em bom estado")
+            trocar(novo, destino)
+            self._registar_pasta(pid, pasta)
+        except (OSError, sqlite3.Error) as e:
+            novo.unlink(missing_ok=True)
+            if self._dados(pid) != destino.parent:
+                destino.unlink(missing_ok=True)
+            if isinstance(e, sqlite3.Error):
+                raise OSError(f"a base de dados não se deixou copiar ({e})") from e
+            raise
+        self._apagar_base(antes)
+        return self._projeto(pid, info["nome"] if info else pid)
+
+    def soltar(self, pid: str) -> None:
+        """Fecha a base do projeto (ninguém a está a usar): a pasta dele fica livre para mudar de nome ou de sítio."""
+        db = self._dbs.pop(pid, None)
+        if db:
+            db.close()
+
+    def _apagar_base(self, dados: Path) -> None:
+        """Apaga a base de dados de um projeto e nada mais: os outros ficheiros da pasta são do utilizador."""
+        if _mesma_pasta(dados.parent, self.base):
+            shutil.rmtree(dados, ignore_errors=True)
+            return
+        for sufixo in ("", "-journal", "-wal", "-shm"):
+            try:
+                (dados / f"projeto.db{sufixo}").unlink(missing_ok=True)
+            except OSError as e:
+                log.error("não consegui apagar a base antiga do projeto: %s", type(e).__name__)
+        try:
+            dados.rmdir()  # só se ficou vazia
+        except OSError:
+            pass
 
     def _registar_erro(self, pid: str, e: Exception) -> None:
         if pid not in self._com_erro:
@@ -518,7 +736,7 @@ class ProjectStore:
         Devolve (avisos para mostrar, ids dos projetos repostos)."""
         avisos, repostos = [], []
         for pid in sorted(self._ids()):
-            ficheiro = self.base / pid / "projeto.db"
+            ficheiro = self._ficheiro(pid)
             estado = self._estado(pid)
             if estado == "bom":
                 continue
@@ -548,8 +766,8 @@ class ProjectStore:
     def _estado(self, pid: str) -> str:
         """"bom", "vazio" (sem os dados do projeto, ex: ficheiro cortado a zero), "estragado" ou "ocupado"."""
         try:
-            db = self._abrir(pid)  # ao abrir, o SQLite desfaz sozinho uma gravação que tenha ficado a meio
-            inteira, info = db.intact(), db.project_info()
+            with self._usar(pid) as db:  # ao abrir, o SQLite desfaz sozinho uma gravação que tenha ficado a meio
+                inteira, info = db.intact(), db.project_info()
         except sqlite3.Error as e:
             self._registar_erro(pid, e)
             codigo = getattr(e, "sqlite_errorcode", 0) & 0xFF
@@ -564,23 +782,32 @@ class ProjectStore:
 
     def _copiar(self, pid: str) -> None:
         try:
-            db = self.db(pid)
-            if db.project_info() and self.copias.em_falta(pid, db.path):
-                self.copias.fazer(pid, db)
+            if not self.copias.em_falta(pid, self._ficheiro(pid)):
+                return
+            with self._usar(pid) as db:
+                if db.project_info():
+                    self.copias.fazer(pid, db)
         except (OSError, LookupError, sqlite3.Error) as e:
             log.error("cópia do projeto %s: %s", pid, type(e).__name__)
 
-    def create(self, nome: str, pid: str | None = None) -> Projeto:
+    def create(self, nome: str, pid: str | None = None, pasta: Path | None = None) -> Projeto:
+        """Projeto novo. Com pasta, a base fica em <pasta>/ArticLab; sem pasta, na pasta do programa."""
         pid = pid or str(uuid.uuid4())
         if not self.valid_id(pid):
             raise ValueError("id de projeto inválido")
-        path = self.base / pid
-        path.mkdir(parents=True, exist_ok=True)
+        if pasta is not None:
+            pasta = Path(pasta)
+            if (pasta / PASTA_DADOS / "projeto.db").exists():
+                raise FileExistsError(f"a pasta {pasta} já tem um projeto do ArticLab.")
+            (pasta / PASTA_DADOS).mkdir(parents=True, exist_ok=True)
+            self._registar_pasta(pid, pasta)
+        else:
+            (self.base / pid).mkdir(parents=True, exist_ok=True)
         self._abrir(pid).set_project(pid, nome)
-        return Projeto(pid, nome, path)
+        return self._projeto(pid, nome)
 
     def exists(self, pid: str) -> bool:
-        return self.valid_id(pid) and (self.base / pid / "projeto.db").exists()
+        return self.valid_id(pid) and self._ficheiro(pid).exists()
 
     def db(self, pid: str) -> ProjectDB:
         """Dados de um projeto que existe. Não o cria: uma pesquisa a meio não pode ressuscitar um projeto apagado."""
@@ -591,14 +818,17 @@ class ProjectStore:
         return self._abrir(pid)
 
     def receive(self, pid: str) -> ProjectDB | None:
-        """Dados de um projeto que vem de outro PC: cria-o se for novo. None se foi apagado neste PC."""
+        """Dados de um projeto que vem de outro PC: cria-o se for novo. None se foi apagado neste PC ou se a pasta dele
+        não está acessível (disco desligado, ou mudada de sítio: volta quando o projeto for aberto no sítio novo)."""
         if not self.valid_id(pid) or self.deleted(pid):
+            return None
+        if self._pasta(pid) is not None and not self.exists(pid):
             return None
         return self._abrir(pid)
 
     def _abrir(self, pid: str) -> ProjectDB:
         if pid not in self._dbs:
-            self._dbs[pid] = ProjectDB(self.base / pid / "projeto.db")
+            self._dbs[pid] = ProjectDB(self._ficheiro(pid))
         return self._dbs[pid]
 
     # ---------------------------------------------------------------- apagados
@@ -622,22 +852,34 @@ class ProjectStore:
         except OSError as e:
             log.error("não consegui anotar o projeto apagado: %s", type(e).__name__)
 
+    def _desanotar_apagado(self, pid: str) -> None:
+        """Foi aberto outra vez (ex: a pasta voltou de uma cópia): a rede local volta a tratar dele."""
+        apagados = self._apagados()
+        if apagados.pop(pid, None) is not None:
+            try:
+                gravar(self.base / "apagados.json", json.dumps(apagados, indent=1))
+            except OSError as e:
+                log.error("não consegui atualizar os projetos apagados: %s", type(e).__name__)
+
     def delete(self, pid: str) -> None:
-        """Apaga neste PC, depois de fazer uma cópia. Os outros PCs ficam com o projeto."""
+        """Apaga neste PC, depois de fazer uma cópia. Os outros PCs ficam com o projeto. Numa pasta escolhida pelo
+        utilizador só sai a base de dados: a pasta e os outros ficheiros dela ficam."""
         if self.exists(pid):
             self._copiar(pid)
         self._anotar_apagado(pid)
-        db = self._dbs.pop(pid, None)
-        if db:
-            db.close()
-        shutil.rmtree(self.base / pid, ignore_errors=True)
+        self.soltar(pid)
+        dados = self._dados(pid)
+        if self._registo["pastas"].pop(pid, None) is not None:
+            self._gravar_registo(obrigatorio=False)
+        self._apagar_base(dados)
 
     def search_all(self, text: str, limit: int = 10) -> list[dict]:
         """Pesquisa em todas as bases de projetos (referências validadas)."""
         results = []
         for p in self.list():
             try:
-                results += [dict(r, projeto=p.nome) for r in self.db(p.id).search_local(text, limit)]
+                with self._usar(p.id) as db:
+                    results += [dict(r, projeto=p.nome) for r in db.search_local(text, limit)]
             except sqlite3.Error as e:
                 self._registar_erro(p.id, e)
         results.sort(key=lambda r: -r["score"])
@@ -649,7 +891,8 @@ class ProjectStore:
         for p in self.list():
             if p.id != pid:
                 try:
-                    refs = self.db(p.id).rejected_set()
+                    with self._usar(p.id) as db:
+                        refs = db.rejected_set()
                 except sqlite3.Error as e:
                     self._registar_erro(p.id, e)
                     continue
