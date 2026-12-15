@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import re
+from typing import Iterable
 
 from .texto import normalize_text
 
@@ -33,6 +34,13 @@ SINONIMOS: dict[str, tuple[str, ...]] = {
     "fusivel": ("fus", "fusiveis"),
     "transformador": ("transf", "trafo"),
     "terminal": ("term",),
+    "automato": ("aut", "autom", "plc", "cpu"),
+    "projetor": ("proj", "floodlight", "flood"),
+    "lampada": ("lamp",),
+    "abracadeira": ("bracadeira", "abrac"),
+    "botao": ("bot",),
+    "simples": ("unipolar",),  # interruptor simples: as lojas escrevem "interruptor unipolar"
+    "sensor": ("sens", "detetor", "det"),
     "branco": ("branca", "br", "bco", "bc"),
     "preto": ("preta", "pr", "pto", "pt"),
     "cinzento": ("cinzenta", "cinza", "cinz", "cz"),
@@ -53,6 +61,7 @@ _TOKEN = re.compile(rf"\d{{1,2}}[xg]\d+\b|\d+(?:[.,]\d+)?{_UNIT}?\b|[a-z]+\d[a-z
 _CURVA = re.compile(r"\bcurva\s+([a-dkz])\b")          # "curva c" -> "curvac" (a letra conta)
 _TIPO = re.compile(r"\b(?:tipo|classe)\s+(ac|a|f|b|s|g)\b")  # diferencial "tipo a" -> "tipoa" (a letra conta)
 _CLASSE = re.compile(r"(curva|tipo)(ac|[a-dfgksz])$")
+_CASQUILHO = re.compile(r"e(?:10|14|27|40)|gu(?:4|5\.3|10)|g(?:4|9|13)|gx53|mr16|r7s|b22")  # lâmpadas: vale como medida
 # "24 vdc", "24vcc", "24dc" -> "24v dc", "24v cc" ("1AC" não: é uma entrada monofásica)
 _TENSAO = re.compile(r"(\d)\s*v\s*(dc|cc|ac|ca)\b|(\d\d)(dc|cc|ac|ca)\b")
 _DECIMAL = re.compile(rf"(\d+)\.(\d+)({_UNIT})?")
@@ -73,10 +82,17 @@ def tokens(texto: str) -> list[str]:
     t = _JUNTA.sub(r"\1\2", t)
     out = []
     for w in _TOKEN.findall(t):
-        w = w.replace(",", ".")
+        w = re.sub(r"^(\d+)\.0+(?=[a-z]|$)", r"\1", w.replace(",", "."))  # "4.0a" é "4a" ("2.5-4.0A" e "2,5-4A")
         if w not in out:
             out.append(w)
     return out
+
+
+def partes(prod_toks: Iterable[str]) -> set[str]:
+    """Os números das medidas "AxB" de um produto, soltos e em mm: "1x12" (filas x módulos) também diz 12, e a calha
+    "15x35" diz 35 mm."""
+    return {q for t in prod_toks if re.fullmatch(r"\d+(?:\.\d+)?(?:x\d+(?:\.\d+)?)+", t)
+            for p in t.split("x") for q in (p, p + "mm")}
 
 
 def _unidade(tok: str) -> str | None:
@@ -108,8 +124,9 @@ def _tem(prod_toks: set[str], variantes) -> bool:
                for v in variantes)  # "tipoa" não é o início de "tipoac": as classes comparam-se inteiras
 
 
-def pontuar(pedido_toks: list[str], prod_toks: set[str], so_endereco: bool = True) -> float:
-    """0..1: cobertura dos termos do pedido (medidas valem o dobro); medidas diferentes penalizam.
+def pontuar(pedido_toks: list[str], prod_toks: set[str], so_endereco: bool = True, principal: str | None = None) -> float:
+    """0..1: cobertura dos termos do pedido (medidas e o termo principal, o que se pede, valem o dobro); medidas
+    diferentes penalizam.
     so_endereco: o nome do produto veio só do endereço (sem vírgulas): "2,5" pode lá estar como "25".
     Com o nome completo da loja, 2,5 e 25 são medidas diferentes."""
     if not pedido_toks:
@@ -117,8 +134,9 @@ def pontuar(pedido_toks: list[str], prod_toks: set[str], so_endereco: bool = Tru
     total = ganho = 0.0
     penal = 1.0
     unidades_prod = {_unidade(t) for t in prod_toks} - {None}
+    casquilhos_prod = {p for p in prod_toks if _CASQUILHO.fullmatch(p)}
     for t in pedido_toks:
-        peso = 2.0 if _unidade(t) else 1.0
+        peso = 2.0 if _unidade(t) or t == principal or _CASQUILHO.fullmatch(t) else 1.0
         total += peso
         if _tem(prod_toks, _variantes(t)):
             ganho += peso
@@ -129,6 +147,8 @@ def pontuar(pedido_toks: list[str], prod_toks: set[str], so_endereco: bool = Tru
         elif _CLASSE.fullmatch(t) and any(_CLASSE.fullmatch(p) and p.startswith(_CLASSE.fullmatch(t)[1])
                                           for p in prod_toks):
             penal *= 0.5  # pediu curva C e o produto é curva D; tipo A e o produto é tipo AC
+        elif _CASQUILHO.fullmatch(t) and casquilhos_prod:
+            penal *= 0.5  # pediu E27 e a lâmpada é E14
     return ganho / total * penal
 
 

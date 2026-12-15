@@ -81,7 +81,11 @@ _OUTRA_COISA = tuple((o_que, re.compile(no_nome), re.compile(no_pedido)) for o_q
     ("é um contacto auxiliar", r"\b(?:cont\w*|bloc\w*)\s(?:\w+\s){0,2}aux", r"\baux"),
 ))
 _ACESSORIOS = ("tampa", "suporte", "kit", "adaptador", "etiqueta", "espelho", "moldura", "pente", "fixacao", "acessorio",
-               "separador", "obturador", "bobine", "bobina", "junta", "uniao", "ferramenta", "mascara", "cabeca", "base")
+               "separador", "obturador", "bobine", "bobina", "junta", "uniao", "ferramenta", "mascara", "cabeca", "base",
+               "alavanca", "palanca", "leva", "corpo", "modulo", "cab", "disp")  # "MÓDULO LED+DIODO" (de um relé), "CAB PUL
+# ROLDANA" e "DISP ROLDANA" (cabeça e dispositivo de ataque de um fim de curso)
+# "Mureva - Espelho frontal", "kaedra   suporte para quadro": o nome da gama e, a seguir, o que o produto é
+_GAMA = r"(?:\w+\s*(?:-|\s{2,})\s*)?"
 _PARA = re.compile(r"\bp/\s?|\bpara\b")
 _CLASSE_OU_UNIDADE = re.compile(r"(?:curva|tipo)\w{0,2}|classe|polos?|volts?|amperes?|modulos?|quadrados?|milimetros?|polegadas?")
 
@@ -304,9 +308,22 @@ def _outra_coisa(pedido: str, nome: str) -> str | None:
             return o_que
     inicio = re.sub(r"^[^a-z]*(?:\S*\d\S*\s+)*", "", n)  # sem o código à frente
     for a in _ACESSORIOS:
-        if re.match(rf"(?:\w+\s)?{a}", inicio) and a[:5] not in p and (_PARA.search(n) or inicio.startswith(a)):
+        if a[:5] in p:
+            continue
+        if re.match(rf"{_GAMA}{a}\b", inicio) or (re.match(rf"(?:\w+\s)?{a}\b", inicio) and _PARA.search(n)):
             return f"é um acessório ({a})"
     return None
+
+
+def falta_palavra(palavra: str, tem: set[str]) -> bool:
+    """A palavra (já em termos, ex: "tomada") não está nestes termos, nem por outras formas ("tom", "tomadas")."""
+    raiz = palavra[:max(4, len(palavra) - 2)]  # "branco" e "branca", "pneumático" e "pneumática"
+    return not _tem(tem, _variantes(palavra)) and not any(p.startswith(raiz) for p in tem)
+
+
+def o_que_se_pede(pedido: str) -> str | None:
+    """A primeira palavra do pedido que diz o que é (sem medidas nem marcas): "fonte" em "fonte 24V Siemens"."""
+    return next(iter(palavras_em_falta(pedido, "")), None)
 
 
 def palavras_em_falta(pedido: str, produto: str) -> list[str]:
@@ -316,8 +333,7 @@ def palavras_em_falta(pedido: str, produto: str) -> list[str]:
     for t in tokens(simplify_query(pedido)):
         if len(t) < 4 or any(x.isdigit() for x in t) or t in MARCAS_COMUNS or _CLASSE_OU_UNIDADE.fullmatch(t):
             continue
-        raiz = t[:max(4, len(t) - 2)]  # "branco" e "branca", "pneumático" e "pneumática"
-        if not _tem(tem, _variantes(t)) and not any(p.startswith(raiz) for p in tem):
+        if falta_palavra(t, tem):
             out.append(t)
     return out
 

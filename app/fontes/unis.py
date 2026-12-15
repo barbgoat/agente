@@ -108,11 +108,13 @@ class Unis(Fonte):
 
     def testar(self) -> str:
         """Diagnóstico para as Definições: não há pesquisa a experimentar, mas o mapa e um produto têm de abrir."""
-        url = next((u for mapa in self._mapas() for u, _ in self._produtos(mapa)), None)
-        if url is None:
-            return "Falhou: o mapa do site não lista produtos."
-        prod = self.ler_produto(url)
-        if prod is None or not prod.referencia:
-            return "Falhou: o mapa do site abre, mas não consegui ler um produto."
+        urls = []
+        for mapa in self._mapas():
+            urls += [u for u, _ in self._produtos(mapa)][:3]
+            if len(urls) >= 3:
+                break
+        prod, porque = self.primeiro_produto(urls)
+        if prod is None:
+            return f"Falhou: {porque}"
         return (f"OK: lê o catálogo público e as páginas de produto (ex: {prod.nome}). Pesquisa-se por código, não por "
                 "palavras, porque o catálogo só tem códigos e o site pede aos programas que não usem a pesquisa dele.")

@@ -150,7 +150,7 @@ Cada parte é um módulo independente; a pesquisa só os coordena. Dependências
 |---|---|
 | `app/dominio/` | Regras e tipos, sem acesso a ficheiros nem à internet: `regras.py` (nunca inventar códigos, 1 resultado principal e até 3 alternativas), `confirmacao.py` (preço, marca e descrição têm de estar na página), `caracteristicas.py` (o que o pedido exige e o produto diz: corrente, tensão, polos, curva, cor, medidas, marca; o que contradiz e o que falta confirmar), `medidas.py` e `texto.py` (escrita dos pedidos, códigos no pedido, marca pelo código), `modelos.py` (tipos de dados), `portas.py` (o que uma fonte, um motor ou uma base têm de saber fazer). |
 | `app/fontes/` | **Um módulo por site.** `base.py` define o contrato (pesquisar, ler produto, catálogo, listagens de categoria) e a `Fonte` genérica, que serve qualquer site; `sonepar.py`, `kaiserkraft.py` e `unis.py` só têm o que é de cada site. Novo site com regras próprias = novo ficheiro + 1 linha em `MODULOS` (`fontes/registo.py`). |
-| `app/dados/catalogo_db.py` | **Índice local do catálogo de cada site** (`data/catalogos/<domínio>.db`): encontra o artigo a partir de palavras, com medidas (16a, 30ma, 2p, 2,5 mm2), secções e tipos de cabo (3G2,5, H07V-K), curvas e abreviaturas das lojas. Atualiza sozinho uma vez por semana. |
+| `app/dados/catalogo_db.py` | **Índice local do catálogo de cada site** (`data/catalogos/<domínio>.db`): encontra o artigo a partir de palavras, com medidas (16a, 30ma, 2p, 2,5 mm2), secções e tipos de cabo (3G2,5, H07V-K), curvas e abreviaturas das lojas. Mantém-se em dia sozinho, em segundo plano (ver abaixo). |
 | `app/infra/robots.py` | Regras do `robots.txt` (RFC 9309, com `*` e `$`): o que cada site pede aos programas que não leiam. |
 | `app/infra/http.py` | Acesso à internet: só domínios permitidos, robots.txt, pausas, repetições. |
 | `app/fontes/leitor.py` | Pesquisa nos sites e memória de páginas. |
@@ -179,7 +179,19 @@ e ainda lista produtos que já não existem; por isso a app lê também as lista
 candidatos, 3 páginas de cada vez: em LOW e MEDIUM depois de mostrar os resultados, em segundo plano (até 20 s, e pára
 se começar outra pesquisa); em HIGH antes de responder (até 8 s). As listagens trazem o nome completo, a marca
 e a referência do fabricante. Uma categoria lida até ao fim fica válida uma semana, e os produtos que não aparecem
-nela deixam de ser sugeridos. Com o uso, o índice fica completo nas categorias que interessam.
+nela deixam de ser sugeridos.
+
+**Catálogos em dia, como num motor de busca** (`app/sync/catalogo.py`, `app/servicos/indices.py`): com o programa
+aberto, 30 s depois de abrir, um varrimento em segundo plano refaz a lista de cada site quando tem mais de uma semana e
+lê as listagens de **todas** as categorias, uma página de cada vez com uma pausa de 1 s (primeiro as nunca lidas;
+depois cada uma volta a ler-se uma vez por mês). Assim a referência e a marca de cada produto ficam guardadas mesmo nas
+categorias nunca pesquisadas. Pára sempre que há uma pesquisa a decorrer, e a pesquisa nunca espera por ele: usa o
+índice que houver, e só espera que se refaça se estiver vazio ou ninguém o tiver atualizado há 4 semanas. Na Sonepar
+são cerca de 5 200 páginas, umas 3 a 4 horas de programa aberto da primeira vez. O que já está guardado vê-se em
+**Definições > Catálogos dos sites…**.
+
+Na ordem do catálogo, o que se pede (a primeira palavra do pedido que não é medida nem marca, ex: "fonte") vale o dobro,
+como as medidas: uma fonte Siemens sem a tensão no nome fica à frente de um telerruptor de 230 V.
 
 ## Cópias de segurança e ficheiros estragados
 
@@ -227,7 +239,7 @@ scripts\correr_testes.bat ui         # só os que têm "ui" no nome (ver as áre
 scripts\correr_testes.bat -x         # para no primeiro erro (aceita opções do pytest)
 ```
 
-435 testes, todos em `scripts\testes\test_articlab.py`, com os sites e motores falsos que usam. O ficheiro está dividido
+448 testes, todos em `scripts\testes\test_articlab.py`, com os sites e motores falsos que usam. O ficheiro está dividido
 por áreas, e o nome de cada teste começa pela área (`test_<área>__…`), por isso `correr_testes.bat niveis` corre só essa:
 
 | Área | Testa |

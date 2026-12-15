@@ -94,7 +94,7 @@ class WebSearcher(ClienteHTTP):
         return f"https://www.{site.domain}" if site.domain.count(".") == 1 else f"https://{site.domain}"
 
     def _search_templates(self, site: Site) -> list[str]:
-        if site.search_url:
+        if "{q}" in site.search_url:  # sem {q} não é um URL de pesquisa (ex: a página inicial): deteta-se sozinho
             return [site.search_url]
         if site.domain in self._search_tpl:
             return [self._search_tpl[site.domain]]
@@ -126,13 +126,15 @@ class WebSearcher(ClienteHTTP):
         if r.status_code in (401, 403, 429, 503):
             return f"Falhou: o site recusa pedidos automáticos (HTTP {r.status_code}). Não é possível pesquisar aqui."
         page, items = self.search_site(site, query)
+        ignorado = (f". O URL de pesquisa indicado ({site.search_url}) foi ignorado por não ter {{q}} no lugar das "
+                    "palavras." if site.search_url and "{q}" not in site.search_url else "")
         if page is None:
-            return "Falhou: não encontrei a pesquisa do site. Indique o URL de pesquisa com {q}."
-        tpl = site.search_url or self._search_tpl.get(site.domain, "")
+            return "Falhou: não encontrei a pesquisa do site. Indique o URL de pesquisa com {q}" + (ignorado or ".")
+        tpl = site.search_url if "{q}" in site.search_url else self._search_tpl.get(site.domain, "")
         if not items:
             porque = "a loja diz que não há resultados" if page.sem_resultados else "não reconheci a lista de produtos"
-            return f"Atenção: a pesquisa responde mas sem produtos para '{query}' ({porque}). URL: {tpl}"
-        return f"OK: pesquisa funciona ({len(items)} produtos para '{query}'). URL: {tpl}"
+            return f"Atenção: a pesquisa responde mas sem produtos para '{query}' ({porque}). URL: {tpl}{ignorado}"
+        return f"OK: pesquisa funciona ({len(items)} produtos para '{query}'). URL: {tpl}{ignorado}"
 
     # ------------------------------------------------------------------ pesquisa
     def search_site(self, site: Site, query: str) -> tuple[Page | None, list[dict]]:
@@ -154,7 +156,7 @@ class WebSearcher(ClienteHTTP):
                 items = page.items or [{"url": u, "texto": t} for u, t in fallback_product_links(page, query)]
                 if not page.items:
                     page.items = items
-            if items or site.search_url or site.domain in self._search_tpl:
+            if items or "{q}" in site.search_url or site.domain in self._search_tpl:
                 self._search_tpl.setdefault(site.domain, tpl)  # memoriza o padrão que funcionou
                 return page, items
             if page.sem_resultados:
@@ -174,7 +176,7 @@ class WebSearcher(ClienteHTTP):
         qs = ", ".join(f"'{q}'" for q in queries[:3]) + (" …" if len(queries) > 3 else "")
         if vazio:
             msg = f"a loja não encontrou produtos para {qs}"
-        elif site.search_url or site.domain in self._search_tpl:
+        elif "{q}" in site.search_url or site.domain in self._search_tpl:
             msg = f"não reconheci produtos na página de resultados para {qs} (teste o site nas Definições)"
         else:
             falha = self._falhas.get(site.domain) or ""

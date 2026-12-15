@@ -52,6 +52,7 @@ from app.dados.catalogo_db import Catalogo, EXISTE, INEXISTENTE
 from app.dados.copias import Copias, em_bom_estado
 from app.dados.projeto_db import ProjectDB, ProjectStore
 from app.dominio import portas
+from app.dominio.caracteristicas import comparar
 from app.dominio.confirmacao import comparar_preco, confirmar_descricao, confirmar_marca, confirmar_preco
 from app.dominio.dominios_web import domain_allowed, normalize_domain, url_allowed
 from app.dominio.medidas import pontuar, simplify_query, tokens
@@ -1294,7 +1295,7 @@ def test_catalogo_fontes__kaiserkraft_never_uses_the_forbidden_search(kk, store,
 def test_catalogo_fontes__site_test_uses_the_module_when_search_is_forbidden(kk):
     cfg, log, web = kk
     assert web.test_site(cfg.sites[0]).startswith("OK: lê o catálogo público")
-    assert "não consegui" in Leitor(cfg, transport=httpx.MockTransport(lambda r: httpx.Response(
+    assert "respondem HTTP 404" in Leitor(cfg, transport=httpx.MockTransport(lambda r: httpx.Response(
         200 if "PRODUCT" in str(r.url) or r.url.path == "/sitemap.xml" else 404,
         text=f"<loc>{KK}/sitemaps/PRODUCT-0.xml</loc><loc>{KK_CARRO}</loc>"))).test_site(cfg.sites[0])
 
@@ -1572,6 +1573,113 @@ def test_catalogo_fontes__full_listing_name_replaces_ambiguous_address_name(tmp_
     cat.guardar_listagem("w02/01/01", 1, [EntradaCatalogo(url, "SmissLine - Disjuntor, 1,6 A, curva C", "9",
                                                           referencia="2CCS571001R0974")], tem_mais=False)
     assert not any(h["score"] == 1.0 for h in cat.pesquisar("disjuntor 16A curva C"))
+    cat.close()
+
+# ---------------------------------------------------------------- ordem do catálogo: o que se pede, marcas, medidas
+def test_catalogo_fontes__o_que_se_pede_vale_mais_do_que_a_tensao(tmp_path):
+    """Uma fonte Siemens sem a tensão no nome ganha a um telerruptor de 230 V: o que se pede vale o dobro."""
+    cat = Catalogo("loja.teste", tmp_path)
+    cat.substituir([EntradaCatalogo("https://x/a_1", "telerruptor eletromecanico 1 na 32 a 230 v ca", "1"),
+                    EntradaCatalogo("https://x/b_2", "6EP1333-3BA10 FONTE ALIM", "2", "Fontes de Alimentação",
+                                    marca="Siemens")])
+    assert cat.pesquisar("fonte alimentação 230V AC Siemens")[0]["codigo_loja"] == "2"
+    cat.close()
+
+
+def test_catalogo_fontes__marca_aprendida_depois_conta(tmp_path):
+    cat = Catalogo("loja.teste", tmp_path)
+    cat.substituir([EntradaCatalogo("https://x/a_1", "contactor relay 24 v dc 3 no 1 nc", "1"),
+                    EntradaCatalogo("https://x/b_2", "3rt2016 1bb41 contactor 24dc", "2")])
+    cat.aprender_marca("https://x/b_2", "Siemens")  # lida na página do produto, depois de o índice estar feito
+    top = cat.pesquisar("contactor 9A 24V DC Siemens")
+    assert top[0]["codigo_loja"] == "2" and top[0]["score"] > top[1]["score"]
+    cat.close()
+
+
+def test_catalogo_fontes__intervalos_e_medidas_axb(tmp_path):
+    cat = Catalogo("loja.teste", tmp_path)
+    cat.substituir([EntradaCatalogo("https://x/a_1", "rele termico 4 a tamanho 1", "1"),
+                    EntradaCatalogo("https://x/b_2", "RTX 40 RELE TERMICO 2.5-4.0A", "2"),
+                    EntradaCatalogo("https://x/c_3", "quadro de encastrar ip40 1x12", "3"),
+                    EntradaCatalogo("https://x/d_4", "quadro de encastrar ip40 1x8", "4")])
+    assert tokens("2.5-4.0A") == tokens("2,5-4A")
+    assert cat.pesquisar("relé térmico 2,5-4A")[0]["codigo_loja"] == "2"
+    assert cat.pesquisar("quadro encastrar 12 módulos")[0]["codigo_loja"] == "3"  # 1 fila de 12
+    cat.close()
+
+
+@pytest.mark.parametrize("pedido, nome, acessorio", [
+    ("disjuntor 16A", "Kaedra - Suporte para quadro - 12 módulos", True),
+    ("quadro 12 módulos", "Mureva - Espelho frontal - 12 módulos", True),
+    ("fim de curso com roldana", "ZCKE656 CAB PUL ROLDANA 40º", True),
+    ("fim de curso com roldana", "zcky14 palanca roldana bola", True),
+    ("relé interface 24V DC Finder", "MÓDULO LED+DIODO+A16-24VDC 9901902490", True),
+    ("fim de curso com roldana", "XCKJ10511 FIM DE CURSO ROLDANA", False),
+    ("cabo RV-K 3G2,5", "CAB RVK 3G2,5", False),  # "cab" de cabo, e pediu-se um cabo
+    ("quadro 12 módulos", "Quadro de encastrar 12 módulos", False)])
+def test_caracteristicas__acessorios_mesmo_depois_do_nome_da_gama(pedido, nome, acessorio):
+    assert any("acessório" in d for d in comparar(pedido, nome).diferentes) == acessorio
+
+
+# ---------------------------------------------------------------- índice em dia, em segundo plano
+class _FonteListagens:
+    """Fonte falsa com duas categorias de duas páginas cada."""
+    dominio, tem_catalogo, tem_listagens, tem_pesquisa = "loja.teste", True, True, False
+
+    def __init__(self):
+        self.pedidos: list[tuple[str, int]] = []
+        self.ver = threading.Event()  # ligado a cada página lida
+
+    def listar_categoria(self, cat: str, pagina: int):
+        self.pedidos.append((cat, pagina))
+        self.ver.set()
+        return [EntradaCatalogo(f"https://x/{cat}_{pagina}", f"produto {cat} {pagina}", f"{cat}{pagina}",
+                                referencia=f"REF-{cat}{pagina}", cat=cat, estado=EXISTE)], pagina < 2
+
+
+def _indice_de_duas_categorias(tmp_path) -> Catalogo:
+    cat = Catalogo("loja.teste", tmp_path)
+    cat.substituir([EntradaCatalogo(f"https://x/{c}_{p}", f"produto {c} {p}", f"{c}{p}", cat=c)
+                    for c in ("a", "b") for p in (1, 2)])
+    return cat
+
+
+def test_catalogo_fontes__varrimento_le_todas_as_categorias_e_espera_pelas_pesquisas(tmp_path, monkeypatch):
+    monkeypatch.setattr(atualizacao_mod, "_CATALOGOS", {})
+    monkeypatch.setattr(atualizacao_mod, "PAUSA_FUNDO_S", 0.0)
+    cat, fonte = _indice_de_duas_categorias(tmp_path), _FonteListagens()
+    assert cat.categorias_por_ler() == ["a", "b"]
+    at = atualizacao_mod.AtualizadorCatalogos(lambda d: cat)
+    parar = threading.Event()
+    with at.em_pesquisa():  # uma pesquisa a decorrer: o varrimento não pede nada à loja
+        t = threading.Thread(target=at.manter_em_dia, args=(lambda: [fonte], parar), daemon=True)
+        t.start()
+        assert not fonte.ver.wait(0.5)
+    fim = time.monotonic() + 10
+    while len(fonte.pedidos) < 4 and time.monotonic() < fim:
+        time.sleep(0.02)
+    parar.set()
+    t.join(5)
+    assert fonte.pedidos == [("a", 1), ("a", 2), ("b", 1), ("b", 2)] and not t.is_alive()
+    e = cat.estado()
+    assert (e["categorias_lidas"], e["categorias"], e["com_referencia"]) == (2, 2, 4)
+    assert cat.categorias_por_ler() == []
+    cat.close()
+
+
+def test_catalogo_fontes__a_pesquisa_nao_espera_por_um_indice_de_uns_dias(tmp_path, monkeypatch):
+    monkeypatch.setattr(atualizacao_mod, "_CATALOGOS", {})
+    cat = _indice_de_duas_categorias(tmp_path)
+    refeito = []
+    fonte = SimpleNamespace(dominio="loja.teste", tem_catalogo=True, tem_pesquisa=False,
+                            catalogo=lambda progress=None: refeito.append(1) or
+                            [EntradaCatalogo("https://x/a_1", "produto a 1", "a1", cat="a")])
+    at = atualizacao_mod.AtualizadorCatalogos(lambda d: cat)
+    for dias, espera in ((10, False), (40, True)):
+        with cat.conn:
+            cat.conn.execute("INSERT OR REPLACE INTO meta VALUES('atualizado', ?)", (str(time.time() - dias * 86400),))
+        refeito.clear()
+        assert at.abrir(fonte, lambda m: None, []) is cat and bool(refeito) == espera
     cat.close()
 
 

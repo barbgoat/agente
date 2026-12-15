@@ -81,10 +81,9 @@ class Kaiserkraft(Fonte):
         mapas = [u for u in _LOC.findall(indice.text) if "/PRODUCT-" in u]
         if not mapas:
             return f"Falhou: o mapa do site não lista produtos (HTTP {indice.status_code})."
-        url = next((u for u in _LOC.findall(self.web.get(mapas[-1], max_bytes=SITEMAP_MAX_BYTES).text)
-                    if _PRODUTO.search(u)), None)
-        prod = self.ler_produto(url) if url else None
-        if prod is None or not prod.referencia:
-            return "Falhou: o mapa do site abre, mas não consegui ler um produto."
+        urls = [u for u in _LOC.findall(self.web.get(mapas[-1], max_bytes=SITEMAP_MAX_BYTES).text) if _PRODUTO.search(u)]
+        prod, porque = self.primeiro_produto(urls)
+        if prod is None:
+            return f"Falhou: {porque}"
         return (f"OK: lê o catálogo público e as páginas de produto (ex: {prod.nome}). Pesquisa-se por palavras, não por "
                 "código, porque o site pede aos programas que não usem a pesquisa dele.")

@@ -263,8 +263,10 @@ class Searcher:
                 hits = self._por_codigos(cat, pedido)
             else:
                 hits = self._catalog_hits(fonte, cat, termos, limite or self.paginas)
-            if servidos is not None and any(h["score"] >= (2.0 if codigo else 0) for h in hits):
-                servidos.add(site.domain)  # com código, só se o catálogo o tiver mesmo
+            if servidos is not None and (not codigo and hits or any(
+                    norm_ref(h.get("referencia") or "") == norm_ref(codigo) or h.get("codigo_loja") == codigo
+                    for h in hits)):
+                servidos.add(site.domain)  # com código, só se for a referência de um produto (não "S7-1200" num nome)
             urls = [h["url"] for h in hits if h["url"] not in ja][: limite or len(hits)]
             ja.update(urls)
             for url, p in zip(urls, self.web.ler_paginas(urls, self.progress)):
@@ -278,7 +280,7 @@ class Searcher:
     def _registada(self, pedido: str, fazer: Callable[[MetricaPesquisa], ItemResult]) -> ItemResult:
         """Faz a pesquisa e regista o resumo dela, mesmo que falhe."""
         metricas = self.lig.metricas
-        with metricas.em_pesquisa() as pid:
+        with self.lig.catalogos.em_pesquisa(), metricas.em_pesquisa() as pid:  # o varrimento de fundo espera
             m = MetricaPesquisa(id=pid, nivel=self.nivel.id, material=pedido, resultado="erro")
             t0 = time.perf_counter()
             try:
@@ -338,12 +340,16 @@ class Searcher:
         codigo = codigo_no_pedido(pedido)
         res.consultas = [codigo or termos]
         cands, n_pag = self._procurar_sem_motor(pedido, termos, codigo, quantidade, res, completar)
-        if codigo and not cands and set(terms(pedido)) - set(terms(codigo)):
-            # o código não aparece em lado nenhum: o resto do pedido ainda pode dizer o que é
-            res.avisos.append(f"Nenhum site mostra o código {codigo}: procurou-se pelas palavras do pedido.")
+        ncod = norm_ref(codigo or "")
+        e_referencia = any(c["_este"] or norm_ref(c["referencia"]).startswith(ncod) for c in cands)
+        if codigo and not e_referencia and set(terms(pedido)) - set(terms(codigo)):
+            # não é a referência de nenhum produto (ex: "S7-1200" é uma gama): o resto do pedido diz o que é
+            res.avisos.append(f"Nenhum produto tem {codigo} como referência: procurou-se também pelas palavras do "
+                              "pedido." if cands else
+                              f"Nenhum site mostra o código {codigo}: procurou-se pelas palavras do pedido.")
             res.consultas.append(termos)
             mais, n = self._procurar_sem_motor(pedido, termos, None, quantidade, res, completar)
-            cands, n_pag = cands + mais, n_pag + n
+            cands, n_pag = mais or cands, n_pag + n  # os do "código" só valiam por o terem no nome
         res.n_paginas = metrica.n_fontes = n_pag
         res.resultados = rank_candidates(cands, pedido, self.cfg.max_alternativas, self.db.rejected_set())
         for r in res.resultados:

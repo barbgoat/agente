@@ -17,6 +17,7 @@ from .settings_dialog import PAGINAS, SettingsDialog
 from .theme import ACCENT, MUTED, icon
 from ..dominio.portas import DefinicoesPrograma, Ligacoes, Motor
 from ..servicos.definicoes import ServicoDefinicoes
+from ..servicos.indices import Indices
 from ..servicos.projetos import Projetos
 
 NAME_ROLE = Qt.UserRole + 1
@@ -138,6 +139,9 @@ class MainWindow(QMainWindow):
         self.sync_event.connect(self._on_sync_event)
         self.reload_projects()
         self.start_sync()
+        # os índices dos sites mantêm-se em dia em segundo plano, como num motor de busca
+        self.indices = Indices(lambda: self.cfg, ligacoes)
+        self.indices.iniciar()
 
     @property
     def cfg(self) -> DefinicoesPrograma:
@@ -298,6 +302,8 @@ class MainWindow(QMainWindow):
         m = menu("&Definições")
         for i, nome in enumerate(PAGINAS):
             self._acao(m, f"{nome}…", lambda i=i: self.open_settings(i), "Ctrl+," if i == 0 else "")
+        self._acao(m, "Catálogos dos sites…", self.mostrar_catalogos,
+                   dica="O que já está guardado de cada site; atualiza-se sozinho com o programa aberto")
         m.addSeparator()
         self.menu_motor = m.addMenu("Motor a usar")
         grupo = QActionGroup(self)  # só um marcado de cada vez
@@ -411,6 +417,16 @@ class MainWindow(QMainWindow):
         caixa.setText(self.texto_atalhos())
         caixa.exec()
 
+    def mostrar_catalogos(self) -> None:
+        linhas = self.indices.estado()
+        texto = ("<br>".join(html.escape(x) for x in linhas) if linhas else
+                 "Ainda não há catálogos guardados: o primeiro faz-se na primeira pesquisa.")
+        QMessageBox.information(
+            self, "Catálogos dos sites",
+            f"{texto}<br><br>Com o programa aberto, os catálogos atualizam-se sozinhos, em segundo plano: a lista de "
+            "produtos uma vez por semana e, aos poucos, a referência e a marca de cada produto. Param sempre que há uma "
+            "pesquisa.")
+
     def sobre(self) -> None:
         QMessageBox.about(self, "Sobre o ArticLab",
                           "<b>ArticLab</b> · Pesquisa de Referências<br>Material elétrico e pneumático.<br><br>"
@@ -521,6 +537,7 @@ class MainWindow(QMainWindow):
                 QTimer.singleShot(0, v.refresh_all)
 
     def closeEvent(self, e) -> None:
+        self.indices.parar()
         if self.sync:
             self.sync.stop()
         for v in self.views.values():

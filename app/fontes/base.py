@@ -47,6 +47,30 @@ class Fonte:
         """Completa os dados de uma página com o que só este site escreve à sua maneira."""
         return pagina
 
+    def primeiro_produto(self, urls, tentativas: int = 3) -> tuple[Produto | None, str]:
+        """Para os testes das Definições: o primeiro destes produtos que se lê com referência, ou porque falharam todos.
+        Experimenta vários, porque uma página lenta ou retirada não quer dizer que o site não sirva."""
+        erros = []
+        for url in list(urls)[:tentativas]:
+            p = self.web.fetch_page(url)  # fica em memória: ler_produto já a encontra
+            if p.erro:
+                erros.append(p.erro)
+                continue
+            prod = self.ler_produto(url)
+            if prod is not None and prod.referencia:
+                return prod, ""
+            erros.append("")
+        if not erros:
+            return None, "o mapa do site não lista produtos."
+        if any("timed out" in e.lower() or "timeout" in e.lower() for e in erros):
+            return None, ("as páginas de produto demoraram mais de "
+                          f"{self.web.cfg.web.timeout_s:g} s a responder. O site pode estar lento: tente outra vez.")
+        if any(e.startswith("HTTP") for e in erros):
+            return None, f"as páginas de produto respondem {next(e for e in erros if e.startswith('HTTP'))}."
+        if any(erros):
+            return None, f"as páginas de produto não abrem ({next(e for e in erros if e)[:80]})."
+        return None, "as páginas de produto abrem, mas não consegui ler a referência."
+
     def ler_produto(self, url: str) -> Produto | None:
         from ..extracao.referencias import datasheet_of, manufacturer_ref, name_and_brand
         p = self.afinar(self.web.fetch_page(url))  # fica em memória: a leitura seguinte já a encontra assim

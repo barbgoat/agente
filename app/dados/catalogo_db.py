@@ -25,17 +25,18 @@ from pathlib import Path
 from typing import Iterable
 
 from ..infra.config import DATA_DIR
-from ..dominio.caracteristicas import comparar, palavras_em_falta
+from ..dominio.caracteristicas import comparar, falta_palavra, o_que_se_pede
 from ..dominio.medidas import (_variantes, _variantes_sem_virgula, chave_marca, marca_do_codigo, MARCAS_COMUNS,
-                               PENAL_OUTRA_MARCA, PESO_MARCA_DESCONHECIDA, pontuar, ref_norm, termos_de, tokens)
+                               partes, PENAL_OUTRA_MARCA, PESO_MARCA_DESCONHECIDA, pontuar, ref_norm, termos_de,
+                               tokens)
 from ..dominio.regras import code_in_text
 
 CATALOGOS_DIR = DATA_DIR / "catalogos"
 MAX_IDADE_DIAS = 7
 VERSAO_TERMOS = "4"  # muda quando a forma de partir os nomes em termos muda: obriga a refazer o índice
 CONFERIR = 120       # quantos dos melhores produtos se comparam característica a característica
+MAX_VOLTAS = 4       # novas comparações quando outros sobem para esses lugares
 PENAL_DIFERENTE = 0.5  # o nome diz que é outra peça (outra curva, outra cor, um acessório...)
-PENAL_SEM_O_QUE = 0.6  # nem o nome nem a categoria dizem o que se pede ("fonte"): só as medidas e a marca batem
 
 # estado de cada produto no índice
 DESCONHECIDO, EXISTE, INEXISTENTE = 0, 1, -1
@@ -152,6 +153,30 @@ class Catalogo:
             return None
         return r["proxima"] or 1
 
+    def categorias_por_ler(self, max_dias: float = MAX_IDADE_DIAS) -> list[str]:
+        """Categorias cuja listagem nunca se leu até ao fim, ou há mais de max_dias: primeiro as que já vão a meio, depois
+        as nunca lidas, depois as mais antigas."""
+        limite = time.time() - max_dias * 86400
+        with self._lock:
+            rows = self.conn.execute(
+                "SELECT p.cat FROM (SELECT DISTINCT cat FROM produtos WHERE cat IS NOT NULL AND cat != '') p "
+                "LEFT JOIN categorias c ON c.cat = p.cat WHERE c.completa_em IS NULL OR c.completa_em < ? "
+                "ORDER BY (c.cat IS NOT NULL AND c.completa_em IS NULL) DESC, c.completa_em IS NOT NULL, c.completa_em",
+                (limite,)).fetchall()
+        return [r[0] for r in rows]
+
+    def estado(self) -> dict:
+        """Para mostrar: produtos, quantos têm referência do fabricante, categorias lidas e quando se refez a lista."""
+        with self._lock:
+            total, com_ref = self.conn.execute(
+                "SELECT COUNT(*), SUM(referencia IS NOT NULL AND referencia != '') FROM produtos "
+                "WHERE COALESCE(estado, 0) >= 0").fetchone()
+            cats = self.conn.execute("SELECT COUNT(DISTINCT cat) FROM produtos WHERE cat IS NOT NULL AND cat != ''"
+                                     ).fetchone()[0]
+            lidas = self.conn.execute("SELECT COUNT(*) FROM categorias WHERE completa_em IS NOT NULL").fetchone()[0]
+        return {"produtos": total or 0, "com_referencia": com_ref or 0, "categorias": cats, "categorias_lidas": lidas,
+                "atualizado_em": self.atualizado_em()}
+
     def guardar_listagem(self, cat: str, pagina: int, entradas: list, tem_mais: bool) -> int:
         """Guarda uma página da listagem de uma categoria. Na última página, os produtos da categoria que não
         apareceram em nenhuma página desta passagem ficam marcados como inexistentes."""
@@ -241,6 +266,7 @@ class Catalogo:
         if not pt:
             return []
         marcas_pedidas = self.marcas_em(texto)
+        o_que = o_que_se_pede(texto)  # vale o dobro: uma fonte sem tensão no nome ganha a um telerruptor de 230 V
         termos = list(dict.fromkeys(v for t in pt for v in _variantes(t) + _variantes_sem_virgula(t)))
         consulta = " OR ".join(f'"{v}"' + ("*" if len(v) >= 4 and not v[0].isdigit() else "") for v in termos)
         with self._lock:
@@ -252,19 +278,21 @@ class Catalogo:
                 (consulta, candidatos * (3 if marcas_pedidas else 1))).fetchall()
         out = []
         for r in rows:
-            prod = set(r["termos"].split()) | set(tokens(r["nome"]))
-            sc = pontuar(pt, prod, so_endereco=r["estado"] != EXISTE)
+            # (a marca pode ter sido aprendida depois de os termos se guardarem)
+            prod = set(r["termos"].split()) | set(tokens(r["nome"])) | set(tokens(r["marca"] or ""))
+            prod |= partes(prod)
+            sc = pontuar(pt, prod, so_endereco=r["estado"] != EXISTE, principal=o_que)
             if marcas_pedidas and not r["marca"] and not any(m in prod for m in marcas_pedidas):
                 deduzida = marca_do_codigo(r["nome"])
                 if deduzida in marcas_pedidas:
-                    sc = pontuar(pt, prod | {deduzida}, so_endereco=r["estado"] != EXISTE)
+                    sc = pontuar(pt, prod | {deduzida}, so_endereco=r["estado"] != EXISTE, principal=o_que)
                 elif deduzida:
                     sc *= PENAL_OUTRA_MARCA
                 else:
                     # marca ainda desconhecida: neutro, conta só o resto do pedido, um pouco abaixo dos que são de certeza
                     # da marca pedida
                     resto = [t for t in pt if t not in marcas_pedidas]
-                    sc = pontuar(resto, prod, so_endereco=r["estado"] != EXISTE) * PESO_MARCA_DESCONHECIDA
+                    sc = pontuar(resto, prod, so_endereco=r["estado"] != EXISTE, principal=o_que) * PESO_MARCA_DESCONHECIDA
             elif sc > 0 and marcas_pedidas:
                 da_marca = set(tokens(r["marca"])) if r["marca"] else prod
                 if not any(m in da_marca for m in marcas_pedidas):
@@ -272,21 +300,30 @@ class Catalogo:
             if sc > 0:
                 d = self._linha(r, sc)
                 d["_b"] = r["b"]
+                d["_sem_o_que"] = bool(o_que) and falta_palavra(o_que, prod)
                 out.append(d)
-        def ordem(x):  # empate: primeiro os que as listagens confirmaram que existem
-            return (-x["score"], -(x["estado"] or 0), x["_b"])
+        def ordem(x):  # empate: o que diz ser o que se pede, o que confirma mais do pedido, os que as listagens confirmaram
+            return (-x["score"], x["_sem_o_que"], x.get("_falta", 0), -(x["estado"] or 0), x["_b"])
         out.sort(key=ordem)
         com_virgula = bool(re.search(r"\d[.,]\d", texto))  # os nomes tirados do endereço perderam a vírgula: "1,6 A" é "16 a"
-        o_que = next(iter(palavras_em_falta(texto, "")), None)  # a primeira palavra do pedido: o que se procura
-        for x in out[:CONFERIR]:
-            if (x["estado"] == EXISTE or not com_virgula) and comparar(
-                    texto, x["nome"], marca=x["marca"] or None, marcas=self.marcas()).diferentes:
-                x["score"] = round(x["score"] * PENAL_DIFERENTE, 3)
-            if o_que and palavras_em_falta(o_que, f"{x['nome']} {x['categoria'] or ''}"):
-                x["score"] = round(x["score"] * PENAL_SEM_O_QUE, 3)
-        out.sort(key=ordem)
+        vistos: set[str] = set()
+        for _ in range(MAX_VOLTAS):  # os que sobem depois de os de cima descerem também se comparam
+            novos = [x for x in out[:max(CONFERIR, limite)] if x["url"] not in vistos]
+            if not novos:
+                break
+            for x in novos:
+                vistos.add(x["url"])
+                if x["estado"] != EXISTE and com_virgula:
+                    continue
+                c = comparar(texto, x["nome"], marca=x["marca"] or None, marcas=self.marcas())
+                if c.diferentes:
+                    x["score"] = round(x["score"] * PENAL_DIFERENTE, 3)
+                x["_falta"] = len(c.em_falta)  # empate: primeiro o que confirma mais do pedido (E27 e 10 W, não só 10 W)
+            out.sort(key=ordem)
         for x in out:
             x.pop("_b")
+            x.pop("_falta", None)
+            x.pop("_sem_o_que")
         return out[:limite]
 
     def por_referencia(self, ref: str, limite: int = 5) -> list[dict]:
