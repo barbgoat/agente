@@ -269,7 +269,7 @@ def postprocess(raw: list[dict], *, pedido: str, quantidade, sources: list[dict]
         e_este = bool(codigo) and (nref == ncod or (src.get("url") and any(sources[i] is src for i in da_loja)))
         conf, porque = _confianca(codigo, e_este, nref in variantes, len(variantes), bool(da_loja) or looks_like_code(pedido),
                                   comparar(pedido, nome or c["descricao"] or "", provas, c["marca"]), conf)
-        duvida = " ".join(x for x in (porque, duvida) if x)
+        duvida = " ".join(x for x in (porque, duvida) if x) or None
         if conf == "alternativa" or main_taken:  # só um resultado principal; os restantes são alternativas
             if n_alt >= max_alt:
                 continue

@@ -502,7 +502,9 @@ class Searcher:
                 pages = self.web.search(res.consultas, progress=self.progress, pedido=codigo, sites=com_pesquisa,
                                         paginas=self.paginas)
             else:
-                res.consultas = self._termos(pedido, call, ex, res, adiantar=[])
+                # nos sites sem catálogo, o pedido já se pesquisa na loja enquanto o motor pensa
+                sem_lista = [s for s in com_pesquisa if not self.lig.fonte_para(s, self.web).tem_catalogo]
+                res.consultas = self._termos(pedido, call, ex, res, adiantar=sem_lista)
                 do_cat = do_catalogo.result()
                 # a pesquisa das lojas é fraca com palavras: só os códigos que o motor propôs, e as palavras só nos sites
                 # cujo catálogo não tem nada

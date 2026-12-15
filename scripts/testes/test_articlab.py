@@ -367,7 +367,8 @@ def test_fase1_pesquisa__full_search_output_order_and_fields(store, project):
     assert r["fornecedor"] == "fornecedor1.pt"
     assert r["link"] == "https://www.fornecedor1.pt/p/tubo-pneumatico-pu-12mm-azul"
     assert r["datasheet"] == "https://www.fornecedor1.pt/docs/pun.pdf"
-    assert r["preco"] and r["data"] and r["confianca"] == "exato" and r["verificado"]
+    # o pedido não traz código: a descrição dá no máximo "provável"
+    assert r["preco"] and r["data"] and r["confianca"] == "provável" and r["verificado"]
     assert r["quantidade"] == 10 and r["motor"] == "claude"
     assert res.custo_usd == 0.02 and res.tempo_llm_s == 1.0
     assert any(m.startswith("A pesquisar em ") for m in msgs)
@@ -619,7 +620,7 @@ def test_fase3_validacao_bd__rejeitada_noutro_projeto_vai_para_o_fim_com_nota(st
 def test_fase3_validacao_bd__rejeitada_noutro_projeto_se_for_a_unica_aparece(store, project, rejeitada_noutro):
     reject(store.db(store.create("Obra Sul").id), REF)
     (r,) = _searcher(store, project).search_item(Engine(FakeProvider()), "tubo 12 mm").resultados
-    assert r["referencia"] == "PUN-12X2-BL" and r["confianca"] == "exato"
+    assert r["referencia"] == "PUN-12X2-BL" and r["confianca"] == "provável"  # pedido sem código: nunca "exato"
     assert r["duvida"] == "Rejeitada nos projetos Obra Norte, Obra Sul."
 
 
@@ -1391,7 +1392,7 @@ def test_catalogo_fontes__unis_says_it_only_knows_codes(unis, store, project):
 def test_regras__new_part_wins_over_the_refurbished_one():
     usada = candidate("X", None, "ABC-123", None, "usados.pt", "ABC-123", "https://usados.pt/1", score=2.0, estado="recondicionado")
     nova = candidate("X", None, "ABC123", None, "novos.pt", "ABC-123", "https://novos.pt/1", score=1.5)
-    r = rank_candidates([usada, nova], "X")
+    r = rank_candidates([usada, nova], "ABC-123")  # pedido pelo código: as duas são esta referência
     assert len(r) == 1 and r[0]["fornecedor"] == "novos.pt" and "recondicionado" not in r[0]["duvida"]
     assert r[0]["confianca"] == "exato" and not [k for k in r[0] if k.startswith("_")]
 
@@ -2036,7 +2037,8 @@ def test_confirmacao__o_que_a_pagina_mostra_fica_igual():
 def test_confirmacao__o_que_nao_mostra_sai_e_avisa():
     r = resultado([PAGINA], referencia="ABC-123", marca="Siemens", descricao="Disjuntor 16A curva C", preco="5,00 €",
                   duvida="Ver calibre.")
-    assert r["referencia"] == "ABC-123" and r["confianca"] == "exato"  # o código está lá: o resultado fica
+    # o código está lá: o resultado fica (e "provável", não "exato": o pedido não trazia o código)
+    assert r["referencia"] == "ABC-123" and r["confianca"] == "provável"
     assert (r["marca"], r["preco"], r["data"]) == (None, None, None)
     assert r["descricao"] == "Disjuntor 16 A curva D"  # o nome que a loja lhe dá
     assert r["duvida"] == "Não confirmado na página, por isso retirado: marca, preço. Ver calibre."
@@ -3531,10 +3533,12 @@ def test_pesquisa_guiada__unknown_brand_is_neutral_not_punished(tmp_path):
     from app.dados.catalogo_db import Catalogo
     from app.dominio.modelos import EntradaCatalogo
     cat = Catalogo("loja.teste", tmp_path)
-    cat.substituir([EntradaCatalogo("https://x/a_1", "mcn116 disj 6ka 1p 16a curva c", "1"),     # marca por saber
-                    EntradaCatalogo("https://x/b_2", "Disjuntor 16 A, curva C, 1p", "2", marca="ABB")])
+    cat.substituir([EntradaCatalogo("https://x/a_1", "zq116 disj 6ka 1p 16a curva c", "1"),      # marca por saber
+                    EntradaCatalogo("https://x/b_2", "Disjuntor 16 A, curva C, 1p", "2", marca="ABB"),
+                    EntradaCatalogo("https://x/c_3", "mcn116 disj 6ka 1p 16a curva c", "3")])    # Hager, pelo código
     top = cat.pesquisar("disjuntor 1P 16A curva C Hager")
-    assert top[0]["codigo_loja"] == "1" and 0.8 < top[0]["score"] < 1.0  # pode ser Hager: fica à frente do ABB
+    assert top[0]["codigo_loja"] == "3" and top[0]["score"] == 1.0
+    assert top[1]["codigo_loja"] == "1" and 0.8 < top[1]["score"] < 1.0  # pode ser Hager: fica à frente do ABB
     cat.close()
 
 
