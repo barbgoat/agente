@@ -30,12 +30,14 @@ def ligacoes():
     from app.dados.catalogo_db import Catalogo
     from app.dominio.portas import Ligacoes
     from app.extracao.referencias import page_candidates
+    from app.fontes.navegador import Google
     from app.fontes.registo import fonte_para, Leitor
     from app.infra.logs import RegistoMetricas
     from app.llm import prompts
     from app.sync.catalogo import AtualizadorCatalogos
     return Ligacoes(novo_leitor=Leitor, fonte_para=fonte_para, catalogos=AtualizadorCatalogos(Catalogo),
-                    candidatos_das_paginas=page_candidates, prompts=prompts, metricas=RegistoMetricas())
+                    candidatos_das_paginas=page_candidates, prompts=prompts, metricas=RegistoMetricas(),
+                    navegador=Google())
 
 
 def definicoes(cfg):

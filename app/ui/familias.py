@@ -1,4 +1,4 @@
-"""Pesquisa guiada: tipos de material, materiais e as características que se escolhem com caixas de seleção.
+"""Perguntas da conversa (conversa.py): tipos de material, materiais e as características que se escolhem.
 
 Estrutura:  tipo (Elétrico, Automação, Pneumático / mecânico)
               -> material (disjuntor, relé, cilindro...)

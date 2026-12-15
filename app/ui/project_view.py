@@ -4,12 +4,11 @@ from __future__ import annotations
 import html
 import logging
 import mimetypes
-import re
 import threading
 import time
 from pathlib import Path
 
-from PySide6.QtCore import Qt, QTimer, QUrl
+from PySide6.QtCore import Qt, QUrl
 from PySide6.QtGui import QAction, QColor, QDesktopServices, QGuiApplication
 from PySide6.QtWidgets import (QAbstractItemView, QFileDialog, QFrame, QHBoxLayout, QHeaderView, QLabel,
                                QLineEdit, QListWidget, QListWidgetItem, QMenu, QMessageBox, QPlainTextEdit, QPushButton,
@@ -20,14 +19,16 @@ from ..servicos import orcamento, pedidos
 from ..servicos.projetos import Projetos
 from ..dominio.modelos import NAO_ENCONTRADO, OPCAO, Projeto
 from ..servicos.exportacao import export
-from .familias import MAX_PESQUISAS
 from ..dominio.portas import DefinicoesPrograma, Image, LeitorWeb
 from ..dominio.niveis import NIVEIS
 from ..dominio.regras import not_found
 from ..servicos.pesquisa import ItemResult, Searcher
+from ..servicos.questionario import perguntar
+from ..dominio.questionario import pesquisa_unica
+from ..dominio.texto import codigo_no_pedido
 from ..servicos.validacao import can_validate, reject, validate
 from .nivel import SeletorNivel
-from .pesquisa_guiada import AreaGuiada, PainelGuiado
+from .conversa import PainelConversa
 from .processo import ProcessoDialog
 from .results_table import ResultsTable
 from .theme import ACCENT, ACCENT_HOVER, DANGER, MUTED, TEXT, WARN, icon
@@ -38,8 +39,7 @@ log = logging.getLogger("articlab.ui")
 EXPORT_FILTER = "Excel (*.xlsx);;CSV (*.csv);;PDF (*.pdf)"
 ABAS = ("Resultados", "Base de dados", "Pedidos a fornecedores", "Comparações", "Histórico")
 
-DICA_TEXTO = "O que procura? Ex: disjuntor 16A"
-DICA_COM_MATERIAL = "Opcional, ex: 10 x Hager"
+DICA_TEXTO = "Ex: disjuntor 16A"
 PAINEL_LARGURA, PAINEL_MINIMO = 330, 290  # barra da pesquisa, à esquerda (arrasta-se para a alargar)
 
 
@@ -118,21 +118,18 @@ class ProjectView(QWidget):
         lay = QVBoxLayout(painel)
         lay.setContentsMargins(12, 14, 12, 12)
         lay.setSpacing(10)
-        # o que se procura e como: um por baixo do outro, que a barra é estreita
-        self.input = QLineEdit(objectName="BigInput", placeholderText=DICA_TEXTO)
-        self.input.setToolTip("Escreva o que procura (ex: tubo pneumático 1/2 polegada) ou escolha o material em "
-                              "baixo. Enter pesquisa.")
-        self.input.addAction(icon("search", MUTED), QLineEdit.LeadingPosition)
-        self.input.returnPressed.connect(self.send)
-        lay.addWidget(self.input)
+        # em cima: o nível e as ferramentas; ao meio, a conversa; em baixo, a caixa de texto (como num chat)
         self.nivel = SeletorNivel(self.cfg.nivel)
         self.nivel.escolhido.connect(self.main.mudar_nivel)
         lay.addWidget(self.nivel)
-        self.btn_send = QPushButton(" Pesquisar", objectName="Primary")
+        self.input = QLineEdit(objectName="BigInput", placeholderText=DICA_TEXTO)
+        self.input.setToolTip("Responda à pergunta ou escreva o que procura (ex: tubo pneumático 1/2 polegada). "
+                              "Enter envia.")
+        self.input.returnPressed.connect(self.send)
+        self.btn_send = QPushButton(" Enviar", objectName="Primary")
         self.btn_send.setIcon(icon("search", "#ffffff"))
         self.btn_send.setMinimumHeight(38)
         self.btn_send.clicked.connect(self.send)
-        lay.addWidget(self.btn_send)
 
         ferramentas = QHBoxLayout()
         ferramentas.setSpacing(4)
@@ -144,8 +141,6 @@ class ProjectView(QWidget):
         # opções: usam-se pouco, por isso ficam num menu (e no menu Pesquisa)
         self.btn_opcoes = _btn("Opções", "settings", "Ghost")
         self.menu_opcoes = QMenu(self.btn_opcoes)
-        self.chk_guiada = self._opcao("Pesquisa guiada", "Escolher o material e marcar as características, sem ter de "
-                                      "saber o que escrever (Ctrl+G)", True)
         self.chk_compare = self._opcao("Comparar os dois motores",
                                        "Mostra lado a lado os resultados dos dois motores, com tempo e custo")
         self.chk_web = self._opcao("Procurar sempre nos sites",
@@ -159,17 +154,18 @@ class ProjectView(QWidget):
         ferramentas.addStretch()
         lay.addLayout(ferramentas)
 
-        # pesquisa guiada: material e, depois de escolhido, as características em caixas de seleção
-        self.guiado = PainelGuiado()
-        self._familia_vista = None
-        self.guiado.alterado.connect(self._guiado_mudou)
-        self.input.textChanged.connect(self._guiado_mudou)
-        self.guiado_area = AreaGuiada(self.guiado)  # desliza quando falta altura (nunca esmaga as linhas)
-        lay.addWidget(self.guiado_area, 1)
-        lay.addWidget(self.guiado.rodape)  # o que se vai pesquisar fica sempre à vista, em baixo
-        lay.addStretch(0)                  # sem a pesquisa guiada, o resto fica em cima
-        self.chk_guiada.toggled.connect(self._guiada_ligada)
-        self._guiada_ligada(True)
+        # a conversa: o programa pergunta, a pessoa responde com um clique ou a escrever
+        navegador = self.main.ligacoes.navegador
+        self.conversa = PainelConversa(motor=self._motor_das_perguntas, na_web=navegador.nome if navegador else "")
+        self.conversa.pesquisar.connect(self._pesquisar_da_conversa)
+        self.conversa.pede_texto.connect(self._dica_da_conversa)
+        self.conversa.ver_na_web.connect(self._ver_na_web)
+        lay.addWidget(self.conversa, 1)
+        envio = QHBoxLayout()
+        envio.setSpacing(6)
+        envio.addWidget(self.input, 1)
+        envio.addWidget(self.btn_send)
+        lay.addLayout(envio)
         return painel
 
     # ================================================================== Resultados
@@ -319,9 +315,10 @@ class ProjectView(QWidget):
     def say(self, texto: str, papel: str = "agente") -> None:
         self._chat_html(papel, texto)
         self._mostrar_mensagem(papel, texto)
+        self.conversa.nota(texto, papel)
 
     def busy(self, on: bool) -> None:
-        for b in (self.btn_send, self.btn_file, self.btn_opcoes, self.input, self.nivel):
+        for b in (self.btn_send, self.btn_file, self.btn_opcoes, self.input, self.nivel, self.conversa):
             b.setEnabled(not on)
         self.btn_photo.setEnabled(not on and self._photo_allowed())
         if not on:
@@ -374,67 +371,56 @@ class ProjectView(QWidget):
             self._web.close()
             self._web = None
 
-    # ------------------------------------------------------------------ pesquisa guiada
-    def _extra(self) -> tuple[str, float | None]:
-        """Texto escrito (sem a quantidade) e quantidade, ex: "10 x Hager" -> ("Hager", 10)."""
-        texto = self.input.text().strip()
-        m = re.fullmatch(r"(\d+(?:[.,]\d+)?)\s*(?:x|un|unid|uds|pcs|m)?\.?", texto, re.I)
-        if m:  # só a quantidade, ex: "10 x"
-            return "", orcamento.numero(m.group(1))
-        it = orcamento.parse_line(texto)
-        return (it["descricao"], it["quantidade"]) if it else ("", None)
+    # ------------------------------------------------------------------ conversa
+    def _dica_da_conversa(self, dica: str) -> None:
+        """Uma pergunta pede texto ("Outro" ou pergunta aberta): a caixa diz o quê e fica pronta a escrever."""
+        self.input.setPlaceholderText(dica or DICA_TEXTO)
+        if dica:
+            self.input.setFocus()
 
-    def _guiado_ativo(self) -> bool:
-        return self.chk_guiada.isChecked() and self.guiado.tem_escolhas(self._extra()[0])
-
-    def _guiada_ligada(self, on: bool) -> None:
-        self.guiado_area.setVisible(on)
-        self._guiado_mudou()
-        if not on:
-            self.guiado.rodape.hide()
-
-    def _guiado_mudou(self, *_a) -> None:
-        extra = self._extra()[0]
-        com_texto = self.guiado._com_texto
-        self.guiado.atualizar_resumo(extra)
-        if not self.chk_guiada.isChecked():
-            self.guiado.rodape.hide()
-        fam = self.guiado.familia_atual()
-        if fam is not self._familia_vista or (fam is None and com_texto != bool(extra.strip())):
-            self._familia_vista = fam  # o painel mudou de altura: medir outra vez (depois de o Qt o mostrar)
-            QTimer.singleShot(0, self.guiado_area.reajustar)
-        if self._guiado_ativo():
-            n = self.guiado.n_pesquisas(extra)
-            self.btn_send.setText(f" Pesquisar ({n})" if n > 1 else " Pesquisar")
-            self.input.setPlaceholderText(DICA_COM_MATERIAL if self.guiado.familia_atual() else DICA_TEXTO)
-        else:
-            self.btn_send.setText(" Pesquisar")
-            self.input.setPlaceholderText(DICA_TEXTO)
-
-    def _itens_guiados(self) -> list[dict] | None:
-        """Pesquisas compostas pelas caixas marcadas (+ texto e quantidade escritos). None se forem demais."""
-        extra, qtd = self._extra()
-        if self.guiado.n_pesquisas(extra) > MAX_PESQUISAS:
+    def _motor_das_perguntas(self):
+        """A função que pede as perguntas ao motor escolhido agora (None sem motor pronto: perguntas fixas)."""
+        motor = self.main.current_engine()
+        if motor is None:
             return None
-        return [{"descricao": q, "quantidade": qtd} for q in self.guiado.pesquisas(extra)]
+        prompts = self.main.ligacoes.prompts
+        return lambda contexto: perguntar(motor, prompts, contexto)
+
+    def _ver_na_web(self, pesquisas: list[str]) -> None:
+        """"Ver no Google": a mesma pesquisa, normal, no navegador. A pessoa vê os resultados lá; o programa não os lê."""
+        nav = self.main.ligacoes.navegador
+        texto = pesquisa_unica(pesquisas)
+        if nav is None or not texto:
+            return
+        url = nav.endereco(texto)
+        if QDesktopServices.openUrl(QUrl(url)):
+            self.say(f"Abri no navegador a pesquisa no {nav.nome}: {texto}\nAí, confirme que a loja entrega em "
+                     "Portugal continental.")
+        else:
+            self.say(f"Não consegui abrir o navegador. Pode copiar este endereço: {url}", "aviso")
+
+    def _pesquisar_da_conversa(self, itens: list[dict]) -> None:
+        self._chat_html("user", "\n".join(i["descricao"] for i in itens))  # no histórico (a conversa já o mostra)
+        self.search(itens)
 
     # ------------------------------------------------------------------ pesquisa
     def send(self) -> None:
+        """Enter ou Enviar: responde à pergunta que pede texto; se nenhuma pede, pesquisa o que se escreveu."""
         text = self.input.text().strip()
-        if self._guiado_ativo() and "\n" not in text:
-            itens = self._itens_guiados()
-            if itens is None:
-                self.say(f"Marcou opções a mais ({self.guiado.n_pesquisas(self._extra()[0])} pesquisas). "
-                         f"O máximo de uma vez é "
-                         f"{MAX_PESQUISAS}: desmarque algumas.", "aviso")
-                return
-            self.input.clear()
-            self.say("\n".join(i["descricao"] for i in itens), "user")
-            self.search(itens)
-            return
         if not text:
             return
         self.input.clear()
+        if self.conversa.espera_texto and "\n" not in text:
+            self.conversa.escrever(text)
+            return
+        it = orcamento.parse_line(text) if "\n" not in text else None
+        if it and not codigo_no_pedido(text) and self.conversa.com_motor():
+            # com motor, o que se escreve é o começo da conversa: ele pergunta o que falta antes de pesquisar
+            self._chat_html("user", text)
+            self.conversa.perguntar_sobre(it["descricao"], it["quantidade"], text)
+            return
+        if not self.conversa.guiao.no_inicio():
+            self.conversa.recomecar()  # escreveu outra coisa a meio das perguntas: começa de novo
         self.say(text, "user")
         itens = orcamento.parse_text(text) if "\n" in text else [orcamento.parse_line(text)]
         self.search(itens)

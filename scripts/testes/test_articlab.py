@@ -28,6 +28,7 @@ import zlib
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
+from urllib.parse import parse_qs, urlparse
 
 RAIZ = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(RAIZ))
@@ -39,6 +40,7 @@ import httpx
 import httpx2
 import pytest
 from PySide6.QtCore import QPoint, QStandardPaths, Qt
+from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (QAbstractButton, QApplication, QCheckBox, QComboBox, QDialog, QFileDialog, QInputDialog,
                                QLabel, QLineEdit, QMessageBox, QPushButton, QToolButton, QWidget)
 from openpyxl import load_workbook
@@ -52,7 +54,7 @@ from app.dados.catalogo_db import Catalogo, EXISTE, INEXISTENTE
 from app.dados.copias import Copias, em_bom_estado
 from app.dados.projeto_db import PASTA_DADOS, ProjectDB, ProjectStore
 from app.dominio import portas
-from app.dominio.caracteristicas import comparar
+from app.dominio.caracteristicas import caracteristicas, comparar
 from app.dominio.confirmacao import comparar_preco, confirmar_descricao, confirmar_marca, confirmar_preco
 from app.dominio.dominios_web import domain_allowed, normalize_domain, url_allowed
 from app.dominio.medidas import pontuar, simplify_query, tokens
@@ -67,6 +69,7 @@ from app.extracao.referencias import _last_brand, extract_without_engine, ref_fr
 from app.fontes.base import Fonte
 from app.fontes.leitor import clean_query, WebSearcher
 from app.fontes.kaiserkraft import Kaiserkraft
+from app.fontes.navegador import Google
 from app.fontes.registo import fonte_para, Leitor, MODULOS
 from app.fontes.sonepar import Sonepar
 from app.fontes.unis import Unis
@@ -90,7 +93,9 @@ from app.ui.familias import (AUTOMACAO, compor, compor_livre, ELETRICO, familia,
                              MAX_PESQUISAS, MEDIDAS, PNEUMATICO, REQUISITOS, total)
 from app.ui.instancia import InstanciaUnica
 from app.ui.main_window import MainWindow
-from app.ui.pesquisa_guiada import PainelGuiado
+from app.ui.conversa import Guiao, NAO_SEI, OUTRO, PainelConversa, Pergunta, Resumo
+from app.dominio.questionario import AEspera, GuiaoMotor, ler_questionario, MAX_RONDAS, pesquisa_unica, Questionario
+from app.servicos.questionario import perguntar
 from app.ui.project_view import ABAS, ProjectView
 from app.ui.results_table import COLS, ResultsTable
 from app.ui.settings_dialog import SettingsDialog
@@ -192,6 +197,17 @@ def make_cfg() -> Config:
     return cfg
 
 
+PERGUNTAS_DO_MOTOR = {  # o que um motor responde a "cilindro Festo": o material, o que já se sabe e o que falta
+    "material": "cilindro pneumático",
+    "sabido": [{"nome": "Marca", "prefixo": "", "valor": "Festo"}],
+    "perguntas": [
+        {"nome": "Diâmetro", "pergunta": "Que diâmetro?", "prefixo": "diâmetro",
+         "opcoes": ["25 mm", "32 mm", "40 mm", "Não sei"], "varias": False},
+        {"nome": "Curso", "pergunta": "Que curso?", "prefixo": "curso", "opcoes": ["50 mm", "100 mm", "200 mm"]},
+        {"nome": "Marca", "pergunta": "Que marca?", "opcoes": ["Festo", "SMC"]},  # já se sabe: sai
+    ]}
+
+
 class FakeProvider(MotorLLM):
     """Devolve respostas pré-definidas conforme o tipo de pedido."""
 
@@ -216,6 +232,9 @@ class FakeProvider(MotorLLM):
         if "consultas" in props:
             self.calls.append("consultas")
             data = {"consultas": ["tubo pneumatico 12mm", "tubo PU 1/2"]}
+        elif "perguntas" in props:
+            self.calls.append("perguntas")
+            data = PERGUNTAS_DO_MOTOR
         elif "descricao_pesquisa" in props:
             self.calls.append("foto")
             data = {"tipo": "tubo pneumático", "marca": "Festo", "codigos": ["PUN-12X2-BL"],
@@ -1726,7 +1745,8 @@ def test_arquitetura__raiz_desconhecida_da_erro_em_vez_de_usar_outra_pasta(tmp_p
 
 @pytest.mark.parametrize("porta, classe", [
     (portas.Catalogo, Catalogo), (portas.RepositorioProjeto, ProjectDB), (portas.Repositorio, ProjectStore),
-    (portas.Fonte, Fonte), (portas.Prompts, prompts), (portas.MotorLLM, ClaudeProvider), *((portas.Fonte, c) for c in MODULOS.values())])
+    (portas.Fonte, Fonte), (portas.Prompts, prompts), (portas.MotorLLM, ClaudeProvider),
+    (portas.PesquisaNoNavegador, Google), *((portas.Fonte, c) for c in MODULOS.values())])
 def test_arquitetura__implementacoes_cumprem_as_portas(porta, classe):
     membros = {n for n in vars(porta) if not n.startswith("_")} | set(porta.__annotations__)
     assert membros and not [n for n in membros if not hasattr(classe, n)]
@@ -2569,7 +2589,7 @@ def test_janela__em_janela_cabe_num_portatil_de_768(janela_medida):
     """A altura mínima da janela tem de caber no ecrã: antes passava dos 1000 px e, maximizada, o Qt esmagava
     as linhas do painel guiado."""
     w = janela_medida()
-    w.vista().guiado.escolher_familia("Sensor indutivo")  # o material com mais linhas
+    ate_ao_material(w.vista().conversa, "Automação", "Sensor indutivo")  # o material com mais opções
     processar()
     minimo = w.minimumSizeHint()
     assert minimo.height() <= PORTATIL_1080_150[1]
@@ -2632,11 +2652,10 @@ def test_janela__motor_a_usar_no_menu(janela_medida):
 def test_janela__menus_atuam_no_projeto_aberto(janela_medida):
     w = janela_medida()
     v = w.vista()
-    assert v.chk_guiada.isChecked()
-    w.a_guiada.trigger()  # Ctrl+G
-    assert not v.chk_guiada.isChecked() and not v.guiado.isVisibleTo(v)
-    w.a_guiada.trigger()
-    assert v.chk_guiada.isChecked()
+    ate_ao_material(v.conversa, "Elétrico", "Disjuntor")
+    assert not v.conversa.guiao.no_inicio()
+    w.a_recomecar.trigger()  # Ctrl+G: volta à primeira pergunta
+    assert v.conversa.guiao.no_inicio() and "Elétrico" in v.conversa.chips
     acao(w, "Ver", "Base de dados").trigger()  # Ctrl+2
     assert v.tabs.currentIndex() == 1
     acao(w, "Pesquisa", "Nova pesquisa").trigger()  # Ctrl+F: volta à caixa de pesquisa
@@ -2668,33 +2687,29 @@ def test_janela__ajuda_lista_os_atalhos(janela_medida):
 
 
 # ---------------------------------------------------------------- nada esmagado com a janela maximizada
+def ate_ao_material(c: PainelConversa, tipo: str, material: str) -> None:
+    c.chips[tipo].click()
+    c.chips[material].click()
+
+
 @pytest.mark.parametrize("tamanho", [PORTATIL_1080_150, PORTATIL_768, PORTATIL_1080_125, ECRA_1080])
-def test_janela__painel_guiado_nunca_fica_esmagado(janela_medida, tamanho):
+def test_janela__conversa_nunca_fica_esmagada(janela_medida, tamanho):
     w = janela_medida(tamanho)
-    v = w.vista()
-    for fam in ("Sensor indutivo", "Disjuntor", "Tubo pneumático"):
-        v.guiado.escolher_familia(fam)
+    c = w.vista().conversa
+    for tipo, fam in (("Automação", "Sensor indutivo"), ("Elétrico", "Disjuntor"), ("Pneumático", "Tubo pneumático")):
+        ate_ao_material(c, tipo, fam)
         processar()
         assert esmagados(w) == [], (fam, esmagados(w))
-        assert v.guiado.height() >= v.guiado.minimumSizeHint().height()
-        # o material escolhido fica à vista (o painel desliza até ele quando não cabe tudo)
-        chip = v.guiado.botoes[fam]
-        topo = chip.mapTo(v.guiado_area.viewport(), QPoint(0, 0)).y()
-        assert 0 <= topo and topo + chip.height() <= v.guiado_area.viewport().height(), fam
+        # a pergunta à espera fica à vista, em baixo (a conversa desliza até ela)
+        topo = c.ativo.mapTo(c.area.viewport(), QPoint(0, 0)).y()
+        assert 0 <= topo and topo + c.ativo.height() <= c.area.viewport().height() + 1, fam
+        c.recomecar()
 
 
-def test_janela__ecra_grande_mostra_o_painel_inteiro(janela_medida):
-    w = janela_medida(ECRA_1080)
-    v = w.vista()
-    v.guiado.escolher_familia("Disjuntor")
-    processar()
-    assert v.guiado_area.verticalScrollBar().maximum() == 0  # sem barra: cabe tudo
-
-
-def test_janela__portatil_mostra_todos_os_materiais_sem_deslizar(janela_medida):
-    v = janela_medida(PORTATIL_1080_150).vista()
-    assert v.guiado_area.verticalScrollBar().maximum() == 0
-    assert all(b.isVisible() for b in v.guiado.botoes.values())
+def test_janela__portatil_mostra_a_primeira_pergunta_inteira(janela_medida):
+    c = janela_medida(PORTATIL_1080_150).vista().conversa
+    assert c.area.verticalScrollBar().maximum() == 0
+    assert all(b.isVisible() for b in c.chips.values())
 
 
 def test_janela__descricao_aproveita_a_largura_livre(janela_medida):
@@ -2719,7 +2734,7 @@ def test_janela__pesquisa_a_esquerda_e_resultados_com_a_altura_toda(janela_medid
     assert v.input.mapTo(w, QPoint(0, 0)).x() < 40 and v.painel.width() <= 360
     assert v.t_main.mapTo(w, QPoint(0, 0)).x() > v.painel.width() and v.tabs.tabText(0) == "Resultados"
     monkeypatch.setattr(v, "_run", lambda *a, **k: None)  # só a disposição interessa aqui
-    v.guiado.escolher_familia("Disjuntor")
+    ate_ao_material(v.conversa, "Elétrico", "Disjuntor")
     v.tabs.setCurrentIndex(ABAS.index("Base de dados"))
     processar()
     v.search([{"descricao": "disjuntor 16A", "quantidade": None}])
@@ -2727,10 +2742,10 @@ def test_janela__pesquisa_a_esquerda_e_resultados_com_a_altura_toda(janela_medid
     processar()
     assert v.tabs.currentIndex() == 0  # pesquisou noutro separador: os resultados vêm para a frente
     assert v.t_main.table.viewport().height() >= 10 * 36  # dez linhas à vista num portátil
-    assert not v.guiado_area.isHidden() and v.guiado.familia_atual().nome == "Disjuntor"  # as escolhas ficam
+    assert v.conversa.guiao.fam.nome == "Disjuntor"  # a conversa continua onde estava
     assert esmagados(w) == []
-    v.guiado.limpar()  # limpar volta à escolha do material
-    assert v.guiado.botoes["Relé"].isVisibleTo(v.guiado)
+    v.conversa.recomecar()  # recomeçar volta à primeira pergunta
+    assert "Automação" in v.conversa.chips
 
 
 def test_janela__projeto_aberto_no_botao_e_no_titulo(janela_medida):
@@ -3696,6 +3711,7 @@ def janela_niveis(store, monkeypatch):
     QApplication.instance() or QApplication([])
     monkeypatch.setattr(MainWindow, "current_engine", lambda self: Engine(FakeProvider("openai", "Gemini")))
     monkeypatch.setattr(ProjectView, "_shared_web", lambda self: WebSearcher(self.cfg, transport=fake_site_transport()))
+    monkeypatch.setattr(ProjectView, "_motor_das_perguntas", lambda self: None)  # o que se escreve vai aos sites
     w = nova_janela(make_cfg(), store)
     a, b = store.create("Obra A"), store.create("Obra B")
     w.reload_projects(a.id)
@@ -3803,69 +3819,264 @@ def test_pesquisa_guiada__composed_text_is_understood_by_the_index():
     assert pontuar(tokens(q), certo, False) == 1.0 > pontuar(tokens(q), errado, False)
 
 
-# ---------------------------------------------------------------- painel
-def test_pesquisa_guiada__panel_shows_one_step_at_a_time(qapp):
-    p = PainelGuiado()
-    assert all(b.isVisibleTo(p) for b in p.botoes.values())  # 1.º passo: só os materiais
-    assert not p.grade_w.isVisibleTo(p) and not p.rodape.isVisibleTo(p)
-    p.atualizar_resumo("tomada")  # com texto escrito: as marcas para lhe juntar
-    assert p.grade_w.isVisibleTo(p)
-    p.atualizar_resumo("")
-    assert not p.grade_w.isVisibleTo(p)
-
-    p.escolher_familia("Disjuntor")  # 2.º passo: só esse material e as suas características
-    assert [n for n, b in p.botoes.items() if b.isVisibleTo(p)] == ["Disjuntor"] and p.grade_w.isVisibleTo(p)
-    p.caixa("Polos", "1P").setChecked(True)
-    p.caixa("Corrente", "16A").setChecked(True)
-    p.caixa("Corrente", "20A").setChecked(True)
-    p.caixa("Curva", "curva C").setChecked(True)
-    assert p.pesquisas() == ["disjuntor 1P 16A curva C", "disjuntor 1P 20A curva C"]
-    p.atualizar_resumo("")
-    assert p.resumo.text().startswith("Vai pesquisar 2 materiais")
-    p.b_mudar[ELETRICO].click()  # "Mudar material": volta ao 1.º passo
-    assert p.familia_atual() is None and all(b.isVisibleTo(p) for b in p.botoes.values())
-    p.deleteLater()
+# ---------------------------------------------------------------- conversa
+def responder(g: Guiao, *valores: str, outro: str = "") -> Pergunta | Resumo:
+    g.responder(list(valores), outro)
+    return g.atual()
 
 
-def test_pesquisa_guiada__panel_brands_join_free_text_and_limit(qapp):
-    p = PainelGuiado()
-    assert p.caixa_marca_livre("Festo") is not None  # sem material: marcas de todos os tipos marcados
-    p.caixa_marca_livre("Festo").setChecked(True)
-    assert not p.tem_escolhas("") and p.tem_escolhas("cilindro 32mm")
-    assert p.pesquisas("cilindro 32mm") == ["cilindro 32mm Festo"]
-    p.escolher_familia("Disjuntor")
-    for c in ("6A", "10A", "16A", "20A", "25A", "32A", "40A"):
-        p.caixa("Corrente", c).setChecked(True)
-    p.caixa("Polos", "1P").setChecked(True)
-    p.caixa("Polos", "2P").setChecked(True)
-    assert p.n_pesquisas() == 14 > MAX_PESQUISAS
-    p.atualizar_resumo("")
-    assert "máximo" in p.resumo.text()
-    p.deleteLater()
+def test_conversa__um_passo_de_cada_vez_ate_ao_resumo():
+    g = Guiao()
+    p = g.atual()
+    assert p.chave == "tipo" and p.opcoes == ["Automação", "Elétrico", "Mecânico", "Pneumático"]
+    assert p.nao_sei and p.outro and g.no_inicio()
+    p = responder(g, "Elétrico")
+    assert p.chave == "familia" and p.opcoes == ["Contactor", "Diferencial", "Disjuntor", "Fio / cabo", "Interruptor",
+                                                 "Tomada"]
+    p = responder(g, "Disjuntor")
+    vistas = []
+    while isinstance(p, Pergunta) and p.chave != "quantidade":
+        vistas.append(p.chave)
+        p = responder(g, *{"Polos": ["1P"], "Corrente": ["16A", "20A"], "Curva": ["curva C"]}.get(p.chave, []))
+    assert vistas == ["Polos", "Corrente", "Curva", "Poder de corte", "Marca"]  # a marca no fim
+    r = responder(g, outro="10 un")
+    assert isinstance(r, Resumo) and r.quantidade == 10
+    assert r.pesquisas == ["disjuntor 1P 16A curva C", "disjuntor 1P 20A curva C"]  # como as lojas escrevem
+    assert r.itens()[0] == {"descricao": "disjuntor 1P 16A curva C", "quantidade": 10}
 
 
-def test_pesquisa_guiada__tudo_por_ordem_alfabetica(qapp):
-    p = PainelGuiado()
-    assert list(p.linhas_tipo) == ["Automação", "Elétrico", "Pneumático / mecânico"]
-    chips = {t: [b.text() for b in linha.findChildren(QPushButton) if b.objectName() == "Chip"]
-             for t, (_rot, linha) in p.linhas_tipo.items()}
-    assert chips == {"Automação": ["Botão / sinalizador", "Fonte de alimentação", "Relé", "Sensor indutivo"],
-                     "Elétrico": ["Contactor", "Diferencial", "Disjuntor", "Fio / cabo", "Interruptor", "Tomada"],
-                     "Pneumático / mecânico": ["Cilindro pneumático", "Eletroválvula", "Racor pneumático",
-                                               "Tubo pneumático"]}
-    p.atualizar_resumo("tomada")  # marcas para juntar ao texto: por tipo e por ordem alfabética
-    assert [c.text() for c in p._marcas_livres][:7] == ["Finder", "Omron", "Phoenix Contact", "Schneider", "Sick",
-                                                         "Siemens", "Weidmüller"]
-    p.escolher_familia("Disjuntor")
-    widgets = [p.grade.itemAt(i).widget() for i in range(p.grade.count())]
-    assert [x.text() for x in widgets if isinstance(x, QLabel)] == ["Marca", "Medidas", "Corrente", "Poder de corte",
-                                                                    "Requisitos", "Curva", "Polos"]
-    assert [c.text() for c in p._caixas["Marca"]] == ["ABB", "Hager", "Legrand", "Schneider", "Siemens"]
-    assert [c.text() for c in p._caixas["Corrente"]][:3] == ["6A", "10A", "16A"]  # medidas da menor para a maior
-    for g, o in (("Marca", "ABB"), ("Corrente", "16A"), ("Polos", "1P")):
-        p.caixa(g, o).setChecked(True)
-    assert p.pesquisas() == ["disjuntor 1P 16A ABB"]  # o texto pesquisado continua na ordem em que as lojas escrevem
-    p.deleteLater()
+def test_conversa__nao_sei_e_outro():
+    g = Guiao()
+    p = responder(g)  # não sei o tipo: os materiais de todos os tipos
+    assert p.chave == "familia" and {"Disjuntor", "Relé", "Cilindro pneumático"} <= set(p.opcoes)
+    p = responder(g)  # não sei o material: pergunta o que é
+    assert p.chave == "descricao" and p.aberta and not p.nao_sei
+    p = responder(g)  # sem resposta pergunta outra vez
+    assert p.chave == "descricao"
+    p = responder(g, outro="mola de gás 200N")
+    assert p.chave == "marca"
+    responder(g, "Festo")
+    r = responder(g)  # quantidade: não sei
+    assert r.pesquisas == ["mola de gás 200N Festo"] and r.quantidade is None
+    g = Guiao()
+    p = responder(g, outro="ventilador de armário")  # "Outro" no tipo: é já o que se procura
+    assert p.chave == "marca"
+    p = responder(Guiao(), "Mecânico")  # ainda sem materiais fixos: pergunta o que é
+    assert p.chave == "descricao"
+    g = Guiao()
+    responder(g, "Elétrico")
+    p = responder(g, "Disjuntor")
+    assert p.chave == "Polos"
+    responder(g, outro="3P+N")  # "Outro" numa característica: entra o texto escrito
+    assert g.escolhas["Polos"] == ["3P+N"]
+
+
+def test_conversa__voltar_e_demasiadas_pesquisas():
+    g = Guiao()
+    assert not g.pode_voltar()
+    responder(g, "Elétrico")
+    responder(g, "Disjuntor")
+    responder(g, "1P", "2P")
+    g.voltar()
+    assert g.atual().chave == "Polos" and "Polos" not in g.escolhas
+    responder(g, "1P", "2P")
+    p = responder(g, "6A", "10A", "16A", "20A", "25A", "32A", "40A")
+    while isinstance(p, Pergunta):
+        p = responder(g)
+    assert len(p.pesquisas) == 14 > MAX_PESQUISAS and p.demais
+    g.voltar()
+    assert g.atual().chave == "quantidade"
+
+
+def test_conversa__painel_responde_com_cliques_e_texto(qapp):
+    c = PainelConversa()
+    dicas, enviados = [], []
+    c.pede_texto.connect(dicas.append)
+    c.pesquisar.connect(enviados.append)
+    assert c.bolhas() == ["Que tipo de material procura?"] and set(c.chips) >= {NAO_SEI, OUTRO}
+    c.chips["Pneumático"].click()
+    c.chips["Cilindro pneumático"].click()
+    c.chips["duplo efeito"].click()
+    c.b_continuar.click()
+    c.chips[OUTRO].click()  # "Outro": a caixa de texto diz o que escrever
+    assert c.espera_texto and dicas[-1] == "Escreva diâmetro"
+    c.escrever("32mm")
+    assert not c.espera_texto and dicas[-1] == ""
+    while "Festo" not in c.chips:
+        c.chips[NAO_SEI].click()
+    c.chips["Festo"].click()
+    c.b_continuar.click()
+    c.chips["10"].click()
+    assert c.bolhas()[-1] == "Vou pesquisar:\ncilindro duplo efeito 32mm Festo\nQuantidade: 10"
+    assert c.bolhas()[:3] == ["Que tipo de material procura?", "Pneumático", "Qual destes?"]
+    c.b_pesquisar.click()
+    assert enviados == [[{"descricao": "cilindro duplo efeito 32mm Festo", "quantidade": 10.0}]]
+    assert c.guiao.no_inicio() and c.bolhas()[-1] == "Que tipo de material procura?"  # pronta para o seguinte
+    c.nota("Encontrado: DSNU-32-100.")  # as mensagens do programa entram antes da pergunta à espera
+    assert c.bolhas()[-2:] == ["Encontrado: DSNU-32-100.", "Que tipo de material procura?"]
+    c.deleteLater()
+
+
+def test_questionario__le_e_limpa_a_resposta_do_motor():
+    q = ler_questionario({"material": "  cilindro   pneumático ", "sabido": [{"nome": "Marca", "valor": "Festo"}],
+                          "perguntas": [
+                              {"nome": "Diâmetro", "pergunta": "Que diâmetro — em mm?", "prefixo": "diâmetro",
+                               "opcoes": ["32 mm", "32 MM", "", "Não sei", "Outro", "Qualquer"] + [f"{i} mm" for i in
+                                                                                                 range(40, 200, 10)]},
+                              {"nome": "Quantidade", "pergunta": "Quantas?", "opcoes": ["1", "2"]},  # é do programa
+                              {"nome": "Marca", "pergunta": "Marca?", "opcoes": ["SMC"]},  # já se sabe
+                              {"nome": "Vazia", "pergunta": "Nada?", "opcoes": []},
+                              "isto não é uma pergunta"]})
+    assert q.material == "cilindro pneumático" and q.sabido == [("Marca", "", "Festo")]
+    (p,) = q.perguntas
+    assert p.texto == "Que diâmetro - em mm?" and p.prefixo == "diâmetro" and p.nao_sei and p.outro
+    assert p.opcoes[0] == "32 mm" and len(p.opcoes) == 12 and "Não sei" not in p.opcoes
+    with pytest.raises(ValueError):
+        ler_questionario({"material": "", "perguntas": []})
+    with pytest.raises(ValueError):
+        ler_questionario(["não é um objeto"])
+
+
+def test_questionario__pesquisa_unica_junta_as_diferencas_com_or():
+    assert pesquisa_unica(["disjuntor 1P 16A curva C", "disjuntor 1P 20A curva C"]) == "disjuntor 1P curva C (16A OR 20A)"
+    assert pesquisa_unica(["cilindro diâmetro 32 mm Festo", "cilindro diâmetro 32 mm SMC"]) == \
+        "cilindro diâmetro 32 mm (Festo OR SMC)"
+    # diferenças de mais de uma palavra ficam entre aspas; repetidas contam uma vez
+    assert pesquisa_unica(["relé 24V Finder", "relé 24V Phoenix Contact", "relé 24V  Finder"]) == \
+        'relé 24V (Finder OR "Phoenix Contact")'
+    # uma pesquisa sem nada a mais (ex: sem marca): qualquer uma serve, as diferenças saem
+    assert pesquisa_unica(["tomada schuko", "tomada schuko Legrand"]) == "tomada schuko"
+    assert pesquisa_unica(["  tubo   pneumático 8 mm "]) == "tubo pneumático 8 mm"
+    assert pesquisa_unica([]) == pesquisa_unica(["", "  "]) == ""
+
+
+def test_questionario__do_tipo_ao_resumo_com_o_nome_de_cada_medida():
+    g = GuiaoMotor()
+    assert g.no_inicio() and g.atual().chave == "tipo"
+    g.responder(["Pneumático"])
+    espera = g.atual()
+    assert isinstance(espera, AEspera) and espera.contexto["tipo"] == "Pneumático" and espera.contexto["ronda"] == 1
+    g.receber(ler_questionario(PERGUNTAS_DO_MOTOR))
+    assert [p.chave for p in g.perguntas] == ["Diâmetro", "Curso"]  # a marca já se sabia
+    g.responder(["32 mm", "40 mm"])
+    g.responder([])  # curso: não sei
+    g.responder([], "3")
+    r = g.atual()
+    assert r.pesquisas == ["cilindro pneumático Festo diâmetro 32 mm", "cilindro pneumático Festo diâmetro 40 mm"]
+    assert r.quantidade == 3
+    assert caracteristicas(r.pesquisas[0]) == {"diâmetro": {(32.0, 32.0)}}  # a verificação sabe o que é o 32
+    g.voltar()
+    assert g.atual().chave == "quantidade"
+
+
+def test_questionario__nao_sei_decisivo_pede_outra_ronda_no_maximo_duas():
+    decisiva = {"material": "", "perguntas": [{"nome": "Material", "pergunta": "Qual destes?", "decisiva": True,
+                                                "opcoes": ["cilindro", "válvula"]}]}
+    g = GuiaoMotor("peça para abrir uma porta")
+    assert isinstance(g.atual(), AEspera)  # com texto, o motor pergunta logo
+    g.receber(ler_questionario(decisiva))
+    g.responder([])  # não sei: o motor tenta de outra maneira
+    espera = g.atual()
+    assert isinstance(espera, AEspera) and espera.contexto["ronda"] == 2
+    assert espera.contexto["respostas"] == [{"pergunta": "Qual destes?", "resposta": "Não sei"}]
+    g.receber(ler_questionario({"material": "mola de gás", "perguntas": [
+        {"nome": "Força", "pergunta": "Que força?", "decisiva": True, "opcoes": ["100N", "200N"]}]}))
+    g.responder([])
+    assert g.rondas == MAX_RONDAS and g.atual().chave == "quantidade"  # não pede uma terceira
+    g.responder([])
+    assert g.atual().pesquisas == ["mola de gás"]
+
+
+def test_questionario__o_servico_pede_ao_motor_e_falha_com_llmerror():
+    prov = FakeProvider()
+    q = perguntar(Engine(prov), prompts, GuiaoMotor("cilindro").contexto())
+    assert prov.calls == ["perguntas"] and q.material == "cilindro pneumático"
+    with pytest.raises(LLMError):
+        perguntar(Engine(FakeProvider(fail=True)), prompts, {})
+
+    class SemPerguntas(FakeProvider):
+        def complete_json(self, *a, **kw):
+            return LLMResult(data={"material": "", "perguntas": []}, motor="claude", modelo="x", tempo_s=0.1)
+    with pytest.raises(LLMError):  # uma resposta que não serve também conta como falha
+        perguntar(Engine(SemPerguntas()), prompts, {})
+
+
+def test_conversa__com_motor_pergunta_e_se_falhar_segue_com_as_fixas(qapp):
+    pedidos = []
+
+    def motor(contexto):
+        pedidos.append(contexto)
+        return ler_questionario(PERGUNTAS_DO_MOTOR)
+    c = PainelConversa(motor=lambda: motor)
+    c.chips["Pneumático"].click()
+    esperar_o_motor(c)
+    assert pedidos[0]["tipo"] == "Pneumático" and c.bolhas()[-1] == "Que diâmetro?"
+
+    def avariado(contexto):
+        raise LLMError("Gemini: quota esgotada")
+    c = PainelConversa(motor=lambda: avariado)
+    c.chips["Elétrico"].click()
+    esperar_o_motor(c)
+    assert any("Não consegui preparar as perguntas (Gemini: quota esgotada)" in b for b in c.bolhas())
+    assert c.bolhas()[-1] == "Qual destes?" and "Disjuntor" in c.chips  # as fixas, já com o tipo escolhido
+    c = PainelConversa(motor=lambda: None)  # sem motor pronto: as fixas desde o início
+    assert isinstance(c.guiao, Guiao)
+
+
+def test_conversa__motor_demorado_segue_com_as_fixas_e_ignora_a_resposta_tardia(qapp, monkeypatch):
+    import app.ui.conversa as conversa
+    monkeypatch.setattr(conversa, "PRAZO_MOTOR_S", 0.05)
+    solta = threading.Event()
+
+    def lento(contexto):  # ex: Gemini sobrecarregado
+        solta.wait(5)
+        return ler_questionario(PERGUNTAS_DO_MOTOR)
+    c = PainelConversa(motor=lambda: lento)
+    c.chips["Pneumático"].click()
+    esperar_o_motor(c)
+    assert any("o motor está a demorar mais de" in b for b in c.bolhas())
+    assert c.bolhas()[-1] == "Qual destes?" and "Cilindro pneumático" in c.chips  # as fixas, com o tipo escolhido
+    antes = c.bolhas()
+    solta.set()
+    time.sleep(0.05)
+    processar(20)
+    assert c.bolhas() == antes  # a resposta que chega tarde não baralha a conversa
+
+
+def test_conversa__clicar_numa_resposta_volta_a_essa_pergunta(qapp):
+    from PySide6.QtTest import QTest
+    c = PainelConversa()
+    c.show()
+    c.chips["Elétrico"].click()
+    c.chips["Disjuntor"].click()
+    c.chips["1P"].click()
+    c.b_continuar.click()
+    assert c.guiao.atual().chave == "Corrente"
+    eletrico, disjuntor, polos = c._respostas
+    assert eletrico.text() == "Elétrico" and eletrico.ativa and "mudar" in eletrico.toolTip()
+    QTest.mouseClick(eletrico, Qt.LeftButton)  # enganou-se no tipo: volta à primeira pergunta
+    assert c.guiao.atual().chave == "tipo" and c.bolhas()[-1] == "Que tipo de material procura?"
+    assert not any(r.ativa for r in (eletrico, disjuntor, polos))  # as respostas seguintes já não contam
+    c.chips["Pneumático"].click()
+    assert "Cilindro pneumático" in c.chips and c.guiao.escolhas == {}
+    QTest.mouseClick(disjuntor, Qt.LeftButton)  # uma resposta que já não conta não faz nada
+    assert "Cilindro pneumático" in c.chips
+    c.deleteLater()
+
+
+def test_conversa__tudo_por_ordem_alfabetica():
+    g = Guiao()
+    responder(g, "Automação")
+    assert g.atual().opcoes == ["Botão / sinalizador", "Fonte de alimentação", "Relé", "Sensor indutivo"]
+    responder(g, "Relé")
+    while g.atual().chave != "Marca":
+        responder(g)
+    assert g.atual().opcoes == ["Finder", "Omron", "Phoenix Contact", "Schneider", "Weidmüller"]
+    g = Guiao()
+    responder(g, "Elétrico")
+    responder(g, "Disjuntor")
+    responder(g)
+    assert g.atual().opcoes[:3] == ["6A", "10A", "16A"]  # medidas da menor para a maior
 
 
 def test_pesquisa_guiada__every_brand_in_the_panel_is_recognized_by_the_index():
@@ -4752,6 +4963,8 @@ def win(qapp, store, monkeypatch):
     monkeypatch.setattr(ProjectView, "_searcher", lambda self, wk: Searcher(
         self.cfg, self.store, self.project.id, ligacoes(), web=WebSearcher(self.cfg, transport=fake_site_transport()),
         progress=wk.progress.emit))
+    # o que se escreve vai direito aos sites (as perguntas do motor têm testes próprios, que as ligam)
+    monkeypatch.setattr(ProjectView, "_motor_das_perguntas", lambda self: None)
     w = nova_janela(cfg, store)
     p = store.create("Obra UI")
     w.reload_projects(p.id)
@@ -4899,25 +5112,98 @@ def test_ui__settings_pages_scroll_and_fit_screen(qapp):
     d.deleteLater()
 
 
-def test_ui__guided_search_sends_composed_items(win, monkeypatch):
+def test_ui__conversa_envia_as_pesquisas(win, monkeypatch):
     v = win.vista()
     enviados = []
     monkeypatch.setattr(v, "search", lambda itens: enviados.append(itens))
-    assert v.chk_guiada.isChecked() and v.guiado.isVisibleTo(v)
-    v.guiado.escolher_familia("Disjuntor")
-    v.guiado.caixa("Corrente", "16A").setChecked(True)
-    v.guiado.caixa("Corrente", "20A").setChecked(True)
-    assert v.btn_send.text().strip() == "Pesquisar (2)"
-    v.input.setText("10 x Hager")
+    c = v.conversa
+    monkeypatch.setattr(c, "motor", None)  # sem motor: as perguntas fixas
+    c.recomecar()
+    ate_ao_material(c, "Elétrico", "Disjuntor")
+    c.chips[OUTRO].click()  # "Outro" nos polos: a caixa de texto responde
+    v.input.setText("1P+N")
     v.send()
-    assert enviados == [[{"descricao": "disjuntor 16A Hager", "quantidade": 10.0},
-                         {"descricao": "disjuntor 20A Hager", "quantidade": 10.0}]]
-    v.chk_guiada.setChecked(False)  # desligada: volta ao texto livre
-    assert not v.guiado.isVisibleTo(v) and v.btn_send.text().strip() == "Pesquisar"
-    v.input.setText("tomada schuko")
+    assert c.guiao.escolhas["Polos"] == ["1P+N"] and not enviados
+    c.chips["16A"].click()
+    c.chips["20A"].click()
+    c.b_continuar.click()
+    while "10" not in c.chips:
+        c.chips[NAO_SEI].click()
+    c.chips["10"].click()
+    c.b_pesquisar.click()
+    assert enviados == [[{"descricao": "disjuntor 1P+N 16A", "quantidade": 10.0},
+                         {"descricao": "disjuntor 1P+N 20A", "quantidade": 10.0}]]
+    ate_ao_material(c, "Elétrico", "Tomada")
+    v.input.setText("tomada schuko")  # escrever sem pergunta à espera de texto: pesquisa logo, e recomeça
     v.send()
     assert enviados[-1] == [{"descricao": "tomada schuko", "quantidade": None}]
+    assert c.guiao.no_inicio() and "tomada schuko" in c.bolhas()
 
+
+def esperar_o_motor(c: PainelConversa) -> None:
+    for _ in range(500):
+        if not c.a_pensar():
+            break
+        QApplication.processEvents()
+        time.sleep(0.005)
+    processar(10)
+
+
+def test_ui__ver_no_google_abre_a_pesquisa_normal_no_navegador(win, monkeypatch):
+    abertos = []
+    monkeypatch.setattr(QDesktopServices, "openUrl", lambda url: abertos.append(bytes(url.toEncoded()).decode()) or True)
+    v = win.vista()
+    c = v.conversa
+    monkeypatch.setattr(c, "motor", None)  # sem motor: as perguntas fixas
+    c.recomecar()
+    ate_ao_material(c, "Elétrico", "Disjuntor")
+    c.chips[OUTRO].click()
+    v.input.setText("1P+N")
+    v.send()
+    c.chips["16A"].click()
+    c.chips["20A"].click()
+    c.b_continuar.click()
+    while "10" not in c.chips:
+        c.chips[NAO_SEI].click()
+    c.chips["10"].click()
+    assert c.b_na_web is not None and c.b_na_web.text() == "Ver no Google" and not abertos
+    c.b_na_web.click()
+    assert len(abertos) == 1 and abertos[0].startswith("https://www.google.pt/search?")
+    q = parse_qs(urlparse(abertos[0]).query)
+    assert q["q"] == ["disjuntor 1P+N (16A OR 20A)"] and q["gl"] == ["pt"] and q["hl"] == ["pt-PT"]
+    assert any(t.startswith("Abri no navegador a pesquisa no Google: disjuntor 1P+N (16A OR 20A)") for t in c.bolhas())
+    # o resumo continua à espera: pode pesquisar nos sites a seguir
+    assert c.b_pesquisar is not None and c.b_pesquisar.isVisibleTo(c)
+    # sem navegador ligado, o resumo não tem o botão
+    sem = PainelConversa()
+    sem.chips["Elétrico"].click()
+    sem.chips["Tomada"].click()
+    while sem.b_pesquisar is None:
+        sem.chips[NAO_SEI].click()
+    assert sem.b_na_web is None
+    sem.deleteLater()
+
+
+def test_ui__texto_escrito_comeca_as_perguntas_do_motor(win, monkeypatch):
+    v = win.vista()
+    enviados = []
+    monkeypatch.setattr(v, "search", lambda itens: enviados.append(itens))
+    c = v.conversa
+    c.motor = lambda: (lambda contexto: perguntar(win.current_engine(), prompts, contexto))  # como na aplicação
+    v.input.setText("10 x cilindro Festo")
+    v.send()
+    assert not enviados and c.a_pensar() and c.bolhas()[-1] == "A preparar as perguntas…"
+    esperar_o_motor(c)
+    assert c.bolhas()[-2:] == ["10 x cilindro Festo", "Que diâmetro?"]
+    assert "A preparar as perguntas…" not in c.bolhas()  # sai quando as perguntas chegam
+    c.chips["32 mm"].click()
+    c.chips["100 mm"].click()  # a marca já se sabia e a quantidade veio escrita: vai para o resumo
+    assert c.bolhas()[-1] == "Vou pesquisar:\ncilindro pneumático Festo diâmetro 32 mm curso 100 mm\nQuantidade: 10"
+    c.b_pesquisar.click()
+    assert enviados == [[{"descricao": "cilindro pneumático Festo diâmetro 32 mm curso 100 mm", "quantidade": 10.0}]]
+    v.input.setText("5SY4116-7")  # um código não precisa de perguntas: pesquisa logo
+    v.send()
+    assert enviados[-1] == [{"descricao": "5SY4116-7", "quantidade": None}]
 
 if __name__ == "__main__":
     sys.exit(pytest.main(["-q", __file__, *sys.argv[1:]]))

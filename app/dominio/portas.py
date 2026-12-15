@@ -349,6 +349,14 @@ class Catalogos(Protocol):
     def estado(self, fonte: Fonte) -> dict | None: ...
 
 
+class PesquisaNoNavegador(Protocol):
+    """Uma pesquisa normal num motor de pesquisa, aberta no navegador da pessoa: o programa só escreve o endereço e
+    nunca lê os resultados."""
+    nome: str
+
+    def endereco(self, texto: str) -> str: ...
+
+
 @dataclass(frozen=True)
 class Ligacoes:
     """Implementações usadas pela pesquisa. Escolhidas num só sítio: main.py."""
@@ -358,6 +366,7 @@ class Ligacoes:
     candidatos_das_paginas: Callable[..., list[dict]]
     prompts: Prompts
     metricas: Metricas = SEM_METRICAS
+    navegador: PesquisaNoNavegador | None = None  # "Ver no Google" (sem ele, o botão não aparece)
 
 
 class Chaves(Protocol):

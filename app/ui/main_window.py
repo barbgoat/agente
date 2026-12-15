@@ -301,9 +301,8 @@ class MainWindow(QMainWindow):
         self.a_foto = proj(self._acao(m, "Pesquisar por foto…", lambda: na(ProjectView.photo, 0, livre=True),
                                       dica="Disponível quando a pesquisa por descrição não encontra o material"))
         m.addSeparator()
-        self.a_guiada = proj(self._acao(m, "Pesquisa guiada", lambda: na(lambda v: v.chk_guiada.toggle(), 0),
-                                        "Ctrl+G", "Escolher o material e marcar as características", True))
-        proj(self._acao(m, "Limpar escolhas da pesquisa guiada", lambda: na(lambda v: v.guiado.limpar(), 0)))
+        self.a_recomecar = proj(self._acao(m, "Recomeçar as perguntas", lambda: na(lambda v: v.conversa.recomecar(), 0),
+                                           "Ctrl+G", "Volta à primeira pergunta da conversa"))
         m.addSeparator()
         self.menu_nivel = m.addMenu("Nível de pesquisa")
         grupo = QActionGroup(self)  # só um marcado de cada vez
@@ -370,8 +369,7 @@ class MainWindow(QMainWindow):
             for a in (self.a_importar, self.a_mudar_pasta, self.a_apagar):
                 a.setEnabled(livre)
             self.a_foto.setEnabled(livre and v.btn_photo.isEnabled())
-            for a, chk in ((self.a_guiada, v.chk_guiada), (self.a_comparar, v.chk_compare),
-                           (self.a_web, v.chk_web)):
+            for a, chk in ((self.a_comparar, v.chk_compare), (self.a_web, v.chk_web)):
                 a.setChecked(chk.isChecked())
         for a in (self.a_novo, self.a_abrir, self.menu_projetos.menuAction()):
             a.setEnabled(not self._ocupado)  # a meio de uma pesquisa não se muda de projeto

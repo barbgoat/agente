@@ -1,0 +1,270 @@
+"""Perguntas antes de pesquisar, feitas pelo motor: o que se entende do pedido e o que falta perguntar.
+
+O motor devolve, num só pedido, o material (como as lojas o escrevem), o que o pedido já diz e as perguntas que faltam,
+cada uma com opções. O programa valida tudo (nada de opções vazias, repetidas ou compridas demais), acrescenta sempre
+"Não sei" e "Outro", pergunta a quantidade no fim e escreve o texto a pesquisar. Cada medida entra com o nome dela
+("diâmetro 32 mm", "curso 100 mm"), para a verificação saber o que é cada número.
+
+  GuiaoMotor.atual() -> Pergunta (a responder), AEspera (falta perguntar ao motor) ou Resumo (pronto a pesquisar)
+"""
+from __future__ import annotations
+
+import copy
+import re
+from dataclasses import dataclass, field
+from itertools import product
+
+NAO_SEI, OUTRO = "Não sei", "Outro"
+TIPOS = ("Automação", "Elétrico", "Mecânico", "Pneumático")
+QUANTIDADES = ("1", "2", "5", "10")
+MAX_PESQUISAS = 12   # várias opções marcadas multiplicam as pesquisas: limite para não sobrecarregar os sites
+MAX_PERGUNTAS = 6
+MAX_OPCOES = 12
+MAX_RONDAS = 2       # pedidos ao motor por material: as perguntas e, se for preciso, mais uma ronda curta
+
+
+# ====================================================================================================== perguntas
+@dataclass
+class Pergunta:
+    chave: str                 # identifica a pergunta (o nome da característica, "tipo", "quantidade"...)
+    texto: str
+    opcoes: list[str] = field(default_factory=list)
+    varias: bool = False       # pode escolher mais do que uma (cada uma dá uma pesquisa)
+    nao_sei: bool = True
+    outro: bool = True
+    dica: str = ""             # o que escrever na caixa quando se carrega em "Outro" (ou numa pergunta aberta)
+    prefixo: str = ""          # o que se escreve antes do valor no texto pesquisado (ex: "diâmetro")
+    decisiva: bool = False     # sem esta resposta as outras perguntas podem não servir (ex: que material é)
+
+    @property
+    def aberta(self) -> bool:
+        """Só se responde a escrever."""
+        return not self.opcoes
+
+
+@dataclass
+class Resumo:
+    pesquisas: list[str]
+    quantidade: float | None
+
+    @property
+    def demais(self) -> bool:
+        return len(self.pesquisas) > MAX_PESQUISAS
+
+    def itens(self) -> list[dict]:
+        return [{"descricao": p, "quantidade": self.quantidade} for p in self.pesquisas]
+
+
+@dataclass
+class AEspera:
+    """Falta perguntar ao motor: contexto é o que se lhe manda."""
+    contexto: dict
+
+
+def numero(texto: str) -> float | None:
+    m = re.search(r"\d+(?:[.,]\d+)?", texto or "")
+    return float(m.group(0).replace(",", ".")) if m else None
+
+
+def pergunta_do_tipo() -> Pergunta:
+    return Pergunta("tipo", "Que tipo de material procura?", list(TIPOS), dica="Escreva o tipo de material ou o que procura")
+
+
+def pergunta_da_quantidade() -> Pergunta:
+    return Pergunta("quantidade", "Quantas unidades?", list(QUANTIDADES), dica="Escreva a quantidade")
+
+
+# ====================================================================================================== o motor
+QUESTIONARIO_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "material": {"type": "string"},
+        "sabido": {"type": "array", "items": {"type": "object", "properties": {
+            "nome": {"type": "string"}, "prefixo": {"type": "string"}, "valor": {"type": "string"}},
+            "required": ["nome", "valor"]}},
+        "perguntas": {"type": "array", "items": {"type": "object", "properties": {
+            "nome": {"type": "string"}, "pergunta": {"type": "string"}, "prefixo": {"type": "string"},
+            "opcoes": {"type": "array", "items": {"type": "string"}}, "varias": {"type": "boolean"},
+            "decisiva": {"type": "boolean"}},
+            "required": ["nome", "pergunta", "opcoes"]}},
+    },
+    "required": ["material", "perguntas"],
+}
+
+
+@dataclass
+class Questionario:
+    material: str                                   # como as lojas o escrevem, ex: "cilindro pneumático"
+    sabido: list[tuple[str, str, str]]              # (nome, prefixo, valor) que o pedido já diz
+    perguntas: list[Pergunta]
+
+
+def _limpo(v, maximo: int) -> str:
+    """Uma linha, sem travessões (estilo dos textos), cortada no máximo."""
+    s = " ".join(str(v or "").replace("—", "-").replace("–", "-").split())
+    return s[:maximo].strip()
+
+
+def _chave(s: str) -> str:
+    return re.sub(r"\W+", " ", s.lower()).strip()
+
+
+_SO_O_PROGRAMA = {"nao sei", "não sei", "outro", "outra", "outros", "qualquer", "indiferente", "outra marca"}
+_QUANTIDADE = re.compile(r"quantidade|unidades|quantas", re.I)
+
+
+def ler_questionario(data: dict) -> Questionario:
+    """Valida o que o motor devolveu. ValueError se não servir (sem material nem perguntas)."""
+    if not isinstance(data, dict):
+        raise ValueError("resposta sem objeto")
+    material = _limpo(data.get("material"), 60)
+    sabido, vistos = [], set()
+    for s in data.get("sabido") or []:
+        if not isinstance(s, dict):
+            continue
+        nome, valor = _limpo(s.get("nome"), 40), _limpo(s.get("valor"), 40)
+        if nome and valor and _chave(nome) not in vistos:
+            vistos.add(_chave(nome))
+            sabido.append((nome, _limpo(s.get("prefixo"), 25), valor))
+    perguntas = []
+    for p in data.get("perguntas") or []:
+        if not isinstance(p, dict):
+            continue
+        nome, texto = _limpo(p.get("nome"), 40), _limpo(p.get("pergunta"), 140)
+        if not nome or not texto or _chave(nome) in vistos or _QUANTIDADE.search(nome):
+            continue  # a quantidade pergunta-a o programa, no fim
+        opcoes, chaves = [], set()
+        for o in p.get("opcoes") or []:
+            o = _limpo(o, 40)
+            if o and _chave(o) not in chaves and o.lower() not in _SO_O_PROGRAMA:
+                chaves.add(_chave(o))
+                opcoes.append(o)
+        if not opcoes:
+            continue
+        vistos.add(_chave(nome))
+        perguntas.append(Pergunta(nome, texto, opcoes[:MAX_OPCOES], varias=bool(p.get("varias")),
+                                  dica=f"Escreva {nome.lower()}", prefixo=_limpo(p.get("prefixo"), 25),
+                                  decisiva=bool(p.get("decisiva"))))
+        if len(perguntas) == MAX_PERGUNTAS:
+            break
+    if not material and not perguntas:
+        raise ValueError("resposta sem material nem perguntas")
+    return Questionario(material, sabido, perguntas)
+
+
+def _com_prefixo(prefixo: str, valor: str) -> str:
+    """"diâmetro" + "32 mm" -> "diâmetro 32 mm" (sem repetir se o valor já o diz)."""
+    if not prefixo or _chave(valor).startswith(_chave(prefixo)):
+        return valor
+    return f"{prefixo} {valor}"
+
+
+def compor(material: str, partes: list[tuple[str, list[str]]]) -> list[str]:
+    """Os textos a pesquisar: o material e, pela ordem, cada característica com o seu nome. Várias opções numa
+    característica dão várias pesquisas. partes: [(prefixo, [valores])]."""
+    listas = [[_com_prefixo(pre, v) for v in vals] for pre, vals in partes if vals]
+    return [" ".join([material, *combo]).strip() for combo in product(*listas)] if material or listas else []
+
+
+def pesquisa_unica(pesquisas: list[str]) -> str:
+    """Várias pesquisas numa só, como se escreve num motor de pesquisa: as palavras comuns e as diferenças com OR.
+    ["disjuntor 1P 16A curva C", "disjuntor 1P 20A curva C"] -> "disjuntor 1P curva C (16A OR 20A)". Se uma das
+    pesquisas não tem nada a mais (ex: uma sem marca), as diferenças ficam de fora: qualquer uma serve."""
+    ps = list(dict.fromkeys(" ".join(p.split()) for p in pesquisas if p and p.strip()))
+    if len(ps) <= 1:
+        return ps[0] if ps else ""
+    palavras = [p.split() for p in ps]
+    em_todas = set.intersection(*({w.lower() for w in ws} for ws in palavras))
+    comuns = [w for w in palavras[0] if w.lower() in em_todas]
+    resto = [" ".join(w for w in ws if w.lower() not in em_todas) for ws in palavras]
+    if not all(resto):
+        return " ".join(comuns)
+    alternativas = list(dict.fromkeys(f'"{r}"' if " " in r else r for r in resto))
+    return " ".join(comuns + ["(" + " OR ".join(alternativas) + ")"])
+
+
+# ====================================================================================================== o guião
+class GuiaoMotor:
+    """Decide a próxima pergunta com o motor: o tipo (fixo), depois as perguntas do motor, a quantidade e o resumo.
+    Um "Não sei" numa pergunta decisiva pede mais uma ronda ao motor (no máximo MAX_RONDAS pedidos)."""
+
+    def __init__(self, texto: str = "", quantidade: float | None = None):
+        self.texto = " ".join(texto.split())   # o que a pessoa escreveu (ou "" se começou pelas perguntas)
+        self.tipo = ""
+        self.material = ""
+        self.sabido: list[tuple[str, str, str]] = []
+        self.perguntas: list[Pergunta] = []
+        self.respostas: dict[str, list[str]] = {}    # nome -> valores ([] = não sei)
+        self.respondidas: set[str] = {"quantidade"} if quantidade is not None else set()
+        self.quantidade = quantidade             # escrita com o pedido (ex: "10 x disjuntor"): não se pergunta
+        self.rondas = 0
+        self.falta_motor = bool(self.texto)          # há texto: pergunta-se já ao motor
+        self._antes: list[dict] = []
+
+    # ------------------------------------------------------------------ estado
+    def no_inicio(self) -> bool:
+        return not self.texto and not self.respondidas
+
+    def pode_voltar(self) -> bool:
+        return bool(self._antes)
+
+    def voltar(self) -> None:
+        if self._antes:
+            self.__dict__.update(self._antes.pop())
+
+    def _guardar(self) -> None:
+        self._antes.append({k: copy.deepcopy(v) for k, v in self.__dict__.items() if k != "_antes"})
+
+    def contexto(self) -> dict:
+        """O que se manda ao motor: o pedido, o tipo e o que já se respondeu (com "não sei" incluído)."""
+        resp = [{"pergunta": p.texto, "resposta": ", ".join(self.respostas.get(p.chave) or []) or NAO_SEI}
+                for p in self.perguntas if p.chave in self.respondidas]
+        return {"pedido": self.texto, "tipo": self.tipo or NAO_SEI, "material": self.material,
+                "ja_sabido": [f"{n}: {v}" for n, _p, v in self.sabido], "respostas": resp, "ronda": self.rondas + 1}
+
+    # ------------------------------------------------------------------ o motor
+    def receber(self, q: Questionario) -> None:
+        """As perguntas do motor (numa segunda ronda, substituem as que faltavam responder)."""
+        self.rondas += 1
+        self.falta_motor = False
+        self.material = q.material or self.material or self.texto
+        nomes = {_chave(n) for n, _p, _v in self.sabido}
+        self.sabido += [s for s in q.sabido if _chave(s[0]) not in nomes]
+        feitas = [p for p in self.perguntas if p.chave in self.respondidas]
+        ja = {_chave(p.chave) for p in feitas} | {_chave(n) for n, _p, _v in self.sabido}
+        self.perguntas = feitas + [p for p in q.perguntas if _chave(p.chave) not in ja]
+
+    # ------------------------------------------------------------------ perguntas
+    def atual(self) -> Pergunta | AEspera | Resumo:
+        if not self.texto and "tipo" not in self.respondidas:
+            return pergunta_do_tipo()
+        if self.falta_motor:
+            return AEspera(self.contexto())
+        for p in self.perguntas:
+            if p.chave not in self.respondidas:
+                return p
+        if "quantidade" not in self.respondidas:
+            return pergunta_da_quantidade()
+        partes = [(pre, [v]) for _n, pre, v in self.sabido]
+        partes += [(p.prefixo, self.respostas.get(p.chave) or []) for p in self.perguntas]
+        return Resumo(compor(self.material or self.texto, partes), self.quantidade)
+
+    def responder(self, valores: list[str], outro: str = "") -> None:
+        p = self.atual()
+        if not isinstance(p, Pergunta):
+            return
+        self._guardar()
+        outro = " ".join(outro.split())
+        self.respondidas.add(p.chave)
+        if p.chave == "tipo":
+            if outro:
+                self.texto = outro   # "Outro": é já o que se procura
+            elif valores:
+                self.tipo = valores[0]
+            self.falta_motor = True
+        elif p.chave == "quantidade":
+            self.quantidade = numero(outro) if outro else (numero(valores[0]) if valores else None)
+        else:
+            self.respostas[p.chave] = [outro] if outro else list(valores)
+            if p.decisiva and not self.respostas[p.chave] and self.rondas < MAX_RONDAS:
+                self.falta_motor = True  # não sabe uma coisa que decide o resto: o motor pergunta de outra maneira
