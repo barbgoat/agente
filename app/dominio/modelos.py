@@ -12,6 +12,7 @@ from typing import Literal, TypedDict
 
 
 NAO_ENCONTRADO = "não encontrado"
+OPCAO = "opção"  # mais um produto dos sites que corresponde ao pedido (todas as opções, a seguir à resposta)
 
 
 def today() -> str:

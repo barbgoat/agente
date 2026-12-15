@@ -25,7 +25,7 @@ from typing import Callable
 
 from ..dominio.confirmacao import comparar_preco
 from ..dominio.dominios_web import matching_domain
-from ..dominio.modelos import NAO_ENCONTRADO, Site, today
+from ..dominio.modelos import NAO_ENCONTRADO, OPCAO, Site, today
 from ..dominio.caracteristicas import comparar, palavras_em_falta
 from ..dominio.texto import as_written, code_norm, codigo_no_pedido, codigos_em, looks_like_code, norm_ref, terms
 from ..dominio.medidas import chave_marca, PENAL_OUTRA_MARCA, simplify_query
@@ -41,6 +41,8 @@ Progress = Callable[[str], None]
 MAX_CONSULTAS = 5  # pedido original + até 4 termos gerados (incl. códigos prováveis, a confirmar no site)
 CATEGORIAS_POR_PESQUISA = 3
 LIMITE_CONFIRMAR_S = 8.0  # espera máxima pela loja para confirmar o que está guardado; depois responde-se na mesma
+MAX_OPCOES = 10000  # opções por pedido, de todos os sites juntos (a tabela aguenta bem; filtra-se lá)
+LER_DE_UMA_VEZ = 30  # páginas de opções lidas de uma vez, a pedido (Ler a referência na loja)
 
 
 def _seguro(fn, *a):
@@ -67,6 +69,7 @@ class ItemResult:
     avisos: list[str] = field(default_factory=list)
     erro: str | None = None
     comparacao_id: str | None = None
+    n_opcoes: int = 0  # quantos produtos dos sites correspondem ao pedido, ao todo (as opções)
 
     @property
     def encontrado(self) -> bool:
@@ -277,7 +280,8 @@ class Searcher:
         return out
 
     # ------------------------------------------------------------------ uma pesquisa
-    def _registada(self, pedido: str, fazer: Callable[[MetricaPesquisa], ItemResult]) -> ItemResult:
+    def _registada(self, pedido: str, fazer: Callable[[MetricaPesquisa], ItemResult],
+                   opcoes: bool = True) -> ItemResult:
         """Faz a pesquisa e regista o resumo dela, mesmo que falhe."""
         metricas = self.lig.metricas
         with self.lig.catalogos.em_pesquisa(), metricas.em_pesquisa() as pid:  # o varrimento de fundo espera
@@ -286,6 +290,8 @@ class Searcher:
             try:
                 res = fazer(m)
                 self._rejeitadas_noutros(res)
+                if opcoes:
+                    self._juntar_opcoes(res)
                 if not res.encontrado:
                     res.avisos += self._avisos_do_que_nao_se_procura(bool(codigo_no_pedido(pedido)))
                 if not res.erro and res.resultados:
@@ -318,6 +324,99 @@ class Searcher:
             for r in depois:
                 r["confianca"] = "alternativa"
         res.resultados = antes + depois
+
+    # ------------------------------------------------------------------ todas as opções
+    def _juntar_opcoes(self, res: ItemResult) -> None:
+        """Todas as opções: os produtos do catálogo completo de cada site que correspondem ao pedido, a seguir à resposta
+        e antes das alternativas (que são diferentes do pedido). Um pedido com código já tem a resposta: não leva."""
+        if res.erro or codigo_no_pedido(res.pedido):
+            return
+        t0 = time.perf_counter()
+        self.progress("A juntar todas as opções dos sites…")
+        ja = {norm_ref(r["referencia"]) for r in res.resultados if r["referencia"] != NAO_ENCONTRADO}
+        links = {r.get("link") for r in res.resultados if r.get("link")}
+        rejeitadas = self.db.rejected_set()
+        achadas: list[tuple] = []
+        escondidas = 0  # as que correspondem mas não se mostram (para além do limite)
+        for site in self.cfg.sites:
+            fonte = self.lig.fonte_para(site, self.web)
+            if fonte.catalogo_de_codigos:
+                continue
+            try:
+                cat = self.lig.catalogos.abrir(fonte, self.progress, res.avisos)
+                hits, n = cat.opcoes(res.pedido, MAX_OPCOES) if cat is not None else ([], 0)
+            except Exception:  # um catálogo com problemas não estraga a resposta
+                log.warning("opções de %s", site.domain, exc_info=True)
+                continue
+            escondidas += n - len(hits)
+            hits = [h for h in hits if h["score"] > fonte.semelhanca_minima]
+            for i, h in enumerate(hits):
+                ref = h.get("referencia") or ""
+                if h["url"] in links or (ref and (norm_ref(ref) in ja or norm_ref(ref) in rejeitadas)):
+                    continue
+                if ref:
+                    ja.add(norm_ref(ref))
+                achadas.append(((-round(h["score"], 2), not ref, i), site.domain, h, ref))
+        achadas.sort(key=lambda x: x[0])
+        escondidas += max(0, len(achadas) - MAX_OPCOES)
+        opcoes = [{
+            "pedido": res.pedido, "quantidade": res.quantidade, "referencia": ref, "marca": h.get("marca") or None,
+            "fornecedor": dominio, "descricao": (h.get("nome") or "")[:160] or None, "preco": None, "data": None,
+            "datasheet": None, "link": h["url"], "confianca": OPCAO, "origem": "catalogo", "verificado": True,
+            "motor": None, "duvida": None if ref else
+            "A loja ainda não mostrou a referência: clique duas vezes na linha para a ler na página.",
+        } for _, dominio, h, ref in achadas[:MAX_OPCOES]]
+        if not opcoes:
+            return
+        res.n_opcoes = len(opcoes) + escondidas
+        if escondidas:
+            res.avisos.append(f"Há {res.n_opcoes} produtos nos sites que correspondem a \"{res.pedido}\": mostram-se os "
+                              f"{len(opcoes)} mais parecidos. Acrescente ao pedido uma medida, a marca ou o tipo para afinar.")
+        achados = [r for r in res.resultados if r["referencia"] != NAO_ENCONTRADO]  # um "não encontrado" deixa de o ser
+
+        def diferente(r: dict) -> bool:  # uma alternativa a sério: o produto contradiz o pedido
+            return r["confianca"] == "alternativa" and bool(
+                comparar(res.pedido, r.get("descricao") or "", marca=r.get("marca") or None).diferentes)
+        cabeca = achados[:1] + [r for r in achados[1:] if not diferente(r)]
+        res.resultados = cabeca + opcoes + [r for r in achados[1:] if diferente(r)]
+        res.tempo_total_s = round(res.tempo_total_s + time.perf_counter() - t0, 2)
+
+    def ler_opcoes(self, linhas: list[dict]) -> list[dict]:
+        """Lê na página da loja a referência (e marca, preço, ficha) das opções que ainda não a têm; altera as linhas
+        recebidas. Uma página que já não existe sai do catálogo e a linha diz isso. Devolve as linhas lidas."""
+        lidas = [r for r in linhas if not r.get("referencia") and r.get("link")][:LER_DE_UMA_VEZ]
+
+        def ler(r: dict):
+            dominio = matching_domain(r["link"], self.cfg.allowed_domains)
+            site = next((s for s in self.cfg.sites if s.domain == dominio), None)
+            if site is None:
+                return None, None
+            fonte = self.lig.fonte_para(site, self.web)
+            return fonte, fonte.ler_produto(r["link"])
+
+        self.progress(f"A ler {len(lidas)} página(s) de produto…")
+        with ThreadPoolExecutor(PAGINAS_EM_PARALELO) as ex:
+            lidos = list(ex.map(lambda r: _seguro(ler, r) or (None, None), lidas))
+        for r, (fonte, prod) in zip(lidas, lidos):
+            if prod is not None and prod.inexistente:
+                cat = self.lig.catalogos.abrir(fonte, self.progress, [])
+                if cat is not None:
+                    cat.marcar_inexistente(r["link"])
+                r["duvida"] = "Este produto já não existe na loja."
+            elif prod is None or not prod.referencia:
+                r["duvida"] = "A página não mostra a referência: confirme no link."
+            else:
+                r["referencia"] = as_written(prod.referencia, prod.nome or r.get("descricao") or "")
+                r["marca"] = prod.marca or r.get("marca")
+                r["descricao"] = (prod.nome or r.get("descricao") or "")[:160] or None
+                r["preco"], r["data"] = prod.preco, today() if prod.preco else None
+                r["datasheet"] = prod.datasheet
+                r["duvida"] = "Referência lida na página da loja." + (f" Estado: {prod.estado}." if prod.estado else "")
+                if prod.marca:
+                    cat = self.lig.catalogos.abrir(fonte, self.progress, [])
+                    if cat is not None:
+                        cat.aprender_marca(r["link"], prod.marca)
+        return lidas
 
     def search_without_engine(self, pedido: str, quantidade: float | None = None,
                               force_web: bool = False) -> ItemResult:
@@ -458,9 +557,11 @@ class Searcher:
         return consultas[:MAX_CONSULTAS]
 
     def search_item(self, engine: Motor, pedido: str, quantidade: float | None = None,
-                    force_web: bool = False, recuperar: bool = True) -> ItemResult:
-        """recuperar: se o motor falhar, dá os resultados que se leem das páginas sem ele."""
-        return self._registada(pedido, lambda m: self._com_motor(m, engine, pedido, quantidade, force_web, recuperar))
+                    force_web: bool = False, recuperar: bool = True, opcoes: bool = True) -> ItemResult:
+        """recuperar: se o motor falhar, dá os resultados que se leem das páginas sem ele. opcoes: juntar todas as
+        opções dos sites (não na comparação de motores, que compara só as respostas)."""
+        return self._registada(pedido, lambda m: self._com_motor(m, engine, pedido, quantidade, force_web, recuperar),
+                               opcoes)
 
     def _com_motor(self, metrica: MetricaPesquisa, engine: Motor, pedido: str, quantidade: float | None,
                    force_web: bool, recuperar: bool) -> ItemResult:
@@ -636,7 +737,7 @@ class Searcher:
         for eng in engines:
             eng = eng.sem_alternativa()
             self.progress(f"Comparação: {eng.primary.nome}")
-            r = self.search_item(eng, pedido, quantidade, force_web=True, recuperar=False)
+            r = self.search_item(eng, pedido, quantidade, force_web=True, recuperar=False, opcoes=False)
             r.comparacao_id = self.db.save_comparison(grupo, pedido, eng.primary.motor, r.modelo or "",
                                                       r.tempo_llm_s, r.custo_usd, r.resultados, r.erro)
             for x in r.resultados:

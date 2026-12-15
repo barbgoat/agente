@@ -25,7 +25,7 @@ from pathlib import Path
 from typing import Iterable
 
 from ..infra.config import DATA_DIR
-from ..dominio.caracteristicas import comparar, falta_palavra, o_que_se_pede
+from ..dominio.caracteristicas import comparar, falta_palavra, o_que_se_pede, palavras_em_falta
 from ..dominio.medidas import (_variantes, _variantes_sem_virgula, chave_marca, marca_do_codigo, MARCAS_COMUNS,
                                partes, PENAL_OUTRA_MARCA, PESO_MARCA_DESCONHECIDA, pontuar, ref_norm, termos_de,
                                tokens)
@@ -37,6 +37,7 @@ VERSAO_TERMOS = "4"  # muda quando a forma de partir os nomes em termos muda: ob
 CONFERIR = 120       # quantos dos melhores produtos se comparam característica a característica
 MAX_VOLTAS = 4       # novas comparações quando outros sobem para esses lugares
 PENAL_DIFERENTE = 0.5  # o nome diz que é outra peça (outra curva, outra cor, um acessório...)
+OPCOES_A_VER = 20000  # produtos com as palavras do pedido que se comparam, no máximo, para dar todas as opções
 
 # estado de cada produto no índice
 DESCONHECIDO, EXISTE, INEXISTENTE = 0, 1, -1
@@ -325,6 +326,50 @@ class Catalogo:
             x.pop("_falta", None)
             x.pop("_sem_o_que")
         return out[:limite]
+
+    def opcoes(self, texto: str, limite: int = 10000) -> tuple[list[dict], int]:
+        """Todas as opções: os produtos que têm as palavras do pedido (ou outras formas delas) e cujo nome não contradiz
+        nem deixa por saber nada do que se pede (medidas, cor, marca...). Primeiro os mais parecidos e os que dizem logo
+        ser o que se pede ("Cabo ..." antes de "Bucin para cabo"). Devolve (até `limite` opções, quantas há ao todo).
+        Um pedido só de medidas ou de marca não tem opções: não diz o que é."""
+        palavras = palavras_em_falta(texto, "", minimo=3)
+        pt = tokens(texto)
+        if not palavras or not pt:
+            return [], 0
+        o_que = o_que_se_pede(texto) or palavras[0]
+
+        def formas(w: str) -> str:
+            raiz = w[:max(4, len(w) - 2)]
+            vs = dict.fromkeys([*(_variantes(w)), raiz] if len(w) >= 4 else _variantes(w))
+            return "(" + " OR ".join(f'"{v}"' + ("*" if len(v) >= 4 else "") for v in vs) + ")"
+        consulta = " AND ".join(formas(w) for w in palavras)
+        marcas = self.marcas()
+        with self._lock:
+            rows = self.conn.execute(
+                "SELECT p.*, bm25(produtos_fts) AS b FROM produtos_fts JOIN produtos p ON p.rowid = produtos_fts.rowid "
+                "WHERE produtos_fts MATCH ? AND COALESCE(p.estado, 0) >= 0 ORDER BY b LIMIT ?",
+                (consulta, OPCOES_A_VER)).fetchall()
+        com_virgula = bool(re.search(r"\d[.,]\d", texto))
+        principal = set(_variantes(o_que))
+        out = []
+        for r in rows:
+            prod = set(r["termos"].split()) | set(tokens(r["nome"])) | set(tokens(r["marca"] or ""))
+            prod |= partes(prod)
+            if any(falta_palavra(w, prod) for w in palavras):
+                continue
+            if r["estado"] != EXISTE and com_virgula:
+                continue  # o nome tirado do endereço perdeu a vírgula: não se sabe se é 2,5 ou 25
+            if not comparar(texto, r["nome"], marca=r["marca"] or None, marcas=marcas).cumpre:
+                continue
+            d = self._linha(r, pontuar(pt, prod, so_endereco=r["estado"] != EXISTE, principal=o_que))
+            primeira = next(iter(tokens(r["nome"])), "")
+            d["_ordem"] = (-round(d["score"], 2), not (primeira in principal or primeira.startswith(o_que[:4])),
+                           r["estado"] != EXISTE, r["b"])
+            out.append(d)
+        out.sort(key=lambda x: x["_ordem"])
+        for x in out:
+            x.pop("_ordem")
+        return out[:limite], len(out)
 
     def por_referencia(self, ref: str, limite: int = 5) -> list[dict]:
         """Produtos cuja referência do fabricante (lida nas listagens) é este código, sem separadores."""

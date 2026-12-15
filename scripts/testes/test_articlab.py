@@ -82,9 +82,9 @@ from app.llm.openai_compat import OpenAICompatProvider
 from app.servicos.exportacao import export
 from app.servicos.orcamento import parse_line, parse_text, read_file
 from app.servicos.pedidos import build_drafts, items_without_price
-from app.servicos.pesquisa import Searcher
+from app.servicos.pesquisa import ItemResult, Searcher
 from app.servicos.projetos import nome_de_pasta, Projetos
-from app.servicos.validacao import reject, validate
+from app.servicos.validacao import can_validate, reject, validate
 from app.sync.lan import receber_de_novo, sign, SyncService, verify
 from app.ui.familias import (AUTOMACAO, compor, compor_livre, ELETRICO, familia, FAMILIAS, familias_dos_tipos, MARCA,
                              MAX_PESQUISAS, MEDIDAS, PNEUMATICO, REQUISITOS, total)
@@ -92,6 +92,7 @@ from app.ui.instancia import InstanciaUnica
 from app.ui.main_window import MainWindow
 from app.ui.pesquisa_guiada import PainelGuiado
 from app.ui.project_view import ABAS, ProjectView
+from app.ui.results_table import COLS, ResultsTable
 from app.ui.settings_dialog import SettingsDialog
 from main import definicoes, ligacoes, nova_janela, pasta_dos_projetos
 
@@ -3595,6 +3596,99 @@ def test_niveis__high_completa_o_catalogo_antes_de_responder(sonepar):
     assert leu_listagem()
 
 
+# ---------------------------------------------------------------- todas as opções
+def test_opcoes__catalogo_da_todos_os_produtos_que_correspondem(tmp_path):
+    from app.dados.catalogo_db import Catalogo
+    from app.dominio.modelos import EntradaCatalogo
+    cat = Catalogo("loja.teste", tmp_path)
+    cat.substituir([
+        EntradaCatalogo("https://x/3", "Bucin para cabo M20", "3", marca="Hager", referencia="BUC20", estado=1),
+        EntradaCatalogo("https://x/1", "Cabo H07V-K 1x2,5 Azul", "1", marca="Nexans", referencia="H07VK25AZ", estado=1),
+        EntradaCatalogo("https://x/2", "Cabo H05VV-F 3G1,5 Preto", "2", marca="Top Cable", referencia="H05VVF3G15",
+                        estado=1),
+        EntradaCatalogo("https://x/4", "cabo h07v k 1x4 preto", "4"),  # só do mapa do site: referência por saber
+        EntradaCatalogo("https://x/5", "Disjuntor 16 A curva C 1p", "5", marca="ABB", referencia="D16", estado=1)])
+    ops, n = cat.opcoes("cabo")
+    codigos = [o["codigo_loja"] for o in ops]
+    assert n == len(ops) and set(codigos) <= {"1", "2", "3", "4"} and {"1", "2", "4"} <= set(codigos)
+    assert set(codigos[:2]) == {"1", "2"}  # primeiro os que dizem ser cabo, já com a referência da loja
+    assert "3" not in codigos[:3]  # um bucin "para cabo" não passa à frente dos cabos
+    assert [o["codigo_loja"] for o in cat.opcoes("cabo 3G1,5")[0]] == ["2"]  # nada de outra secção ou sem ela
+    assert "1" in [o["codigo_loja"] for o in cat.opcoes("fio")[0]]  # fio também é cabo
+    assert cat.opcoes("16A") == ([], 0) and cat.opcoes("Hager") == ([], 0)  # não dizem o que é
+    ops, n = cat.opcoes("cabo", limite=1)
+    assert len(ops) == 1 and n >= 3  # quantas há ao todo, mesmo mostrando menos
+    cat.close()
+
+
+def _hager_na_listagem(s, amperes):
+    fonte = s.lig.fonte_para(s.cfg.sites[0], s.web)
+    cat = s.lig.catalogos.abrir(fonte, lambda m: None, [])
+    cat.guardar_listagem("w02/01/02", 1, [EntradaCatalogo(
+        f"{S}/produtos/w02/01/02/disjuntor-{a}-a_{900 + a}", f"Disjuntor {a} A, curva C, 1p", str(900 + a), marca="Hager",
+        referencia=f"MCN1{a:02d}", cat="w02/01/02") for a in amperes], False)
+    return cat
+
+
+def test_opcoes__pedido_largo_mostra_todas_as_opcoes_dos_sites(sonepar, monkeypatch):
+    criar, _ = sonepar
+    s = criar("low")
+    amperes = (2, 3, 6, 10, 13, 20, 32, 40, 50, 63)
+    for a in amperes:  # as páginas dos produtos existem na loja
+        monkeypatch.setitem(PRODUTOS, f"/produtos/w02/01/02/disjuntor-{a}-a_{900 + a}",
+                            (f"Hager - Disjuntor {a} A, curva C, 1p", f"MCN1{a:02d}", str(900 + a)))
+    _hager_na_listagem(s, amperes)
+    res = s.search_without_engine("disjuntor")
+    confs = [r["confianca"] for r in res.resultados]
+    opcoes = [r for r in res.resultados if r["confianca"] == "opção"]
+    assert confs[0] != "opção" and len(opcoes) >= 5 and res.n_opcoes >= len(opcoes)
+    assert res.resultados[0]["referencia"].startswith("MCN1") and res.resultados[0]["preco"] is None
+    lidos = [r for r in res.resultados if r["confianca"] != "opção"]
+    assert all(confs.index("opção") > res.resultados.index(r) for r in lidos)  # os lidos na loja vêm primeiro
+    assert res.n_opcoes == len(opcoes) and not any("mostram-se" in a for a in res.avisos)  # mostram-se todas
+    refs = [r["referencia"] for r in res.resultados if r["referencia"]]
+    assert len(refs) == len(set(refs))  # nenhuma repetida
+    assert all(r["fornecedor"] == "loja.sonepar.pt" and r["link"] for r in opcoes)
+    por_ler = [r for r in opcoes if not r["referencia"]]  # os ABB que só o mapa do site conhece: lê-se a pedido
+    assert por_ler and all("clique duas vezes" in r["duvida"] and not can_validate(r) for r in por_ler)
+    assert len(opcoes) + len([c for c in confs if c != "opção"]) >= len(amperes)  # nenhum disjuntor ficou de fora
+    codigo = s.search_without_engine("2CDS211001R0164")  # com código, a resposta é essa: sem opções
+    assert "opção" not in [r["confianca"] for r in codigo.resultados]
+
+
+def test_opcoes__referencia_que_falta_le_se_na_pagina(sonepar):
+    criar, _ = sonepar
+    s = criar("low")
+    cat = _hager_na_listagem(s, (6,))
+    boa = {"referencia": "", "link": S + "/produtos/w02/01/01/disjuntor-25-a-curva-c-6-ka-1p_103530",
+           "descricao": "disjuntor 25 a curva c", "confianca": "opção"}
+    morta = {"referencia": "", "link": S + "/produtos/w02/01/02/disjuntor-6-a_906", "descricao": "x", "confianca": "opção"}
+    assert not can_validate(boa)  # sem referência não se guarda nem se rejeita
+    assert s.ler_opcoes([boa, morta]) == [boa, morta]
+    assert boa["referencia"] == "2CDS211001R0254" and boa["marca"] == "ABB" and can_validate(boa)
+    assert "já não existe" in morta["duvida"] and not morta["referencia"]
+    assert "MCN106" not in [o["referencia"] for o in cat.opcoes("disjuntor")[0]]  # saiu do catálogo
+
+
+def test_opcoes__tabela_mostra_opcoes_e_le_as_referencias(qapp):
+    t = ResultsTable("Resultados")
+    lidas = []
+    t.on_ler = lidas.extend
+    r = {"pedido": "cabo", "quantidade": None, "referencia": "", "marca": None, "fornecedor": "loja.sonepar.pt",
+         "descricao": "cabo h07v k 1x4 preto", "link": "https://loja.sonepar.pt/p/1", "confianca": "opção"}
+    t.add_results([r])
+    col = [k for _, k in COLS].index("referencia")
+    assert t.table.item(0, col).text() == "n/d" and not (t.table.item(0, 0).flags() & Qt.ItemIsUserCheckable)
+    t._open_cell(0, col)  # duas vezes na linha: lê a referência na loja
+    assert lidas == [r]
+    r["referencia"] = "H07VK4PT"
+    t.atualizar([r])
+    assert t.table.item(0, col).text() == "H07VK4PT" and t.table.item(0, 0).flags() & Qt.ItemIsUserCheckable
+    t.f_conf.setCurrentText("opção")
+    assert t.visible_rows() == [r]
+    t.deleteLater()
+
+
 # ---------------------------------------------------------------- janela
 @pytest.fixture
 def janela_niveis(store, monkeypatch):
@@ -3610,6 +3704,17 @@ def janela_niveis(store, monkeypatch):
     w.deleteLater()
     QApplication.processEvents()
 
+
+def test_opcoes__resumo_conta_as_opcoes(janela_niveis):
+    v = janela_niveis.vista()
+    res = ItemResult(pedido="cabo", quantidade=None, n_opcoes=812, resultados=[
+        {"referencia": "R1", "marca": "Nexans", "confianca": "provável", "duvida": None},
+        {"referencia": "R2", "marca": None, "confianca": "opção", "duvida": None},
+        {"referencia": "R3", "marca": None, "confianca": "alternativa", "duvida": None}])
+    texto = v._summary(res)
+    assert "Alternativas: R3" in texto and "R2" not in texto and "Mais 812 opções" in texto
+    res.resultados = res.resultados[1:2]
+    assert v._summary(res) == "cabo: 812 opções nos sites. Escolha na tabela (Filtrar ajuda a encontrar)."
 
 def marcado(v) -> list[str]:
     return [n for n, b in v.nivel.botoes.items() if b.isChecked()]

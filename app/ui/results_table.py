@@ -6,9 +6,9 @@ from PySide6.QtGui import QAction, QColor, QDesktopServices, QGuiApplication
 from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMenu,
                                QPushButton, QSizePolicy, QStackedWidget, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
 
-from ..dominio.modelos import NAO_ENCONTRADO
+from ..dominio.modelos import NAO_ENCONTRADO, OPCAO
 from ..servicos.validacao import can_validate
-from .theme import ACCENT_HOVER, DANGER, MUTED, OK, VIOLET, WARN, icon
+from .theme import ACCENT, ACCENT_HOVER, DANGER, MUTED, OK, VIOLET, WARN, icon
 
 # ordem fixa do output
 COLS = [
@@ -19,7 +19,8 @@ COLS = [
 ]
 C_DESCRICAO, L_DESCRICAO, L_DUVIDA = 4, 180, 150  # a descrição cresce com a janela; mínimos em px
 C_MOTOR = [k for _, k in COLS].index("motor")
-CONF_COLORS = {"exato": OK, "provável": WARN, "alternativa": VIOLET, NAO_ENCONTRADO: DANGER}
+CONF_COLORS = {"exato": OK, "provável": WARN, OPCAO: ACCENT, "alternativa": VIOLET, NAO_ENCONTRADO: DANGER}
+POR_LER = "A loja ainda não mostrou a referência deste produto: clique duas vezes na linha para a ler na página."
 STATE_BG = {"validado": QColor("#12301d"), "rejeitado": QColor("#3a1a1d")}
 
 
@@ -49,7 +50,7 @@ class ResultsTable(QWidget):
         self.f_text = QLineEdit(placeholderText="Filtrar por referência, marca, descrição ou fornecedor")
         self.f_text.addAction(icon("search", MUTED), QLineEdit.LeadingPosition)
         self.f_conf = QComboBox()
-        self.f_conf.addItems(["Todas as confianças", "exato", "provável", "alternativa", NAO_ENCONTRADO])
+        self.f_conf.addItems(["Todas as confianças", "exato", "provável", OPCAO, "alternativa", NAO_ENCONTRADO])
         self.f_state = QComboBox()
         self.f_state.addItems(["Todos os estados", "Por validar", "Validados", "Rejeitados"])
         filt.addWidget(self.f_text, 1)
@@ -92,6 +93,7 @@ class ResultsTable(QWidget):
         self._atualizar_vazio()
         self.on_validate = None   # callbacks definidos pela vista do projeto
         self.on_reject = None
+        self.on_ler = None        # lê na loja a referência das opções que ainda não a têm
         self.engine_name = None   # motor -> nome legível (ex: "openai" -> "OpenRouter")
 
     # ------------------------------------------------------------------ dados
@@ -141,6 +143,17 @@ class ResultsTable(QWidget):
     def _add_row(self, r: dict) -> None:
         i = self.table.rowCount()
         self.table.insertRow(i)
+        self._preencher(i, r)
+
+    def atualizar(self, linhas: list[dict]) -> None:
+        """Volta a mostrar estas linhas (ex: a referência foi lida na página da loja)."""
+        for r in linhas:
+            if r in self.rows:
+                self._preencher(self.rows.index(r), r)
+        self.apply_filter()
+        self.mudou.emit()
+
+    def _preencher(self, i: int, r: dict) -> None:
         chk = QTableWidgetItem()
         if can_validate(r):
             chk.setFlags(Qt.ItemIsUserCheckable | Qt.ItemIsEnabled | Qt.ItemIsSelectable)
@@ -154,6 +167,8 @@ class ResultsTable(QWidget):
                 v = f"{v} ({r.get('data') or ''})".replace(" ()", "")
             elif key in ("link", "datasheet") and v:
                 v = "Abrir"
+            elif key == "referencia" and not v:
+                v = "n/d"
             elif key == "quantidade" and v is not None:
                 v = f"{v:g}"
             elif key == "motor" and r.get("origem") == "local":
@@ -178,6 +193,9 @@ class ResultsTable(QWidget):
                     item.setToolTip("Código não confirmado nas fontes consultadas")
                 elif r.get("referencia") == NAO_ENCONTRADO:
                     item.setForeground(QColor(MUTED))
+                elif not r.get("referencia"):
+                    item.setForeground(QColor(MUTED))
+                    item.setToolTip(POR_LER)
             self.table.setItem(i, c, item)
         self._paint(i)
 
@@ -232,10 +250,17 @@ class ResultsTable(QWidget):
 
     # ------------------------------------------------------------------ interação
     def _open_cell(self, row: int, col: int) -> None:
+        r = self.rows[row]
         key = COLS[col][1]
-        url = self.rows[row].get(key) if key in ("link", "datasheet") else None
+        url = r.get(key) if key in ("link", "datasheet") else None
         if url:
             QDesktopServices.openUrl(QUrl(url))
+        elif self._por_ler([r]) and self.on_ler:
+            self.on_ler([r])
+
+    @staticmethod
+    def _por_ler(linhas: list[dict]) -> list[dict]:
+        return [r for r in linhas if not r.get("referencia") and r.get("link") and not r.get("_estado")]
 
     def _menu(self, pos) -> None:
         row = self.table.rowAt(pos.y())
@@ -255,6 +280,12 @@ class ResultsTable(QWidget):
                 a = QAction(icon("link"), label, m)
                 a.triggered.connect(lambda _=False, u=r[key]: QDesktopServices.openUrl(QUrl(u)))
                 m.addAction(a)
+        por_ler = self._por_ler(self.selected() if r in self.selected() else [r])
+        if por_ler and self.on_ler:
+            texto = "Ler a referência na loja" + (f" ({len(por_ler)})" if len(por_ler) > 1 else "")
+            a = QAction(icon("search"), texto, m)
+            a.triggered.connect(lambda: self.on_ler(por_ler))
+            m.addAction(a)
         c = QAction(icon("copy"), "Copiar referência", m)
         c.triggered.connect(lambda: QGuiApplication.clipboard().setText(r.get("referencia") or ""))
         m.addAction(c)

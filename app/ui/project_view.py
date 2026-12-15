@@ -18,14 +18,14 @@ from PySide6.QtWidgets import (QAbstractItemView, QFileDialog, QFrame, QHBoxLayo
 
 from ..servicos import orcamento, pedidos
 from ..servicos.projetos import Projetos
-from ..dominio.modelos import NAO_ENCONTRADO, Projeto
+from ..dominio.modelos import NAO_ENCONTRADO, OPCAO, Projeto
 from ..servicos.exportacao import export
 from .familias import MAX_PESQUISAS
 from ..dominio.portas import DefinicoesPrograma, Image, LeitorWeb
 from ..dominio.niveis import NIVEIS
 from ..dominio.regras import not_found
 from ..servicos.pesquisa import ItemResult, Searcher
-from ..servicos.validacao import reject, validate
+from ..servicos.validacao import can_validate, reject, validate
 from .nivel import SeletorNivel
 from .pesquisa_guiada import AreaGuiada, PainelGuiado
 from .results_table import ResultsTable
@@ -193,6 +193,7 @@ class ProjectView(QWidget):
         for t in (self.t_main, self.t_cmp):
             t.on_validate = lambda rows, t=t: self._validate(t, rows)
             t.on_reject = lambda rows, t=t: self._reject(t, rows)
+            t.on_ler = lambda rows, t=t: self._ler_opcoes(t, rows)
             t.engine_name = self.main.engine_name
             t.mudou.connect(self._atualizar_acoes)
             self.res_split.addWidget(t)
@@ -254,8 +255,7 @@ class ProjectView(QWidget):
         n = sum(len(t.checked()) for t in tabelas)
         self.b_val.setEnabled(n > 0)
         self.b_val.setText(f" Guardar marcadas ({n})" if n else " Guardar marcadas")
-        self.b_rej.setEnabled(any(not r.get("_estado") and r["referencia"] != NAO_ENCONTRADO
-                                  for t in tabelas for r in t.selected()))
+        self.b_rej.setEnabled(any(not r.get("_estado") and can_validate(r) for t in tabelas for r in t.selected()))
         self.barra_acoes.setVisible(any(t.rows for t in tabelas))
 
     # ------------------------------------------------------------------ histórico
@@ -525,7 +525,10 @@ class ProjectView(QWidget):
     def _summary(self, r: ItemResult) -> str:
         if r.erro:
             return f"{r.pedido}: erro ({r.erro})"
-        main = [x for x in r.resultados if x["referencia"] != NAO_ENCONTRADO]
+        main = [x for x in r.resultados if x["referencia"] != NAO_ENCONTRADO and x["confianca"] != OPCAO]
+        opcoes = [x for x in r.resultados if x["confianca"] == OPCAO]
+        if not main and opcoes:
+            return f"{r.pedido}: {r.n_opcoes} opções nos sites. Escolha na tabela (Filtrar ajuda a encontrar)."
         if not main:
             d = r.resultados[0].get("duvida") if r.resultados else None
             return f"{r.pedido}: não encontrado." + (f" {d}" if d else "")
@@ -534,11 +537,13 @@ class ProjectView(QWidget):
               f", {top['confianca']}"
         if top.get("origem") == "local":
             txt += ", da base local"
-        alts = [x["referencia"] for x in main[1:]]
+        alts = [x["referencia"] for x in main[1:] if x["confianca"] == "alternativa"]
         if alts:
             txt += f". Alternativas: {', '.join(alts)}"
         if top.get("duvida") and top["confianca"] != "exato":
             txt += f". {top['duvida']}"
+        if opcoes:
+            txt += f". Mais {r.n_opcoes} opções nos sites: veja a tabela"
         return txt
 
     def _mostrar_tempo(self, feitas: list[ItemResult]) -> None:
@@ -634,6 +639,27 @@ class ProjectView(QWidget):
             self._status(f"{n} referência(s) gravada(s) na base de dados.")
             self.refresh_db()
 
+    def _ler_opcoes(self, table: ResultsTable, rows: list[dict]) -> None:
+        """Lê na página da loja a referência das opções que ainda não a têm (as escolhidas, até 30 de uma vez)."""
+        if self.ocupado():
+            self._status("Aguarde: há uma pesquisa a decorrer.")
+            return
+
+        def job(wk: Worker):
+            s = self._searcher(wk)
+            try:
+                return s.ler_opcoes(rows)
+            finally:
+                if s.web is not getattr(self, "_web", None):
+                    s.web.close()
+
+        def done(lidas: list[dict]) -> None:
+            table.atualizar(lidas)
+            n = sum(1 for r in lidas if r.get("referencia"))
+            self._status(f"{n} de {len(lidas)} referência(s) lida(s) na loja." if lidas else "")
+
+        self._run(job, done)
+
     def _reject(self, table: ResultsTable, rows: list[dict]) -> None:
         for r in rows:
             reject(self.db, r)
@@ -653,7 +679,7 @@ class ProjectView(QWidget):
 
     def reject_selected(self) -> None:
         for t in (self.t_main, self.t_cmp):
-            rows = [r for r in t.selected() if not r.get("_estado") and r["referencia"] != NAO_ENCONTRADO]
+            rows = [r for r in t.selected() if not r.get("_estado") and can_validate(r)]
             self._reject(t, rows)
 
     def clear_results(self) -> None:

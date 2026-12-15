@@ -326,12 +326,13 @@ def o_que_se_pede(pedido: str) -> str | None:
     return next(iter(palavras_em_falta(pedido, "")), None)
 
 
-def palavras_em_falta(pedido: str, produto: str) -> list[str]:
-    """Palavras do pedido que não estão no produto, nem por outras formas ("tomada" e "tom"). Sem medidas nem marcas."""
+def palavras_em_falta(pedido: str, produto: str, minimo: int = 4) -> list[str]:
+    """Palavras do pedido que não estão no produto, nem por outras formas ("tomada" e "tom"). Sem medidas nem marcas.
+    minimo: letras que uma palavra precisa de ter para contar (3 conta "fio")."""
     tem = set(tokens(produto))
     out = []
     for t in tokens(simplify_query(pedido)):
-        if len(t) < 4 or any(x.isdigit() for x in t) or t in MARCAS_COMUNS or _CLASSE_OU_UNIDADE.fullmatch(t):
+        if len(t) < minimo or any(x.isdigit() for x in t) or t in MARCAS_COMUNS or _CLASSE_OU_UNIDADE.fullmatch(t):
             continue
         if falta_palavra(t, tem):
             out.append(t)
