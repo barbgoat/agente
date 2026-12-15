@@ -4,7 +4,9 @@ Serve para encontrar o artigo certo a partir de palavras, mesmo quando a pesquis
 (ex: a Sonepar faz "OU" entre palavras e ordena pelo código interno). Funciona sem IA:
   1. FTS5 encontra candidatos com qualquer termo (com sinónimos e abreviaturas das lojas);
   2. reordena por cobertura dos termos do pedido, dando mais peso a medidas (16a, 30ma, 2p, 8mm...)
-     e penalizando medidas diferentes (pedir 40a e o produto ser 25a).
+     e penalizando medidas diferentes (pedir 40a e o produto ser 25a);
+  3. nos melhores, compara as características uma a uma (caracteristicas.py) e desce os que são outra peça.
+Enquanto a loja não confirma a marca de um produto, vale a que se deduz do código ("3rt2016" é Siemens).
 
 O índice tem duas camadas:
   - a lista completa (ex: mapa do site), às vezes com nomes abreviados e produtos que já não existem;
@@ -23,12 +25,17 @@ from pathlib import Path
 from typing import Iterable
 
 from ..infra.config import DATA_DIR
-from ..dominio.medidas import (_variantes, _variantes_sem_virgula, chave_marca, MARCAS_COMUNS, PENAL_OUTRA_MARCA,
-                               PESO_MARCA_DESCONHECIDA, pontuar, ref_norm, termos_de, tokens)
+from ..dominio.caracteristicas import comparar, palavras_em_falta
+from ..dominio.medidas import (_variantes, _variantes_sem_virgula, chave_marca, marca_do_codigo, MARCAS_COMUNS,
+                               PENAL_OUTRA_MARCA, PESO_MARCA_DESCONHECIDA, pontuar, ref_norm, termos_de, tokens)
+from ..dominio.regras import code_in_text
 
 CATALOGOS_DIR = DATA_DIR / "catalogos"
 MAX_IDADE_DIAS = 7
 VERSAO_TERMOS = "4"  # muda quando a forma de partir os nomes em termos muda: obriga a refazer o índice
+CONFERIR = 120       # quantos dos melhores produtos se comparam característica a característica
+PENAL_DIFERENTE = 0.5  # o nome diz que é outra peça (outra curva, outra cor, um acessório...)
+PENAL_SEM_O_QUE = 0.6  # nem o nome nem a categoria dizem o que se pede ("fonte"): só as medidas e a marca batem
 
 # estado de cada produto no índice
 DESCONHECIDO, EXISTE, INEXISTENTE = 0, 1, -1
@@ -241,16 +248,23 @@ class Catalogo:
                 "SELECT p.*, bm25(produtos_fts) AS b "
                 "FROM produtos_fts JOIN produtos p ON p.rowid = produtos_fts.rowid "
                 "WHERE produtos_fts MATCH ? AND COALESCE(p.estado, 0) >= 0 ORDER BY b LIMIT ?",
-                (consulta, candidatos)).fetchall()
+                # com marca, mais candidatos: quase nenhum nome a diz, e os certos podem vir longe nesta primeira ordem
+                (consulta, candidatos * (3 if marcas_pedidas else 1))).fetchall()
         out = []
         for r in rows:
-            prod = set(r["termos"].split())
+            prod = set(r["termos"].split()) | set(tokens(r["nome"]))
             sc = pontuar(pt, prod, so_endereco=r["estado"] != EXISTE)
             if marcas_pedidas and not r["marca"] and not any(m in prod for m in marcas_pedidas):
-                # marca ainda desconhecida (nome tirado do endereço): neutro, conta só o resto do pedido,
-                # um pouco abaixo dos que são de certeza da marca pedida
-                resto = [t for t in pt if t not in marcas_pedidas]
-                sc = pontuar(resto, prod, so_endereco=r["estado"] != EXISTE) * PESO_MARCA_DESCONHECIDA
+                deduzida = marca_do_codigo(r["nome"])
+                if deduzida in marcas_pedidas:
+                    sc = pontuar(pt, prod | {deduzida}, so_endereco=r["estado"] != EXISTE)
+                elif deduzida:
+                    sc *= PENAL_OUTRA_MARCA
+                else:
+                    # marca ainda desconhecida: neutro, conta só o resto do pedido, um pouco abaixo dos que são de certeza
+                    # da marca pedida
+                    resto = [t for t in pt if t not in marcas_pedidas]
+                    sc = pontuar(resto, prod, so_endereco=r["estado"] != EXISTE) * PESO_MARCA_DESCONHECIDA
             elif sc > 0 and marcas_pedidas:
                 da_marca = set(tokens(r["marca"])) if r["marca"] else prod
                 if not any(m in da_marca for m in marcas_pedidas):
@@ -259,8 +273,18 @@ class Catalogo:
                 d = self._linha(r, sc)
                 d["_b"] = r["b"]
                 out.append(d)
-        # empate: primeiro os que as listagens confirmaram que existem
-        out.sort(key=lambda x: (-x["score"], -(x["estado"] or 0), x["_b"]))
+        def ordem(x):  # empate: primeiro os que as listagens confirmaram que existem
+            return (-x["score"], -(x["estado"] or 0), x["_b"])
+        out.sort(key=ordem)
+        com_virgula = bool(re.search(r"\d[.,]\d", texto))  # os nomes tirados do endereço perderam a vírgula: "1,6 A" é "16 a"
+        o_que = next(iter(palavras_em_falta(texto, "")), None)  # a primeira palavra do pedido: o que se procura
+        for x in out[:CONFERIR]:
+            if (x["estado"] == EXISTE or not com_virgula) and comparar(
+                    texto, x["nome"], marca=x["marca"] or None, marcas=self.marcas()).diferentes:
+                x["score"] = round(x["score"] * PENAL_DIFERENTE, 3)
+            if o_que and palavras_em_falta(o_que, f"{x['nome']} {x['categoria'] or ''}"):
+                x["score"] = round(x["score"] * PENAL_SEM_O_QUE, 3)
+        out.sort(key=ordem)
         for x in out:
             x.pop("_b")
         return out[:limite]
@@ -274,3 +298,30 @@ class Catalogo:
             rows = self.conn.execute("SELECT * FROM produtos WHERE ref_norm=? AND COALESCE(estado, 0) >= 0 "
                                      "LIMIT ?", (rn, limite)).fetchall()
         return [self._linha(r, 2.0) for r in rows]
+
+    def por_codigo(self, codigo: str, limite: int = 8) -> list[dict]:
+        """Produtos com este código: a referência, o código da loja ou o que vem no nome (score 2). Se não houver nenhum, os
+        que começam por ele (score 1): o código pode não estar completo."""
+        rn = ref_norm(codigo)
+        if len(rn) < 3:
+            return []
+        with self._lock:
+            rows = self.conn.execute("SELECT * FROM produtos WHERE (ref_norm=? OR codigo_loja=?) AND COALESCE(estado, 0) >= 0 "
+                                     "LIMIT ?", (rn, codigo.strip(), limite)).fetchall()
+            if rows:
+                return [self._linha(r, 2.0) for r in rows]
+            if len(rn) < 4:
+                return []
+            termo = max(tokens(codigo.replace(" ", "")), key=len, default="")
+            rows = self.conn.execute("SELECT * FROM produtos WHERE ref_norm > ? AND ref_norm < ? AND COALESCE(estado, 0) >= 0 "
+                                     "LIMIT 50", (rn, rn + "{")).fetchall()
+            if termo:
+                rows += self.conn.execute(
+                    "SELECT p.* FROM produtos_fts JOIN produtos p ON p.rowid = produtos_fts.rowid "
+                    "WHERE produtos_fts MATCH ? AND COALESCE(p.estado, 0) >= 0 LIMIT 400", (f'"{termo}"*',)).fetchall()
+        unicos = {r["url"]: r for r in rows}.values()
+        certos = [r for r in unicos if code_in_text(rn.upper(), r["nome"])]
+        if certos:
+            return [self._linha(r, 2.0) for r in certos[:limite]]
+        comecam = [r for r in unicos if (r["ref_norm"] or ref_norm(r["nome"])).startswith(rn)]
+        return [self._linha(r, 1.0) for r in sorted(comecam, key=lambda r: r["nome"])[:limite]]

@@ -1,8 +1,11 @@
 """Pipeline de pesquisa (igual para todos os motores):
 
-1. base de dados local (FTS5 + embeddings) - sempre primeiro, sem IA; o que se aproveita confirma-se na página da loja;
+1. base de dados local (FTS5 + embeddings) - sempre primeiro, sem IA. Só responde sozinha se for o código pedido, ou se
+   nada no que está guardado contradisser o pedido (medidas, cor, marca, tipo...); confirma-se na página da loja;
 2. motor de IA gera termos de pesquisa (exceto no nível LOW), enquanto a app já pesquisa o pedido nos sites;
-3. a app pesquisa nos sites permitidos e lê as páginas de produto;
+3. a app procura nos sites permitidos e lê as páginas de produto: um código procura-se no catálogo guardado e na pesquisa
+   da loja; palavras procuram-se no catálogo guardado (a pesquisa da loja só serve códigos), e na loja só se o site não
+   tiver catálogo ou o catálogo não tiver nada;
 4. motor de IA escolhe as referências, citando a fonte;
 5. validação anti-invenção (postprocess).
 
@@ -23,7 +26,8 @@ from typing import Callable
 from ..dominio.confirmacao import comparar_preco
 from ..dominio.dominios_web import matching_domain
 from ..dominio.modelos import NAO_ENCONTRADO, Site, today
-from ..dominio.texto import as_written, code_norm, codigos_em, looks_like_code, norm_ref, terms
+from ..dominio.caracteristicas import comparar, palavras_em_falta
+from ..dominio.texto import as_written, code_norm, codigo_no_pedido, codigos_em, looks_like_code, norm_ref, terms
 from ..dominio.medidas import chave_marca, PENAL_OUTRA_MARCA, simplify_query
 from ..dominio.regras import (candidate, code_in_text, EXTRACTION_SCHEMA, not_found, PHOTO_SCHEMA, postprocess, QUERIES_SCHEMA,
                               rank_candidates)
@@ -88,15 +92,35 @@ class Searcher:
         rej = self.db.rejected_set()
         return [r for r in self.store.search_all(pedido, limit=8) if norm_ref(r["referencia"]) not in rej]
 
+    @staticmethod
+    def _comparar_local(pedido: str, h: dict):
+        """Compara o pedido com o que está guardado (a descrição; o pedido com que foi guardado só confirma)."""
+        return comparar(pedido, f"{h.get('descricao') or ''} {h.get('referencia') or ''}",
+                        pagina=h.get("pedido_original") or "", marca=h.get("marca") or None)
+
+    def _serve_sozinha(self, pedido: str, codigo: str | None, h: dict) -> bool:
+        """Uma referência guardada responde sem ir aos sites: é o código pedido, ou é parecida e nada a contradiz."""
+        if h.get("codigo"):
+            return True
+        if codigo or h["score"] < self.cfg.limiar_local:
+            return False  # pediu um código e não é este: os sites dizem qual é
+        guardado = " ".join(str(h.get(k) or "") for k in ("descricao", "marca", "referencia", "pedido_original"))
+        return self._comparar_local(pedido, h).cumpre and not palavras_em_falta(pedido, guardado)
+
     def _local_results(self, pedido: str, qty, hits: list[dict]) -> list[dict]:
         out = []
         for i, h in enumerate(hits[: 1 + self.cfg.max_alternativas]):
+            c = self._comparar_local(pedido, h)
+            duvida = f"Da base local (projeto {h.get('projeto')}, semelhança {h['score']:.0%})."
+            if c.em_falta:
+                duvida += f" Por confirmar: {', '.join(c.em_falta)}."
             out.append({
                 "pedido": pedido, "quantidade": qty, "referencia": h["referencia"], "marca": h.get("marca"),
                 "fornecedor": h.get("fornecedor"), "descricao": h.get("descricao"), "preco": h.get("preco"),
                 "data": h.get("data") if h.get("preco") else None, "datasheet": h.get("datasheet"),
-                "link": h.get("link"), "confianca": ("exato" if h["score"] >= 1.0 else "provável") if i == 0
-                else "alternativa", "duvida": f"Da base local (projeto {h.get('projeto')}, semelhança {h['score']:.0%}).",
+                # "exato" só se o pedido traz o código desta referência; o resto é tão bom quanto a descrição mostra
+                "link": h.get("link"), "confianca": ("exato" if h.get("codigo") else "provável") if i == 0
+                else "alternativa", "duvida": duvida,
                 "origem": "local", "verificado": True, "motor": None,
             })
         return out
@@ -152,7 +176,11 @@ class Searcher:
     def _da_base_local(self, res: ItemResult, metrica: MetricaPesquisa, hits: list[dict]) -> list[dict]:
         """Responde com as referências guardadas parecidas com o pedido, se a loja ainda as tiver (res.resultados fica
         preenchido). Devolve os hits sem as que já não existem, para a pesquisa continuar com eles."""
-        fortes = [h for h in hits if h["score"] >= self.cfg.limiar_local][: 1 + self.cfg.max_alternativas]
+        codigo = codigo_no_pedido(res.pedido)
+        fortes = [h for h in hits if self._serve_sozinha(res.pedido, codigo, h)]
+        if any(h.get("codigo") for h in fortes):
+            fortes = [h for h in fortes if h.get("codigo")]
+        fortes = fortes[: 1 + self.cfg.max_alternativas]
         vivas = self._confirmar_na_loja(fortes, res.avisos)
         if vivas:
             res.resultados = self._local_results(res.pedido, res.quantidade, vivas)
@@ -163,7 +191,9 @@ class Searcher:
             res.resumo = "Encontrado na base de dados local."
         ids = {h["id"] for h in vivas}
         mortas = {h["id"] for h in fortes} - ids
-        return [h for h in hits if h["id"] not in mortas]
+        # o que contradiz o pedido (outra medida, outra cor, outra marca...) também não vai ao motor como fonte
+        return [h for h in hits if h["id"] not in mortas
+                and (h.get("codigo") or not self._comparar_local(res.pedido, h).diferentes)]
 
     # ------------------------------------------------------------------ catálogos dos sites
     @staticmethod
@@ -214,21 +244,29 @@ class Searcher:
         hits = {h["url"]: h for c in codigos_em(pedido) for h in cat.por_referencia(c)}
         return list(hits.values())[:5]
 
-    def _catalog_pages(self, pedido: str, res: "ItemResult") -> list[Pagina]:
-        """Páginas dos melhores produtos do catálogo de cada site (fontes extra para o motor)."""
+    def _catalog_pages(self, pedido: str, res: "ItemResult", codigo: str | None = None, ja: set[str] | None = None,
+                       limite: int | None = None, servidos: set[str] | None = None) -> list[Pagina]:
+        """Páginas dos melhores produtos do catálogo de cada site (fontes para o motor). codigo: o do pedido, procura-se
+        esse. ja: endereços já lidos. limite: páginas por site. servidos: recebe os domínios onde o catálogo encontrou
+        alguma coisa (com código, esse código)."""
         termos = simplify_query(pedido)
-        e_codigo = looks_like_code(termos)
+        ja = ja if ja is not None else set()
         out = []
         for site in self.cfg.sites:
             fonte = self.lig.fonte_para(site, self.web)
-            if not fonte.catalogo_de_codigos and e_codigo:
-                continue
             cat = self.lig.catalogos.abrir(fonte, self.progress, res.avisos)
             if cat is None:
                 continue
-            hits = (self._por_codigos(cat, pedido) if fonte.catalogo_de_codigos else
-                    self._catalog_hits(fonte, cat, termos, self.paginas))
-            urls = [h["url"] for h in hits]
+            if codigo:
+                hits = cat.por_codigo(codigo)
+            elif fonte.catalogo_de_codigos:
+                hits = self._por_codigos(cat, pedido)
+            else:
+                hits = self._catalog_hits(fonte, cat, termos, limite or self.paginas)
+            if servidos is not None and any(h["score"] >= (2.0 if codigo else 0) for h in hits):
+                servidos.add(site.domain)  # com código, só se o catálogo o tiver mesmo
+            urls = [h["url"] for h in hits if h["url"] not in ja][: limite or len(hits)]
+            ja.update(urls)
             for url, p in zip(urls, self.web.ler_paginas(urls, self.progress)):
                 if not p.erro:
                     out.append(fonte.afinar(p))
@@ -247,7 +285,7 @@ class Searcher:
                 res = fazer(m)
                 self._rejeitadas_noutros(res)
                 if not res.encontrado:
-                    res.avisos += self._avisos_do_que_nao_se_procura(looks_like_code(simplify_query(pedido)))
+                    res.avisos += self._avisos_do_que_nao_se_procura(bool(codigo_no_pedido(pedido)))
                 if not res.erro and res.resultados:
                     m.resultado = res.resultados[0]["confianca"]
                 m.custo_usd = res.custo_usd
@@ -297,26 +335,49 @@ class Searcher:
             res.tempo_total_s = round(time.perf_counter() - t0, 2)
             return res
         termos = simplify_query(pedido)  # "disjuntor de um polo de 16 amperes" -> "disjuntor 1P 16A"
-        res.consultas = [termos]
+        codigo = codigo_no_pedido(pedido)
+        res.consultas = [codigo or termos]
+        cands, n_pag = self._procurar_sem_motor(pedido, termos, codigo, quantidade, res, completar)
+        if codigo and not cands and set(terms(pedido)) - set(terms(codigo)):
+            # o código não aparece em lado nenhum: o resto do pedido ainda pode dizer o que é
+            res.avisos.append(f"Nenhum site mostra o código {codigo}: procurou-se pelas palavras do pedido.")
+            res.consultas.append(termos)
+            mais, n = self._procurar_sem_motor(pedido, termos, None, quantidade, res, completar)
+            cands, n_pag = cands + mais, n_pag + n
+        res.n_paginas = metrica.n_fontes = n_pag
+        res.resultados = rank_candidates(cands, pedido, self.cfg.max_alternativas, self.db.rejected_set())
+        for r in res.resultados:
+            r["pedido"] = pedido
+        if not res.resultados:
+            motivo = ("As páginas encontradas não mostram a referência do fabricante." if n_pag else
+                      "Sem resultados nos sites permitidos.")
+            res.resultados = [not_found(pedido, quantidade, motivo, None)]
+        res.tempo_total_s = round(time.perf_counter() - t0, 2)
+        return res
+
+    def _procurar_sem_motor(self, pedido: str, termos: str, codigo: str | None, quantidade: float | None,
+                            res: "ItemResult", completar: bool) -> tuple[list[dict], int]:
+        """Candidatos lidos das páginas de produto dos sites, e quantas páginas se leram. codigo: procura-se esse
+        (catálogo e pesquisa da loja); sem código, as palavras no catálogo, e na loja só onde o catálogo não ajuda."""
         cands, sites_web, n_pag = [], [], 0
-        e_codigo = looks_like_code(termos)
+        e_codigo = bool(codigo)
         for site in self.cfg.sites:
             fonte = self.lig.fonte_para(site, self.web)
             cat = self.lig.catalogos.abrir(fonte, self.progress, res.avisos)
             if fonte.catalogo_de_codigos:
                 hits = self._por_codigos(cat, pedido) if cat is not None else []
-            elif e_codigo:  # códigos: o índice só ajuda se já conhecer esta referência; a loja pesquisa na mesma
+            elif e_codigo:  # códigos: o catálogo só ajuda se já conhecer este código; a loja pesquisa na mesma
                 if fonte.tem_pesquisa:
                     sites_web.append(site)
-                hits = cat.por_referencia(termos) if cat is not None else []
+                hits = cat.por_codigo(codigo) if cat is not None else []
             elif cat is None:
                 if fonte.tem_pesquisa:
                     sites_web.append(site)
                 continue
             else:
                 hits = self._catalog_hits(fonte, cat, termos, self.paginas + 2, completar)
-                if not hits and fonte.tem_pesquisa:
-                    res.avisos.append(f"{site.domain}: nenhum produto do catálogo tem estas palavras.")
+                if not hits and fonte.tem_pesquisa:  # a pesquisa da loja é fraca com palavras, mas é o que resta
+                    sites_web.append(site)
             marcas_pedidas = cat.marcas_em(termos) if cat is not None else []
             if hits:
                 self.progress(f"A ler {len(hits)} páginas de produto de {site.domain}")
@@ -343,7 +404,8 @@ class Searcher:
                     nota += ", referência da listagem da loja"
                 else:
                     continue
-                score = 2.0 if e_codigo else h["score"]
+                score = h["score"]
+                este = e_codigo and (norm_ref(ref) == norm_ref(codigo) or h.get("codigo_loja") == codigo)
                 if prod and prod.marca and not h.get("marca"):
                     cat.aprender_marca(h["url"], prod.marca)  # da próxima vez já se sabe a marca
                 if marcas_pedidas and marca and chave_marca(marca) not in marcas_pedidas and not e_codigo:
@@ -351,27 +413,20 @@ class Searcher:
                     nota += f", marca {marca} (diferente da pedida)"
                 cands.append(candidate(termos, quantidade, as_written(ref, nome), marca or None, site.domain,
                                        nome, link, datasheet, preco, score, nota=nota,
-                                       estado=prod.estado if prod else ""))
+                                       estado=prod.estado if prod else "", e_este=este))
         if sites_web:
-            pages = self.web.search(res.consultas, progress=self.progress, pedido=termos, sites=sites_web,
-                                    paginas=self.paginas)
+            pages = self.web.search([codigo or termos], progress=self.progress, pedido=codigo or termos,
+                                    sites=sites_web, paginas=self.paginas)
             n_pag += len(pages)
             res.avisos += [a for a in self.web.avisos if a not in res.avisos]
-            cands += self.lig.candidatos_das_paginas(pages, termos, quantidade)
-        res.n_paginas = metrica.n_fontes = n_pag
-        res.resultados = rank_candidates(cands, termos, self.cfg.max_alternativas, self.db.rejected_set())
-        for r in res.resultados:
-            r["pedido"] = pedido
-        if not res.resultados:
-            motivo = ("As páginas encontradas não mostram a referência do fabricante." if n_pag else
-                      "Sem resultados nos sites permitidos.")
-            res.resultados = [not_found(pedido, quantidade, motivo, None)]
-        res.tempo_total_s = round(time.perf_counter() - t0, 2)
-        return res
+            cands += self.lig.candidatos_das_paginas(pages, codigo or termos, quantidade)
+        return cands, n_pag
 
-    def _termos(self, pedido: str, call, ex: ThreadPoolExecutor, res: "ItemResult") -> list[str]:
-        """Termos a pesquisar nos sites: o pedido e, conforme o nível, os que o motor propõe."""
-        consultas = [pedido]
+    def _termos(self, pedido: str, call, ex: ThreadPoolExecutor, res: "ItemResult", primeira: str | None = None,
+                adiantar: list[Site] | None = None) -> list[str]:
+        """Termos a pesquisar nos sites: primeira (por omissão o pedido) e, conforme o nível, os que o motor propõe.
+        adiantar: sites onde a primeira já se pesquisa enquanto o motor pensa."""
+        consultas = [primeira or pedido]
 
         def juntar(q) -> None:
             q = " ".join(str(q).split())[:80]
@@ -381,7 +436,9 @@ class Searcher:
         if not self.nivel.termos_do_motor:
             juntar(simplify_query(pedido))
             return consultas
-        adiantado = ex.submit(self.web.adiantar, pedido, self._sites_com_pesquisa())  # o pedido pesquisa-se sempre: não espera pelo motor
+        sites = self._sites_com_pesquisa() if adiantar is None else adiantar
+        # a primeira pesquisa-se sempre: não espera pelo motor
+        adiantado = ex.submit(self.web.adiantar, consultas[0], sites) if sites else None
         try:
             self.progress("A preparar termos de pesquisa…")
             for q in call(self.lig.prompts.system(), self.lig.prompts.render("consultas", pedido=pedido), QUERIES_SCHEMA,
@@ -390,7 +447,8 @@ class Searcher:
         except LLMError as e:
             res.avisos.append(f"Termos de pesquisa: {e}")
             juntar(simplify_query(pedido))  # sem os termos do motor, pelo menos as palavras como as lojas escrevem
-        adiantado.exception()  # espera que acabe, para não pedir a mesma página duas vezes
+        if adiantado is not None:
+            adiantado.exception()  # espera que acabe, para não pedir a mesma página duas vezes
         return consultas[:MAX_CONSULTAS]
 
     def search_item(self, engine: Motor, pedido: str, quantidade: float | None = None,
@@ -429,13 +487,45 @@ class Searcher:
                 res.avisos.append(r.aviso)
             return r.data
 
+        codigo = codigo_no_pedido(pedido)
+        lidos: set[str] = set()
+        servidos: set[str] = set()  # sites cujo catálogo tem o que se pede
+        com_pesquisa = self._sites_com_pesquisa()
         with ThreadPoolExecutor(2) as ex:  # o catálogo só depende do pedido: lê-se enquanto se trata do resto
-            do_catalogo = ex.submit(self._catalog_pages, pedido, res)
-            res.consultas = self._termos(pedido, call, ex, res)
-            pages = self.web.search(res.consultas, progress=self.progress, pedido=pedido, sites=self._sites_com_pesquisa(),
-                                    paginas=self.paginas)
+            do_catalogo = ex.submit(self._catalog_pages, pedido, res, codigo, lidos, None, servidos)
+            if codigo:
+                do_cat = do_catalogo.result()
+                if servidos:
+                    res.consultas = [codigo]  # o catálogo já conhece o código: chega pesquisá-lo na loja
+                else:
+                    res.consultas = self._termos(pedido, call, ex, res, codigo, com_pesquisa)
+                pages = self.web.search(res.consultas, progress=self.progress, pedido=codigo, sites=com_pesquisa,
+                                        paginas=self.paginas)
+            else:
+                res.consultas = self._termos(pedido, call, ex, res, adiantar=[])
+                do_cat = do_catalogo.result()
+                # a pesquisa das lojas é fraca com palavras: só os códigos que o motor propôs, e as palavras só nos sites
+                # cujo catálogo não tem nada
+                codigos = [q for q in res.consultas if looks_like_code(q)]
+                palavras = [q for q in res.consultas if not looks_like_code(q)]
+                sem_cat = [s for s in com_pesquisa if s.domain not in servidos]
+                com_cat = [s for s in com_pesquisa if s.domain in servidos]
+                pages = []
+                if sem_cat:
+                    pages += self.web.search(res.consultas, progress=self.progress, pedido=pedido, sites=sem_cat,
+                                             paginas=self.paginas)
+                    avisos = list(self.web.avisos)
+                else:
+                    avisos = []
+                if codigos and com_cat:
+                    pages += self.web.search(codigos, progress=self.progress, pedido=pedido, sites=com_cat,
+                                             paginas=self.paginas)
+                    avisos += self.web.avisos
+                self.web.avisos = avisos
+                for q in palavras[1:]:  # os outros termos do motor, no catálogo
+                    do_cat += self._catalog_pages(q, res, None, lidos, max(1, self.paginas // 2))
             vistas = {p.url for p in pages}
-            pages += [p for p in do_catalogo.result() if p.url not in vistas]
+            pages += [p for p in do_cat if p.url not in vistas]
         res.n_paginas = len(pages)
         res.avisos += [a for a in self.web.avisos if a not in res.avisos]
         sources = self._build_sources(hits, pages, pedido)

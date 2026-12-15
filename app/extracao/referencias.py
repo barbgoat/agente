@@ -10,8 +10,8 @@ from __future__ import annotations
 
 import re
 
-from ..dominio.texto import as_written, code_norm, looks_like_code, norm_ref, relevance
-from ..dominio.regras import candidate, code_in_text, rank_candidates
+from ..dominio.texto import as_written, code_norm, codigo_no_pedido, looks_like_code, norm_ref, relevance
+from ..dominio.regras import candidate, codigo_da_pagina, rank_candidates
 from .html import Page
 
 _CODE = r"([A-Za-z0-9](?:[A-Za-z0-9.\-/+]|,(?=\d)){1,38}[A-Za-z0-9])"  # "XV3G2,5PT" tem vírgula
@@ -77,6 +77,7 @@ def _datasheet(page: Page) -> str | None:
 def page_candidates(pages: list[Page], pedido: str, quantidade=None) -> list[dict]:
     """Candidatos lidos das páginas de produto (pesquisa no site)."""
     na_lista = {it["url"]: it.get("texto", "") for p in pages if p.is_search for it in p.items}
+    codigo = codigo_no_pedido(pedido)
     out = []
     for p in pages:
         if p.is_search or p.erro:
@@ -88,11 +89,16 @@ def page_candidates(pages: list[Page], pedido: str, quantidade=None) -> list[dic
         marca = marca or _brand_from_list(na_lista.get(p.url, ""), nome)
         ref = as_written(ref, nome)
         score = relevance(f"{nome} {marca or ''} {ref}", pedido, pedido)
-        if looks_like_code(pedido) and code_in_text(norm_ref(pedido), p.texto or ""):
-            score = max(score, 2.0)  # o pedido é um código escrito na página (código da loja, GTIN...)
+        # o código pedido é o deste produto: a referência, ou o código da loja ou o GTIN que a página lhe dá
+        este = bool(codigo) and (norm_ref(codigo) in {norm_ref(str(x)) for x in (ref, p.produto.get("sku"), p.produto.get("gtin"))}
+                                 or codigo_da_pagina(codigo, p.texto or ""))
+        if este:
+            score = 2.0
+        elif codigo and norm_ref(ref).startswith(norm_ref(codigo)):
+            score = max(score, 1.0)  # código incompleto
         preco = p.produto.get("preco")
         out.append(candidate(pedido, quantidade, ref, marca, p.domain, nome, p.url, _datasheet(p),
-                             f"{preco} {p.produto.get('moeda') or ''}".strip() if preco else None, score))
+                             f"{preco} {p.produto.get('moeda') or ''}".strip() if preco else None, score, e_este=este))
     return out
 
 

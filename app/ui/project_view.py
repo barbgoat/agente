@@ -385,7 +385,7 @@ class ProjectView(QWidget):
         texto = self.input.text().strip()
         m = re.fullmatch(r"(\d+(?:[.,]\d+)?)\s*(?:x|un|unid|uds|pcs|m)?\.?", texto, re.I)
         if m:  # só a quantidade, ex: "10 x"
-            return "", float(m.group(1).replace(",", "."))
+            return "", orcamento.numero(m.group(1))
         it = orcamento.parse_line(texto)
         return (it["descricao"], it["quantidade"]) if it else ("", None)
 
@@ -645,13 +645,20 @@ class ProjectView(QWidget):
     # ------------------------------------------------------------------ validação
     def _validate(self, table: ResultsTable, rows: list[dict]) -> None:
         n = 0
+        antes = {r["id"]: r["quantidade"] for r in self.db.references()}
         for r in rows:
             try:
-                validate(self.db, r)
+                rid = validate(self.db, r)
                 table.mark(r, "validado")
                 n += 1
             except ValueError as e:
                 self.say(str(e), "aviso")
+                continue
+            tinha, agora = antes.get(rid), next((x["quantidade"] for x in self.db.references() if x["id"] == rid), None)
+            if tinha is not None and r.get("quantidade") is not None and agora != r["quantidade"]:
+                self.say(f"{r['referencia']} já estava guardada com {tinha:g}: ficou com {agora:g}. Se não era para somar, "
+                         "corrija a quantidade no separador Base de dados.", "aviso")
+            antes[rid] = agora
         if n:
             self.status.setText(f"{n} referência(s) gravada(s) na base de dados.")
             self.refresh_db()
@@ -807,7 +814,7 @@ class ProjectView(QWidget):
         val = item.text().strip()
         if key == "quantidade":
             try:
-                val = float(val.replace(",", ".")) if val else None
+                val = orcamento.numero(val) if val else None
             except ValueError:
                 self.refresh_db()
                 return

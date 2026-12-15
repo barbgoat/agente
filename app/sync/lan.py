@@ -13,6 +13,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+import logging
 import socket
 import sqlite3
 import threading
@@ -25,12 +26,14 @@ from urllib.parse import parse_qs, urlparse
 import httpx
 
 from ..infra.config import DATA_DIR, SyncConfig
+from ..infra.ficheiros import gravar, ler
 from ..dominio.portas import Repositorio
 from ..dominio.modelos import SYNC_TABLES
 
 SERVICE = "_refsync._tcp.local."
 MAX_SKEW_S = 300
 STATE_FILE = DATA_DIR / "sync_estado.json"
+log = logging.getLogger(__name__)
 
 
 def sign(token: str, ts: str, path: str) -> str:
@@ -50,7 +53,7 @@ class _State:
     def __init__(self, path: Path = STATE_FILE):
         self.path = Path(path)
         try:
-            self.data = json.loads(self.path.read_text(encoding="utf-8"))
+            self.data = json.loads(ler(self.path))
         except (OSError, ValueError):
             self.data = {}
         self.data.setdefault("node_id", str(uuid.uuid4()))
@@ -76,8 +79,16 @@ class _State:
                 cursores.pop(pid, None)
 
     def save(self) -> None:
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        self.path.write_text(json.dumps(self.data, indent=1), encoding="utf-8")
+        gravar(self.path, json.dumps(self.data, indent=1))
+
+
+def receber_de_novo(pids: list[str], path: Path = STATE_FILE) -> None:
+    """Depois de repor projetos com uma cópia: pede-os completos aos outros PCs, que podem ter o que lhe falta."""
+    if pids and Path(path).exists():
+        estado = _State(path)
+        for pid in pids:
+            estado.forget(pid)
+        estado.save()
 
 
 def make_handler(store: Repositorio, token: str, node_id: str):
@@ -220,11 +231,15 @@ class SyncService:
                 self.state.forget(pid)
             since = self.state.cursor(peer, pid)
             data = self._get(host, port, f"/sync/alteracoes?projeto={pid}&desde={since}")
-            db = self.store.receive(pid)  # cria a base vazia se não existir; o nome chega em "projetos"
-            if db is None:  # apagado entretanto
+            try:
+                db = self.store.receive(pid)  # cria a base vazia se não existir; o nome chega em "projetos"
+                if db is None:  # apagado entretanto
+                    continue
+                for table in SYNC_TABLES:
+                    total += db.merge_rows(table, data["alteracoes"].get(table, []))
+            except sqlite3.Error as e:  # base estragada, ou projeto apagado a meio: os outros continuam
+                log.warning("rede local, projeto %s: %s", pid, e)
                 continue
-            for table in SYNC_TABLES:
-                total += db.merge_rows(table, data["alteracoes"].get(table, []))
             self.state.set_cursor(peer, pid, data["agora"] - 1.0)  # margem de 1 s
         return total
 

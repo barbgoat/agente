@@ -470,7 +470,8 @@ class MainWindow(QMainWindow):
         if not it:
             return
         if QMessageBox.question(self, "Apagar projeto",
-                                f"Apagar o projeto {it.data(NAME_ROLE)} e a sua base de dados neste PC?") != QMessageBox.Yes:
+                                f"Apagar o projeto {it.data(NAME_ROLE)} e a sua base de dados neste PC?\n"
+                                "Fica uma cópia de segurança durante 30 dias.") != QMessageBox.Yes:
             return
         pid = it.data(Qt.UserRole)
         v = self.views.pop(pid, None)

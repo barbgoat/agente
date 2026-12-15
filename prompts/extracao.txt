@@ -13,8 +13,10 @@ Tarefa: escolhe as referências destas fontes que correspondem ao material pedid
   o número de artigo da loja, não o do fabricante.
 - Se uma fonte disser "Estado: recondicionado" e outra tiver a mesma referência nova, cita a nova.
 - Listas de resultados de pesquisa: só servem se o item corresponder claramente ao pedido.
+- Confirma cada característica pedida (corrente, tensão, polos, curva, tipo, cor, medidas, marca). Um diferencial,
+  um contacto auxiliar ou um acessório (tampa, suporte, bobine...) não é o aparelho pedido: no máximo alternativa.
 - Preferir fontes [LOCAL] quando correspondem ao pedido.
 - Se nenhuma fonte serve: um único resultado com referencia "não encontrado", confianca "não encontrado", fonte 0 e a dúvida.
 - Máximo: 1 resultado exato/provável e até 3 alternativas.
 Responde só com JSON:
-{{"resultados": [{{"referencia": "...", "marca": "...", "descricao": "...", "preco": null, "datasheet": null, "fonte": 1, "confianca": "exato", "duvida": null}}], "resumo": "uma frase"}}
+{{"resultados": [{{"referencia": "...", "marca": "...", "descricao": "...", "preco": null, "datasheet": null, "fonte": 1, "confianca": "provável", "duvida": null}}], "resumo": "uma frase"}}

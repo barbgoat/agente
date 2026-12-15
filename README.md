@@ -73,8 +73,11 @@ demorou; com o rato em cima, o modelo usado e o tempo à espera do motor.
 
 ## Como funciona uma pesquisa
 
-1. **Base de dados local primeiro** (FTS5 + semelhança por n-gramas, sem IA). Se houver uma referência
-   validada parecida (≥ `limiar_local`), responde sem IA, depois de abrir a página dela na loja:
+1. **Base de dados local primeiro** (FTS5 + semelhança por n-gramas, sem IA). Responde sem ir aos sites só com uma
+   referência validada que seja o código pedido, ou que seja parecida (≥ `limiar_local`) e em que nada contradiga o
+   pedido: corrente, tensão, polos, curva, tipo, cor, medidas, marca, e as palavras do pedido (um diferencial não serve
+   a quem pediu um disjuntor). As que contradizem o pedido também não vão ao motor. Antes de responder, abre a página
+   dela na loja:
    - se a página já não existe, a referência guardada não é usada, há um aviso e a pesquisa continua nos sites;
    - se o preço mudou, mostra o novo, com a data de hoje, e avisa qual estava guardado;
    - se não consegue confirmar (sem rede, sem link, ou mais de 8 s à espera), responde com o que está guardado e
@@ -83,7 +86,12 @@ demorou; com o rato em cima, o modelo usado e o tempo à espera do motor.
 2. O motor de IA gera até 4 termos de pesquisa curtos (ex: 1/2" → 12 mm) e, se souber, códigos de fabricante
    prováveis. Estes códigos servem só para pesquisar: só são aceites se o site os mostrar. Enquanto o motor
    pensa, a app já está a pesquisar o pedido no site. Em LOW este passo não usa o motor.
-3. **A app** pesquisa em cada site permitido, a ler 3 páginas de cada vez:
+3. **A app** procura em cada site permitido, a ler 3 páginas de cada vez. Um pedido com código (`5SY4116`,
+   `6ES7 138-4CA00-0AA0`) procura-se no catálogo guardado e na pesquisa da loja; se nenhum site o tiver, procura-se pelas
+   outras palavras do pedido. Um pedido em palavras (`disjuntor 16A`, `contactor 9A`, mesmo com uma medida) procura-se no
+   catálogo guardado, que pesa as características e a marca (deduzida do código quando a loja não a diz, ex: 3RT é
+   Siemens); a pesquisa da loja, fraca com palavras, só se usa nos sites sem catálogo ou sem nada nele, e para os
+   códigos que o motor propõe. Na pesquisa da loja:
    - deteta a lista de resultados (o bloco cujos itens partilham termos com a pesquisa, ignorando menus e banners);
    - reordena-a por relevância própria, porque muitas lojas fazem "OU" entre palavras;
    - abre as melhores páginas de produto e lê os dados schema.org, as especificações e os PDFs com nome
@@ -106,7 +114,11 @@ demorou; com o rato em cima, o modelo usado e o tempo à espera do motor.
      Se pesquisar pelo próprio código, só levam a nota; se já a validou neste projeto, nem isso.
 
 Resultados por material, em ordem fixa: referência · marca · fornecedor · descrição · preço (com data) ·
-datasheet · página de origem · confiança (exato / provável / alternativa / não encontrado).
+datasheet · página de origem · confiança (exato / provável / alternativa / não encontrado):
+- **exato**: o pedido traz um código e esta é a referência desse código. Uma descrição nunca dá "exato";
+- **provável**: cumpre o pedido tanto quanto a página mostra (a coluna da dúvida diz o que falta confirmar), ou é uma
+  variante do código pedido quando há só uma (`5SY4116` e `5SY4116-7`);
+- **alternativa**: alguma característica é diferente da pedida, ou não é o código pedido; a coluna da dúvida diz qual.
 
 ## Funcionalidades
 
@@ -121,7 +133,7 @@ datasheet · página de origem · confiança (exato / provável / alternativa / 
 | Motor | Seletor sempre visível na barra superior; com o rato em cima, o modelo, se lê fotos e o motor de reserva (também em **Definições > Motor a usar**). Fallback opcional para o outro motor, com aviso nos resultados |
 | Comparação | Ligue **Opções > Comparar os dois motores**: correm lado a lado, com tempo e custo. O registo e a taxa de acerto ficam no separador **Comparações** |
 | Validação | Caixa por linha → **Guardar marcadas**. **Filtrar** procura nos resultados. **Rejeitar selecionadas** (ou botão direito) impede que voltem a ser sugeridas neste projeto; nos outros aparecem no fim, com a nota |
-| orçamento.txt | Uma linha por material. Quantidade opcional: `10 x tubo 12 mm`, `disjuntor 16A ; 4`, `tubo - 3 un` |
+| orçamento.txt | Uma linha por material. Quantidade opcional: `10 x tubo 12 mm`, `disjuntor 16A ; 4`, `tubo - 3 un`, `1.000 x abraçadeira`. Medidas não são quantidades (`3x2,5 cabo RV-K`). Linhas iguais juntam-se, com as quantidades somadas. Guardar uma referência que já estava no projeto soma as quantidades (a não ser que seja o mesmo pedido com a mesma quantidade) e avisa; corrige-se no separador **Base de dados** |
 | Fotos | Último recurso: só fica ativo depois de uma pesquisa falhar e se o motor tiver visão. A descrição da foto volta à pesquisa normal |
 | Pedidos | Separador **Pedidos a fornecedores**: um rascunho de email por fornecedor para os itens validados sem preço. Só copiar, nunca enviar |
 | Exportação | Excel, CSV (`;`, abre no Excel PT) e PDF |
@@ -136,7 +148,7 @@ Cada parte é um módulo independente; a pesquisa só os coordena. Dependências
 
 | Módulo | Faz |
 |---|---|
-| `app/dominio/` | Regras e tipos, sem acesso a ficheiros nem à internet: `regras.py` (nunca inventar códigos, 1 resultado principal e até 3 alternativas), `confirmacao.py` (preço, marca e descrição têm de estar na página), `medidas.py` e `texto.py` (comparar pedidos e produtos), `modelos.py` (tipos de dados), `portas.py` (o que uma fonte, um motor ou uma base têm de saber fazer). |
+| `app/dominio/` | Regras e tipos, sem acesso a ficheiros nem à internet: `regras.py` (nunca inventar códigos, 1 resultado principal e até 3 alternativas), `confirmacao.py` (preço, marca e descrição têm de estar na página), `caracteristicas.py` (o que o pedido exige e o produto diz: corrente, tensão, polos, curva, cor, medidas, marca; o que contradiz e o que falta confirmar), `medidas.py` e `texto.py` (escrita dos pedidos, códigos no pedido, marca pelo código), `modelos.py` (tipos de dados), `portas.py` (o que uma fonte, um motor ou uma base têm de saber fazer). |
 | `app/fontes/` | **Um módulo por site.** `base.py` define o contrato (pesquisar, ler produto, catálogo, listagens de categoria) e a `Fonte` genérica, que serve qualquer site; `sonepar.py`, `kaiserkraft.py` e `unis.py` só têm o que é de cada site. Novo site com regras próprias = novo ficheiro + 1 linha em `MODULOS` (`fontes/registo.py`). |
 | `app/dados/catalogo_db.py` | **Índice local do catálogo de cada site** (`data/catalogos/<domínio>.db`): encontra o artigo a partir de palavras, com medidas (16a, 30ma, 2p, 2,5 mm2), secções e tipos de cabo (3G2,5, H07V-K), curvas e abreviaturas das lojas. Atualiza sozinho uma vez por semana. |
 | `app/infra/robots.py` | Regras do `robots.txt` (RFC 9309, com `*` e `$`): o que cada site pede aos programas que não leiam. |
@@ -149,7 +161,9 @@ Cada parte é um módulo independente; a pesquisa só os coordena. Dependências
 | `app/llm/` | Motores (Claude, compatível OpenAI). |
 | `app/dominio/niveis.py` | O que muda em LOW, MEDIUM e HIGH (só dados: para afinar um nível basta mexer aqui). |
 | `app/servicos/pesquisa.py` | Coordena: base local → catálogo/site → (motor) → resultados. |
-| `app/dados/projeto_db.py` | Base de dados de cada projeto. |
+| `app/dados/projeto_db.py` | Base de dados de cada projeto. Uma estragada não impede de usar as outras. |
+| `app/dados/copias.py` | Cópias de segurança dos projetos: quando fazer, quantas guardar, repor uma base estragada. |
+| `app/infra/ficheiros.py` | Gravar sem deixar ficheiros a meio: escreve ao lado e troca de uma vez. |
 | `app/infra/config.py`, `segredos.py` | Definições (`config.json`) e, encriptados, as chaves e o token da rede local. |
 | `app/infra/logs.py` | Registo de erros e métricas: ficheiro, máscara de chaves e exceções não tratadas. |
 | `app/servicos/projetos.py` | Projetos: listar, criar, mudar o nome, apagar e chegar aos dados de cada um. |
@@ -166,6 +180,24 @@ candidatos, 3 páginas de cada vez: em LOW e MEDIUM depois de mostrar os resulta
 se começar outra pesquisa); em HIGH antes de responder (até 8 s). As listagens trazem o nome completo, a marca
 e a referência do fabricante. Uma categoria lida até ao fim fica válida uma semana, e os produtos que não aparecem
 nela deixam de ser sugeridos. Com o uso, o índice fica completo nas categorias que interessam.
+
+## Cópias de segurança e ficheiros estragados
+
+Cada projeto é copiado para `data\copias\<id do projeto>\<dia>.db` quando mudou: ao abrir o programa, de hora a hora e ao
+fechar. A cópia do dia vai sendo atualizada; ficam as dos últimos 7 dias em que o projeto mudou. Ao apagar um projeto, as
+cópias dele ficam mais 30 dias.
+
+- **Projeto estragado** (ex: falha de luz): ao abrir, é trocado pela cópia mais recente que esteja boa, com um aviso. O
+  ficheiro estragado fica ao lado, em `projeto.estragada.db`. Com a rede local ligada, o que faltar vem dos outros PCs. Sem
+  cópia, o projeto não aparece e há um aviso; os outros funcionam na mesma.
+- **`config.json` estragado**: são usadas as definições da última vez que o programa abriu bem
+  (`data\config.anterior.json`), com um aviso. O ficheiro estragado fica em `data\config.estragado.json`.
+- **Voltar a um dia anterior**, ou recuperar um projeto apagado: com o programa fechado, copie o ficheiro desse dia para
+  `data\projetos\<id do projeto>\projeto.db` (se a pasta já não existir, crie-a). Se usa a rede local e o projeto tinha
+  sido apagado, tire também a linha dele de `data\projetos\apagados.json`.
+
+As cópias estão no mesmo disco. Para se proteger da perda do PC, copie de vez em quando a pasta `data` para outro sítio. As
+chaves (`chave_*.bin`) só funcionam nesta conta do Windows: noutro PC, volte a escrevê-las.
 
 ## Registo de erros e métricas
 
@@ -195,7 +227,7 @@ scripts\correr_testes.bat ui         # só os que têm "ui" no nome (ver as áre
 scripts\correr_testes.bat -x         # para no primeiro erro (aceita opções do pytest)
 ```
 
-398 testes, todos em `scripts\testes\test_articlab.py`, com os sites e motores falsos que usam. O ficheiro está dividido
+435 testes, todos em `scripts\testes\test_articlab.py`, com os sites e motores falsos que usam. O ficheiro está dividido
 por áreas, e o nome de cada teste começa pela área (`test_<área>__…`), por isso `correr_testes.bat niveis` corre só essa:
 
 | Área | Testa |
@@ -203,6 +235,7 @@ por áreas, e o nome de cada teste começa pela área (`test_<área>__…`), por
 | `fase1_pesquisa` a `fase6_sync` | Pesquisa, comparação, validação e base de dados, orçamento e emails, fotos, rede local |
 | `catalogo_fontes`, `robustez` | Catálogo e módulo da Sonepar; falhas de rede e memória de páginas |
 | `avisos_motor`, `motor_falha`, `niveis` | Mensagens e limites dos motores; falha a meio da pesquisa; LOW, MEDIUM e HIGH |
+| `copias` | Definições e projetos estragados, cópias de segurança e reposição |
 | `confirmacao`, `local_confirmado` | Preço, marca e descrição confirmados na página; referências guardadas confirmadas na loja |
 | `ui`, `janela`, `pesquisa_guiada`, `instancia_unica`, `teste_ligacao` | Interface, ecrãs de portátil, menus, uma só janela, testes de ligação e arranque rápido |
 | `arquitetura`, `dependencias`, `servicos`, `logs` | Camadas e as suas dependências, serviços, registo de erros e métricas |

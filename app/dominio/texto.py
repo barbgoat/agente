@@ -12,11 +12,19 @@ import unicodedata
 import zlib
 
 DIM = 4096
+# sinais que não existem em ASCII mas contam: sem isto "100×100" lia-se "100100", "9–13 A" lia-se "913 A" e "½" lia-se "12"
+_SINAIS = str.maketrans({"×": "x", "⁄": "/", "–": "-", "—": "-", "−": "-", "Ø": " ", "ø": " ", "⌀": " ", "°": " ",
+                         "″": '"', "”": '"', "“": '"', "µ": "u", "μ": "u"})
+
+
+def sem_acentos(s: str) -> str:
+    """Minúsculas, sem acentos e só com sinais do teclado."""
+    s = re.sub(r"(?<=\d)(?=[¼-¾⅐-⅞])", " ", s or "")  # "1½" -> "1 1/2"
+    return unicodedata.normalize("NFKD", s).translate(_SINAIS).encode("ascii", "ignore").decode().lower()
 
 
 def normalize_text(s: str) -> str:
-    s = unicodedata.normalize("NFKD", s or "").encode("ascii", "ignore").decode().lower()
-    s = s.replace("ø", " ").replace('"', " pol ").replace("''", " pol ")
+    s = sem_acentos(s).replace('"', " pol ").replace("''", " pol ")
     s = re.sub(r"polegadas?|inch(es)?", " pol ", s)
     return re.sub(r"[^a-z0-9/.,]+", " ", s).strip()
 
@@ -74,16 +82,86 @@ def code_norm(s: str) -> str:
     return re.sub(r"[^0-9A-Z]", "", (s or "").upper())
 
 
+# Medidas, normas e designações: têm algarismos, e às vezes letras, como os códigos, mas não são a referência de ninguém.
+_UNIDADE = (r"(?:mm2|mm|cm|km|m|kvar?|kva|va|kv|mv|v|v?(?:dc|ac|cc|ca)|kwh?|mw|w|ka|mah?|ah?|p|pol(?:os?)?|bar|[km]?hz|lm|k|cv|"
+            r"hp|nm|kg|g|l|un|uni|mod|md|x|s|ms|min|h|n[aofc])")
+_N = r"\d+(?:[.,]\d+)?"
+_MEDIDA = re.compile("|".join((
+    rf"{_N}(?:[/x-]{_N})*{_UNIDADE}?(?:/{_N}{_UNIDADE}?)?",     # 16A, 24VDC, 9-13A, 230/400V, 100x100, 1/2
+    rf"\d+[xg]{_N}(?:mm2)?", r"[1-4]p\+?(?:n|t|e|pe)?",           # 3G2,5  1P+N
+    r"[bcdkz][1-9]\d{0,2}a?", r"[a-z]{1,3}\d{1,3},\d+",         # C16 (curva C)  FV2,5
+    r"m\d{1,2}(?:x\d+(?:[.,]\d+)?)?", r"ip\d\d[a-z]?", r"ik\d\d", r"pg\d{1,2}", r"nh\d{1,3}", r"dn\d+", r"vd\d\d",
+    r"rj\d\d", r"rs\d{3}", r"cat\d[a-z]?", r"pt\d{3,4}", r"usb\d?", r"led\d+", r"(?:ac|dc)-?\d{1,2}[a-z]?",
+    r"e(?:5|10|12|14|27|40)", r"gu?\d{1,2}(?:[.,]\d)?", r"b22d?", r"r7s", r"t[58]", r"mr1[16]", r"par\d\d",  # casquilhos
+    r"h0[357][a-z0-9]*(?:-[a-z]\d?)?",                          # H07V-K
+)))
+
+
+def _e_medida(palavra: str) -> bool:
+    p = sem_acentos(palavra)
+    partes = re.split(r"[.-]", p)
+    if re.fullmatch(r"[\d.-]+", p) and (len(partes) > 2 or len(partes) == 2 and len(partes[0]) + len(partes[1]) > 6):
+        return False  # "40.52.9.024.0000", "1-1415898-1": só algarismos, mas são códigos
+    return bool(_MEDIDA.fullmatch(p)) and not re.fullmatch(r"\d{5,}", p)
+
+
 def looks_like_code(q: str) -> bool:
+    """O texto é um código (do fabricante ou da loja) e mais nada? "5SY4116-7" e "XVB L0M4" são; "disjuntor 16A" e "sensor
+    M12" não: as medidas e as normas não são códigos."""
     q = q.strip()
-    return bool(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9\-./ ]{2,30}", q)) and bool(re.search(r"\d", q)) \
-        and len(q.split()) <= 2 and bool(re.search(r"[A-Za-z]", q) or len(q) >= 5)
+    return bool(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9\-.,/ ]{2,30}", q)) and codigo_no_pedido(q) == " ".join(q.split())
+
+
+def _pedacos(texto: str) -> list[str]:
+    return [w for w in (p.strip(".,;:()\"'") for p in texto.split()) if w]
+
+
+def codigo_no_pedido(texto: str) -> str | None:
+    """O código que vem escrito no pedido, tal como foi escrito ("contactor Siemens 3RT2016-1BB41" -> "3RT2016-1BB41"), ou
+    None. Pode ter espaços ("XVB L0M4", "6ES7 138-4CA00-0AA0") e pode não estar completo ("5SY4116")."""
+    palavras = _pedacos(texto)
+
+    def mistura(w: str) -> bool:  # letras e algarismos, sem ser uma medida: pedaço de um código
+        return bool(re.search(r"\d", w) and re.search(r"[A-Za-z]", w)) and w.isascii() and not _e_medida(w)
+
+    def forte(w: str) -> bool:
+        return len(code_norm(w)) >= 5 and (mistura(w) or (bool(re.fullmatch(r"[\d.-]+", w)) and not _e_medida(w)))
+
+    achados, i = [], 0
+    while i < len(palavras):
+        w, seguinte = palavras[i], palavras[i + 1] if i + 1 < len(palavras) else ""
+        if not (mistura(w) or forte(w)) or (w.isdigit() and re.fullmatch(_UNIDADE, seguinte.lower())):
+            i += 1  # "10000 m" também não é um código
+            continue
+        inicio, fim = i, i + 1
+        while fim < len(palavras):
+            w = palavras[fim]
+            seguinte = palavras[fim + 1] if fim + 1 < len(palavras) else ""
+            ate_aqui = len(code_norm("".join(palavras[inicio:fim])))
+            if mistura(w) and (ate_aqui < 5 or len(code_norm(w)) < 7):
+                fim += 1  # "6ES7 138-4CA00-0AA0"; já "5SY4116-7 5SY4110-7" são dois códigos
+            elif re.fullmatch(r"\d{2,4}", w) and mistura(seguinte):
+                fim += 1  # "6ES7 214 1AG40"
+            elif len(palavras[fim - 1]) <= 3 and re.fullmatch(r"[A-Za-z]\d{2,3}", w):
+                fim += 1  # "LC1 D25": sozinho, "D25" era uma curva D de 25 A
+            elif fim == inicio + 1 and palavras[inicio].isdigit() and re.fullmatch(r"[A-Z]{3}", w):
+                fim += 1  # "37131 CBR": o código da Efapel acaba na cor
+            else:
+                break
+        antes = palavras[inicio - 1] if inicio else ""
+        if not forte(palavras[inicio]) and re.fullmatch(r"[A-Za-z]{2,3}", antes) and (antes.isupper() or len(palavras) == 2):
+            inicio -= 1  # "XVB L0M4"
+        achados.append(" ".join(palavras[inicio:fim]))
+        i = fim
+    sozinho = len(palavras) <= 2 or (achados and len(achados[0].split()) == len(palavras))
+    achados = [c for c in achados if re.search(r"\d", c) and len(code_norm(c)) >= (3 if sozinho else 5)]
+    return max(achados, key=lambda c: len(code_norm(c)), default=None)
 
 
 def codigos_em(texto: str) -> list[str]:
     """Pedaços do pedido que podem ser um código ("autómato siemens 6ES7138-4CA00-0AA0"), dos mais compridos para os mais
     curtos. Alguns não são: servem para comparar com códigos conhecidos, nunca como resposta."""
-    palavras = [w for w in (p.strip(".,;:()\"'") for p in texto.split()) if w]
+    palavras = _pedacos(texto)
     out = []
     for n in (3, 2, 1):  # há códigos escritos com espaços ("XVB L0M4")
         for i in range(len(palavras) - n + 1):

@@ -33,22 +33,28 @@ SINONIMOS: dict[str, tuple[str, ...]] = {
     "fusivel": ("fus", "fusiveis"),
     "transformador": ("transf", "trafo"),
     "terminal": ("term",),
-    "branco": ("br", "bco"),
-    "preto": ("pr", "pto"),
-    "cinzento": ("cinz", "cz"),
+    "branco": ("branca", "br", "bco", "bc"),
+    "preto": ("preta", "pr", "pto", "pt"),
+    "cinzento": ("cinzenta", "cinza", "cinz", "cz"),
+    "vermelho": ("vermelha", "verm", "vm"),
+    "amarelo": ("amarela",),
+    "castanho": ("castanha", "cast", "ct"),
+    "azul": ("az",),
+    "verde": ("vd",),
     # corrente contínua / alternada: as lojas portuguesas escrevem "24Vcc" e "230Vca"
     "dc": ("cc",), "cc": ("dc",), "ac": ("ca",), "ca": ("ac",),
 }
 _UNIT = r"(?:mm2|mm|cm|kva|kv|kw|ka|ma|va|v|w|a|p|m|pol|bar|hz|na|nf|no|nc)"
 _JUNTA = re.compile(rf"(\d+(?:[.,]\d+)?)\s+({_UNIT})\b")
 # secção de cabos: "3G2,5", "3 x 2.5 mm2" -> "3g25" (os endereços das lojas tiram a vírgula: "3g25")
-_CONDUTOR = re.compile(r"\b(\d{1,2})\s*([xg])\s*(\d{1,3})(?:[.,](\d{1,2}))?(?:\s*mm2)?\b")
+_CONDUTOR = re.compile(r"\b(\d{1,2})\s*([xg])\s*(\d{1,3})(?:[.,](\d{1,2}))?(?:\s*mm2\b|\b|(?=(?:pt|az|br|ct|cz|vm|vd|am)\b))")
 _KV = re.compile(r"\b0[.,]?6\s*/\s*1\s*kv\b")             # "0,6/1kV" -> "061kv" (como no endereço)
 _TOKEN = re.compile(rf"\d{{1,2}}[xg]\d+\b|\d+(?:[.,]\d+)?{_UNIT}?\b|[a-z]+\d[a-z0-9]*|[a-z]{{2,}}")
 _CURVA = re.compile(r"\bcurva\s+([a-dkz])\b")          # "curva c" -> "curvac" (a letra conta)
-_TIPO = re.compile(r"\btipo\s+(ac|a|f|b|s|g)\b")         # diferencial "tipo a" -> "tipoa" (a letra conta)
+_TIPO = re.compile(r"\b(?:tipo|classe)\s+(ac|a|f|b|s|g)\b")  # diferencial "tipo a" -> "tipoa" (a letra conta)
 _CLASSE = re.compile(r"(curva|tipo)(ac|[a-dfgksz])$")
-_TENSAO = re.compile(r"(\d)\s*v\s*(dc|cc|ac|ca)\b")   # "24 vdc", "24vcc" -> "24v dc", "24v cc"
+# "24 vdc", "24vcc", "24dc" -> "24v dc", "24v cc" ("1AC" não: é uma entrada monofásica)
+_TENSAO = re.compile(r"(\d)\s*v\s*(dc|cc|ac|ca)\b|(\d\d)(dc|cc|ac|ca)\b")
 _DECIMAL = re.compile(rf"(\d+)\.(\d+)({_UNIT})?")
 # designações de cabo: "H07V-K", "h05vv f", "RV-K", "RZ1-K" -> um termo só ("h07vk"): a letra final conta
 _CABO_HAR = re.compile(r"\b([a-z]\d{2}[a-z]{1,4})[\s-]([a-z])\b")
@@ -60,10 +66,10 @@ def tokens(texto: str) -> list[str]:
     t = normalize_text(texto.replace("-", " ")).replace("+", " ")
     t = _CABO_NAC.sub(r"\1\2", _CABO_HAR.sub(r"\1\2", t))
     t = _KV.sub("061kv", t)
-    t = _CONDUTOR.sub(lambda m: f"{m[1]}{m[2]}{m[3]}{m[4] or ''}", t)
+    t = _CONDUTOR.sub(lambda m: f"{m[1]}{m[2]}{m[3]}{m[4] or ''} ", t)
     t = _CURVA.sub(r"curva\1", t)
     t = _TIPO.sub(r"tipo\1", t)
-    t = _TENSAO.sub(r"\1v \2", t)
+    t = _TENSAO.sub(lambda m: f"{m[1] or m[3]}v {m[2] or m[4]}", t)
     t = _JUNTA.sub(r"\1\2", t)
     out = []
     for w in _TOKEN.findall(t):
@@ -124,6 +130,42 @@ def pontuar(pedido_toks: list[str], prod_toks: set[str], so_endereco: bool = Tru
                                           for p in prod_toks):
             penal *= 0.5  # pediu curva C e o produto é curva D; tipo A e o produto é tipo AC
     return ganho / total * penal
+
+
+# Como começam os códigos de cada marca e como se chamam as gamas dela. Nos produtos que só se conhecem pelo endereço, é a
+# única pista da marca: "3rt2016 1bb41 contactor 24dc" não diz Siemens. Serve para ordenar o catálogo, nunca se mostra: a
+# marca que aparece nos resultados é sempre a da página do produto.
+_CODIGOS_DAS_MARCAS = {m: re.compile(p) for m, p in {
+    "siemens": r"(?:3(?:[rst][a-z]|u[afg]|v[alt]|w[alt]|n[acejpwx]|k[acdl]|l[df])|5[stuw][a-z]|6(?:e[dps]|av|gk|xv|s[eln]|fx|ag|nh|ra)"
+               r"|7(?:k[gmnt]|lf|pv|m[befhl]|ng)|8(?:g[bdfkms]|u[cds]|w[adh]|pq|mf)|4a[cmptvx]|1l[aeg])\d\w*"
+               r"|sirius|sentron|sitop|simatic|sinamics|simocode|scalance",
+    "abb": r"(?:2(?:cd|cs|cc|cm|cp|ck|cl|tl|tm)[a-z]|1s[a-z]{2}|gjl|gh[a-z]|3ax[bd]|3aua)\d\w*|mistral\d*",
+    "schneider": r"(?:a9[a-z]|lc[12][a-z]|lr[29d]|lad|lx[14]|gv[2-7]|gb2|xb[457]|zb[2456e]|atv|abl|abe7|rx[mgz]|rs[bl]\d|rm(?:17|22|35)"
+                 r"|re(?:17|22)|sr[23][abx]|hmi|tm(?:1[67]\d|2\d\d|3)|bm[xe]|140c|tsx|lv\d|mtn|nsy|ez9|r9[a-z]|m9[a-z])\w*\d\w*"
+                 r"|easy9|acti9|resi9|tesys|multi9|mureva|harmony|altivar|modicon|canalis|masterpact|powerpact|transferpact"
+                 r"|kaedra|pragma|zelio|phaseo|lexium|linergy|powerlogic|preventa",
+    "omron": r"(?:e(?:2[abegks]|3[a-z]|5[a-z]|6[a-z])|r88|c[jp][12][a-z]|cs1[a-z]|cqm1|3g3|3z4s|s8[a-z]{2}|f3s|g(?:2r|3[a-z]{2}|7[a-z]|9s)"
+             r"|h[3578][a-z]{1,2}|k[38][a-z]{2}|j7k|d4[a-z]|xw2[a-z]|xs[235][cfghmrw]|y92[a-z]|[lm]y\d)\w*",
+    "legrand": r"0\d{5}[a-z]{0,2}|4[01]\d{4}|[dtcr]x3|xl3s?|dpx3|dmx3|mosaic|valena|plexo|celiane|niloe|ekinox|drivia",
+    "finder": r"\d[0-9a-z]{2}\d{9}[a-z]*|master(?:basic|plus|input|output)",
+    "hager": r"(?:m(?:b|c|w)n|mu|mbs|cd[ac]|cfc|n[cf]n|esc|evb)\d{3}\w*|kallysta|berker|cubyko",
+    "jung": r"(?:ls\d{3}|a5[059]0|lc99\d|me\d{4})\w*", "eaton": r"(?:nzm|dil[a-z]|pkz)\w*\d\w*",
+    "carlo": r"(?:rg[chs]|rm1[acde]|ic[bs]\d|ctd|rsg[dt])\d\w*", "weidmuller": r"\d{6}0000", "bticino": r"axolute|lnow|livinglight",
+}.items()}
+_EFAPEL = re.compile(r"\d{5} (?!tom\b|int\b|com\b)[a-z]{3}\b")  # "37131 cbr": cinco algarismos e a cor
+
+
+def marca_do_codigo(nome: str) -> str:
+    """A marca que se deduz do código ou da gama que vêm no nome ("3rt2016 1bb41 contactor" -> "siemens"), ou ""."""
+    n = normalize_text(nome)
+    if _EFAPEL.match(n):
+        return "efapel"
+    palavras = re.findall(r"[a-z0-9]+", n)
+    for marca, p in _CODIGOS_DAS_MARCAS.items():
+        # o código vem à frente; as gamas podem vir em qualquer sítio
+        if palavras and p.fullmatch(palavras[0]) or any(w.isalpha() and p.fullmatch(w) for w in palavras[1:]):
+            return marca
+    return ""
 
 
 def ref_norm(ref: str | None) -> str:

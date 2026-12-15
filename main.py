@@ -5,14 +5,16 @@ Executar:  .venv\\Scripts\\python main.py
 import sys
 from pathlib import Path
 
+from PySide6.QtCore import QTimer
 from PySide6.QtGui import QIcon
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QMessageBox
 
 from app.infra.config import DATA_DIR
 from app.ui.instancia import InstanciaUnica
 
 ASSETS = Path(__file__).resolve().parent / "assets"
 ICON = ASSETS / "icon.ico"
+COPIAR_DE_QUANTO_EM_QUANTO_MS = 60 * 60 * 1000  # cópias de segurança dos projetos, com o programa aberto
 
 
 def ligacoes():
@@ -65,19 +67,32 @@ def main() -> int:
 
     # só agora: carregar a interface demora alguns segundos, e um segundo clique não precisa dela
     from app.infra import segredos
-    from app.infra.config import Config
+    from app.infra.config import abrir
     from app.dados.projeto_db import ProjectStore
     from app.ui import theme
     theme.apply(app, ASSETS)
     if ICON.exists():
         app.setWindowIcon(QIcon(str(ICON)))
-    cfg = Config.load()
+    cfg, aviso = abrir()
     segredos.abrir_token(cfg)
     store = ProjectStore()
+    avisos, repostos = store.verificar()
+    if repostos:
+        from app.sync.lan import receber_de_novo
+        receber_de_novo(repostos)
+    store.copiar()
     w = nova_janela(cfg, store)
+    relogio = QTimer(w)
+    relogio.timeout.connect(store.copiar)
+    relogio.start(COPIAR_DE_QUANTO_EM_QUANTO_MS)
     w.abrir()  # maximizada, a ocupar o ecrã todo (F11: ecrã inteiro sem barras)
     instancia.atender(w.trazer_para_a_frente)
+    avisos = ([aviso] if aviso else []) + avisos
+    if avisos:
+        QMessageBox.warning(w, "ArticLab", "\n\n".join(avisos))
     codigo = app.exec()
+    store.copiar()  # o que se gravou desde a última hora certa
+    store.close_all()
     instancia.libertar()
     return codigo
 

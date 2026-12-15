@@ -162,6 +162,8 @@ class Catalogo(Protocol):
 
     def por_referencia(self, ref: str, limite: int = ...) -> list[dict]: ...
 
+    def por_codigo(self, codigo: str, limite: int = ...) -> list[dict]: ...
+
 
 class RepositorioProjeto(Protocol):
     """Dados de um projeto."""

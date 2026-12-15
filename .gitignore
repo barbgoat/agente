@@ -6,6 +6,7 @@ __pycache__/
 
 # chaves, bases de dados e ficheiros locais (nunca no repositório)
 *.bin
+*.tmp
 *.db
 *.db-journal
 *.db-wal

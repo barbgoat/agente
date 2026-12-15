@@ -2,12 +2,17 @@
 from __future__ import annotations
 
 import json
+import logging
+import shutil
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 from ..dominio.niveis import NIVEIS, NIVEL_PADRAO
 from ..dominio.dominios_web import normalize_domain
 from ..dominio.modelos import MOTORES, Site
+from .ficheiros import gravar, ler
+
+log = logging.getLogger(__name__)
 
 
 def raiz(ficheiro: str | Path = __file__) -> Path:
@@ -83,7 +88,7 @@ class Config:
 
     @staticmethod
     def load(path: Path = CONFIG_PATH) -> "Config":
-        raw = json.loads(path.read_text(encoding="utf-8")) if Path(path).exists() else {}
+        raw = json.loads(ler(path)) if Path(path).exists() else {}
 
         def sub(cls, key):
             d = raw.get(key) or {}
@@ -113,4 +118,36 @@ class Config:
     def save(self, path: Path = CONFIG_PATH) -> None:
         dados = asdict(self)
         dados["sync"]["token"] = ""  # este ficheiro vai para o Git: o token guarda-se encriptado (segredos.py)
-        Path(path).write_text(json.dumps(dados, indent=2, ensure_ascii=False), encoding="utf-8")
+        gravar(path, json.dumps(dados, indent=2, ensure_ascii=False))
+
+
+def abrir(path: Path = CONFIG_PATH, pasta: Path = DATA_DIR) -> tuple[Config, str | None]:
+    """As definições, no arranque. Se o ficheiro estiver estragado, usa as da última vez que abriu bem, guardadas em
+    `pasta`, e devolve também um aviso para mostrar."""
+    copia, estragado = pasta / "config.anterior.json", pasta / "config.estragado.json"
+    try:
+        cfg = Config.load(path)
+    except (OSError, ValueError, TypeError, AttributeError) as e:
+        log.error("config.json ilegível: %s", type(e).__name__)
+        try:
+            cfg = Config.load(copia) if copia.exists() else None
+        except (OSError, ValueError, TypeError, AttributeError):
+            cfg = None
+        aviso = ("As definições não abriram. Estão a ser usadas as da última vez que o programa abriu bem." if cfg else
+                 "As definições não abriram e não há cópia delas. Veja os sites e os motores no menu Definições.")
+        if not isinstance(e, OSError):  # se só não se conseguiu ler, o ficheiro pode estar bom: não se mexe
+            try:
+                pasta.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(path, estragado)
+                if cfg:
+                    cfg.save(path)
+                aviso += f" O ficheiro estragado ficou em {estragado}."
+            except OSError as e2:
+                log.error("não consegui repor o config.json: %s", type(e2).__name__)
+        return cfg or Config(), aviso
+    if Path(path).exists():
+        try:
+            cfg.save(copia)
+        except OSError as e:
+            log.warning("não consegui guardar a cópia das definições: %s", type(e).__name__)
+    return cfg, None

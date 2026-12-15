@@ -2,7 +2,9 @@
 
 Aplica as regras independentemente do motor:
 - links e datasheets só dos domínios permitidos e só se estiverem na fonte citada;
-- código tem de estar escrito na fonte citada (senão: marcado "não confirmado", nunca "exato");
+- código tem de estar escrito na fonte citada, senão o resultado não aparece;
+- "exato" só quando o pedido traz o código e a referência é essa. De uma descrição, por melhor que seja, há quase sempre
+  mais do que uma peça que a cumpre: fica "provável", ou "alternativa" se alguma característica for outra;
 - referências rejeitadas nunca reaparecem;
 - no máximo N alternativas por material;
 - preço, marca e medidas da descrição têm de estar na página (confirmacao.py);
@@ -11,10 +13,12 @@ Aplica as regras independentemente do motor:
 from __future__ import annotations
 
 import re
+from collections.abc import Iterable
 
+from .caracteristicas import comparar, Comparacao
 from .confirmacao import confirmar_descricao, confirmar_marca, confirmar_preco, sem_precos
 from .modelos import NAO_ENCONTRADO, today
-from .texto import norm_ref, terms
+from .texto import codigo_no_pedido, looks_like_code, norm_ref, terms
 from .dominios_web import url_allowed
 
 CONFIANCAS = ("exato", "provável", "alternativa", NAO_ENCONTRADO)
@@ -79,6 +83,64 @@ def code_in_text(nref: str, texto: str) -> bool:
             if len(acc) >= len(nref):
                 break
     return False
+
+
+_ROTULO = re.compile(r"\b(ref(?:\.|er[êe]ncia)|c[óo]digo|gtin\d*|ean|sku|mpn)\W{0,4}([^\W\d]+)?", re.I)
+
+
+def codigo_da_pagina(codigo: str, texto: str) -> bool:
+    """O código é o deste produto: vem na página com um rótulo ("Ref. Sonepar 218905", GTIN...). Um código solto pode ser o de
+    outra peça de que a página fala, por isso de cada rótulo só conta a primeira vez."""
+    nref, vistos = norm_ref(codigo), set()
+    for m in _ROTULO.finditer(texto or ""):
+        rotulo = m[0].lower()
+        if rotulo in vistos:
+            continue
+        vistos.add(rotulo)
+        toks = [t for t in re.split(r"[\s;:,()\[\]{}|\"']+", texto[m.end(1): m.end(1) + 70]) if norm_ref(t)]
+        for i in range(min(3, len(toks))):
+            if i and not toks[i - 1].isalpha():
+                break  # entre o rótulo e o código só há palavras: "Referência do fabricante: ..."
+            if any(norm_ref("".join(toks[i:j])) == nref for j in range(i + 1, i + 5)):
+                return True
+    return False
+
+
+def variantes_do_codigo(codigo: str, textos: Iterable[str]) -> dict[str, str]:
+    """Os códigos que começam pelo que se pediu e continuam ("5SY4116" -> 5SY4116-5, 5SY4116-7...): {sem separadores: como
+    está escrito}."""
+    nref, out = norm_ref(codigo), {}
+    for texto in textos:
+        for w in re.findall(r"[A-Za-z0-9][A-Za-z0-9.\-]*[A-Za-z0-9]", re.sub(r"https?://\S+", " ", texto or "")):
+            n = norm_ref(w)
+            if n != nref and n.startswith(nref) and len(n) <= len(nref) + 10 and len(w) > len(out.get(n, "")):
+                out[n] = w
+    return out
+
+
+def _confianca(codigo: str | None, e_este: bool, variante: bool, n_variantes: int, so_codigo: bool, c: Comparacao,
+               proposta: str) -> tuple[str, str | None]:
+    """(confiança, porquê) de uma referência. proposta: a que o motor ou a semelhança lhe dão; aqui só desce, ou passa a
+    "exato" se for o código pedido."""
+    partes = []
+    if c.diferentes:
+        partes.append(f"Diferente do pedido: {'; '.join(c.diferentes)}.")
+    if c.em_falta and not e_este:
+        partes.append(f"Por confirmar: {', '.join(c.em_falta)}.")
+    if e_este:
+        conf = "provável" if c.diferentes else "exato"
+    elif variante:
+        conf = "alternativa" if n_variantes > 1 or c.diferentes else "provável"
+        partes.insert(0, f"O código {codigo} não está completo" + (": há mais do que um que começa assim." if n_variantes > 1 else "."))
+    elif so_codigo:
+        conf = "alternativa"
+        partes.insert(0, f"Não é o código pedido ({codigo}).")
+    else:
+        conf = "alternativa" if c.diferentes else "provável" if proposta == "exato" else proposta
+    return conf, " ".join(partes) or None
+
+
+_ORDEM = {c: i for i, c in enumerate(CONFIANCAS)}
 
 
 def _s(v) -> str | None:
@@ -156,6 +218,11 @@ def postprocess(raw: list[dict], *, pedido: str, quantidade, sources: list[dict]
     main_taken = False
     duvidas_nf: list[str] = []
     descartados = 0
+    textos = [s.get("texto", "") for s in sources]
+    codigo = codigo_no_pedido(pedido)
+    ncod = norm_ref(codigo or "")
+    da_loja = {i for i, t in enumerate(textos) if codigo and not sources[i].get("lista") and codigo_da_pagina(codigo, t)}
+    variantes = {} if not codigo or da_loja else variantes_do_codigo(codigo, textos)
 
     for r in raw or []:
         if not isinstance(r, dict):
@@ -197,18 +264,18 @@ def postprocess(raw: list[dict], *, pedido: str, quantidade, sources: list[dict]
             datasheet = None
         local = src.get("ref") if src and src.get("tipo") == "local" else None
 
-        if conf == "alternativa":
+        c = _confirmar(r, ref, nref, src, sources)
+        provas, nome = ((src.get("texto", ""), local.get("descricao") or "") if local else _provas(nref, src, sources))
+        e_este = bool(codigo) and (nref == ncod or (src.get("url") and any(sources[i] is src for i in da_loja)))
+        conf, porque = _confianca(codigo, e_este, nref in variantes, len(variantes), bool(da_loja) or looks_like_code(pedido),
+                                  comparar(pedido, nome or c["descricao"] or "", provas, c["marca"]), conf)
+        duvida = " ".join(x for x in (porque, duvida) if x)
+        if conf == "alternativa" or main_taken:  # só um resultado principal; os restantes são alternativas
             if n_alt >= max_alt:
                 continue
-            n_alt += 1
+            conf, n_alt = "alternativa", n_alt + 1
         else:
-            if main_taken:  # só um resultado principal; os restantes passam a alternativas
-                if n_alt >= max_alt:
-                    continue
-                conf, n_alt = "alternativa", n_alt + 1
             main_taken = True
-
-        c = _confirmar(r, ref, nref, src, sources)
         if c["retirado"]:
             duvida = " ".join(x for x in (f"Não confirmado na página, por isso retirado: {', '.join(c['retirado'])}.",
                                           duvida) if x)
@@ -222,9 +289,10 @@ def postprocess(raw: list[dict], *, pedido: str, quantidade, sources: list[dict]
             "data": c["data"],
             "datasheet": datasheet or (local or {}).get("datasheet"),
             "link": link or (local or {}).get("link"),
-            "confianca": conf, "duvida": _one_line(duvida, 240), "origem": (src or {}).get("tipo", "web"),
+            "confianca": conf, "duvida": _one_line(duvida, 300), "origem": (src or {}).get("tipo", "web"),
             "verificado": verificado, "motor": motor,
         })
+    out.sort(key=lambda r: _ORDEM[r["confianca"]])  # o resultado principal primeiro
 
     if not out:
         if descartados:
@@ -234,19 +302,27 @@ def postprocess(raw: list[dict], *, pedido: str, quantidade, sources: list[dict]
 
 
 def candidate(pedido: str, quantidade, ref: str, marca, fornecedor: str, nome: str, link: str,
-              datasheet=None, preco=None, score: float = 0.0, origem: str = "web", nota: str = "", estado: str = "") -> dict:
+              datasheet=None, preco=None, score: float = 0.0, origem: str = "web", nota: str = "", estado: str = "",
+              e_este: bool = False) -> dict:
+    """e_este: o código pedido é o deste produto (mesmo que seja o código da loja e não a referência)."""
     return {"pedido": pedido, "quantidade": quantidade, "referencia": ref, "marca": marca,
             "fornecedor": fornecedor, "descricao": (nome or "")[:160] or None, "preco": preco,
             "data": today() if preco else None, "datasheet": datasheet, "link": link, "origem": origem,
-            "verificado": True, "motor": None, "_score": score, "_nota": nota, "_estado": estado}
+            "verificado": True, "motor": None, "_score": score, "_nota": nota, "_estado": estado, "_este": e_este}
 
 
 def rank_candidates(found: list[dict], pedido: str, max_alt: int = 3, rejected: set[str] | None = None) -> list[dict]:
-    """Ordena por semelhança, tira repetidos e rejeitadas, e dá a confiança (nunca "exato" por descrição)."""
+    """Ordena (o código pedido, depois o que não contradiz o pedido, depois a semelhança), tira repetidos e rejeitadas, e dá
+    a confiança (nunca "exato" por descrição)."""
     rejected = rejected or set()
+    codigo = codigo_no_pedido(pedido)
+    ncod = norm_ref(codigo or "")
     vistos: dict[str, int] = {}
     unicos: list[dict] = []
-    for r in sorted(found, key=lambda r: -r["_score"]):
+    for r in found:
+        r["_este"] = bool(codigo) and (r.get("_este", False) or norm_ref(r["referencia"]) == ncod)
+        r["_comparacao"] = comparar(pedido, r["descricao"] or "", marca=r["marca"])
+    for r in sorted(found, key=lambda r: (not r["_este"], bool(r["_comparacao"].diferentes), -r["_score"])):
         n = norm_ref(r["referencia"])
         if n in rejected:
             continue
@@ -259,17 +335,18 @@ def rank_candidates(found: list[dict], pedido: str, max_alt: int = 3, rejected: 
         unicos.append(r)
     out = []
     n_termos = len(terms(pedido))
+    ha_este = any(r["_este"] for r in unicos)
+    variantes = {norm_ref(r["referencia"]) for r in unicos if codigo and norm_ref(r["referencia"]).startswith(ncod)} if not ha_este else set()
     for i, r in enumerate(unicos[: 1 + max_alt]):
-        score, nota = r.pop("_score"), r.pop("_nota", "")
-        if i == 0 and score > 1.0:
-            conf = "exato"  # o pedido trazia exatamente este código
-        elif i == 0 and score >= 0.75 and n_termos >= 2:  # uma palavra só ("válvula") é vaga demais
-            conf = "provável"
-        else:
-            conf = "alternativa"
-        r["confianca"] = conf
-        r["duvida"] = (f"Sem motor: {nota or 'lido da página da loja'} (semelhança com o pedido "
-                       f"{min(score, 1):.0%}). Confirme no link se é o material pedido.")
+        score, nota, este, c = r.pop("_score"), r.pop("_nota", ""), r.pop("_este"), r.pop("_comparacao")
+        # uma palavra só ("válvula") é vaga demais para ter uma resposta provável
+        proposta = "provável" if score >= 0.75 and n_termos >= 2 else "alternativa"
+        conf, porque = _confianca(codigo, este, norm_ref(r["referencia"]) in variantes, len(variantes),
+                                  ha_este or looks_like_code(pedido), c, proposta)
+        r["confianca"] = conf if i == 0 else "alternativa"
+        r["duvida"] = " ".join(x for x in (porque, (
+            f"Sem motor: {nota or 'lido da página da loja'} (semelhança com o pedido {min(score, 1):.0%}). "
+            "Confirme no link se é o material pedido.")) if x)
         r["descricao"], r["duvida"] = _com_estado(r["descricao"], r["duvida"], r.pop("_estado", ""))
         out.append(r)
     return out

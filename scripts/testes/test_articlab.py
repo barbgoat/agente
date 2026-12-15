@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import ast
 import base64
+import contextlib
 import copy
 import csv
 import gzip
@@ -17,6 +18,7 @@ import json
 import logging
 import os
 import re
+import shutil
 import sqlite3
 import subprocess
 import sys
@@ -42,10 +44,12 @@ from PySide6.QtWidgets import (QAbstractButton, QApplication, QCheckBox, QComboB
 from openpyxl import load_workbook
 
 import app.dados.catalogo_db as catalogo_mod
+import app.infra.ficheiros as ficheiros_mod
 import app.llm.openai_compat as oc
 import app.servicos.pesquisa as pesquisa_mod
 import app.sync.catalogo as atualizacao_mod
 from app.dados.catalogo_db import Catalogo, EXISTE, INEXISTENTE
+from app.dados.copias import Copias, em_bom_estado
 from app.dados.projeto_db import ProjectDB, ProjectStore
 from app.dominio import portas
 from app.dominio.confirmacao import comparar_preco, confirmar_descricao, confirmar_marca, confirmar_preco
@@ -80,7 +84,7 @@ from app.servicos.pedidos import build_drafts, items_without_price
 from app.servicos.pesquisa import Searcher
 from app.servicos.projetos import Projetos
 from app.servicos.validacao import reject, validate
-from app.sync.lan import sign, SyncService, verify
+from app.sync.lan import receber_de_novo, sign, SyncService, verify
 from app.ui.familias import (AUTOMACAO, compor, compor_livre, ELETRICO, familia, FAMILIAS, familias_dos_tipos, MARCA,
                              MAX_PESQUISAS, MEDIDAS, PNEUMATICO, REQUISITOS, total)
 from app.ui.instancia import InstanciaUnica
@@ -3602,6 +3606,342 @@ def test_robustez__brand_without_menu_categories_and_store_code_is_exact():
              texto="Reles Protecção Siemens - 3RT2936-4EA2 CONTACTOR Ref. fabricante 3RT29364EA2 Ref. Sonepar 248623")
     r = extract_without_engine([p], "248623")[0]
     assert r["referencia"] == "3RT2936-4EA2" and r["marca"] == "Siemens" and r["confianca"] == "exato"
+
+
+# ====================================================================================================================
+# COPIAS
+# Ficheiros estragados (definições e bases dos projetos) não impedem o programa de abrir; cópias de segurança.
+# ====================================================================================================================
+def test_copias__gravacao_interrompida_deixa_a_versao_anterior(tmp_path, monkeypatch):
+    f = tmp_path / "config.json"
+    ficheiros_mod.gravar(f, "versão 1")
+
+    def falha(*a):
+        raise OSError("disco cheio")
+    monkeypatch.setattr(ficheiros_mod.os, "replace", falha)
+    with pytest.raises(OSError):
+        ficheiros_mod.gravar(f, "versão 2")
+    assert f.read_text(encoding="utf-8") == "versão 1" and [x.name for x in tmp_path.iterdir()] == ["config.json"]
+
+
+def test_copias__espera_pelo_antivirus_que_tem_o_ficheiro_aberto(tmp_path, monkeypatch):
+    trocar, ocupado = os.replace, [PermissionError(), PermissionError()]
+
+    def as_vezes(a, b):
+        if ocupado:
+            raise ocupado.pop()
+        trocar(a, b)
+    monkeypatch.setattr(ficheiros_mod.os, "replace", as_vezes)
+    ficheiros_mod.gravar(tmp_path / "x", "novo")
+    ler, preso = Path.read_text, [PermissionError(), PermissionError()]
+
+    def as_vezes_le(self, *a, **k):
+        if preso:
+            raise preso.pop()
+        return ler(self, *a, **k)
+    monkeypatch.setattr(Path, "read_text", as_vezes_le)
+    assert ficheiros_mod.ler(tmp_path / "x") == "novo" and not preso and not ocupado
+
+
+@pytest.fixture
+def definicoes_no_disco(tmp_path):
+    """Definições guardadas, e já abertas uma vez com sucesso: devolve (config.json, pasta data)."""
+    f, data = tmp_path / "config.json", tmp_path / "data"
+    Config(sites=[Site("a.pt"), Site("b.pt")], nivel="high").save(f)
+    assert config.abrir(f, data)[1] is None
+    return f, data
+
+
+ESTRAGADOS = [b"", b'{"sites": [{"domain": "a.p', b"[]", b'{"sync": 3}', b'{"max_alternativas": null}', b"\xff\xfe\x00\x00",
+              b"<<<<<<< HEAD\n{}\n=======\n{}\n"]
+
+
+@pytest.mark.parametrize("conteudo", ESTRAGADOS)
+def test_copias__config_estragado_repoe_as_ultimas_definicoes_boas(definicoes_no_disco, conteudo):
+    f, data = definicoes_no_disco
+    f.write_bytes(conteudo)
+    cfg, aviso = config.abrir(f, data)
+    assert [s.domain for s in cfg.sites] == ["a.pt", "b.pt"] and cfg.nivel == "high"
+    assert "última vez" in aviso and (data / "config.estragado.json").read_bytes() == conteudo
+    cfg, aviso = config.abrir(f, data)  # ficou arranjado: no arranque seguinte já não há aviso
+    assert len(cfg.sites) == 2 and aviso is None
+
+
+@pytest.mark.parametrize("copia", [None, b"{partida"])
+def test_copias__config_estragado_sem_copia_abre_na_mesma(tmp_path, copia):
+    f = tmp_path / "config.json"
+    f.write_bytes(b'{"sites": [')
+    if copia:
+        (tmp_path / "data").mkdir()
+        (tmp_path / "data" / "config.anterior.json").write_bytes(copia)
+    cfg, aviso = config.abrir(f, tmp_path / "data")
+    assert cfg.sites == [] and "não há cópia" in aviso
+    assert f.read_bytes() == b'{"sites": ['  # pode-se ainda arranjar à mão
+
+
+def test_copias__config_que_nao_se_consegue_ler_fica_como_esta(definicoes_no_disco, monkeypatch):
+    f, data = definicoes_no_disco
+    antes, ler = f.read_bytes(), Config.load
+
+    def ocupado(caminho):
+        if caminho == f:
+            raise PermissionError("em uso")
+        return ler(caminho)
+    monkeypatch.setattr(Config, "load", staticmethod(ocupado))
+    cfg, aviso = config.abrir(f, data)
+    assert len(cfg.sites) == 2 and aviso
+    assert f.read_bytes() == antes and not (data / "config.estragado.json").exists()
+
+
+def test_copias__config_gravado_com_bom_abre(definicoes_no_disco):
+    f, data = definicoes_no_disco
+    f.write_bytes(b"\xef\xbb\xbf" + f.read_bytes())
+    cfg, aviso = config.abrir(f, data)
+    assert len(cfg.sites) == 2 and aviso is None
+
+
+def test_copias__a_copia_das_definicoes_nao_leva_o_token(tmp_path):
+    f = tmp_path / "config.json"
+    f.write_text(json.dumps({"sync": {"enabled": True, "token": TOKEN}}), encoding="utf-8")
+    config.abrir(f, tmp_path / "data")
+    copia = (tmp_path / "data" / "config.anterior.json").read_text(encoding="utf-8")
+    assert TOKEN not in copia and json.loads(copia)["sync"]["enabled"] is True
+
+
+# ---------------------------------------------------------------------- projetos
+def _zeros_no_meio(b: bytes) -> bytes:
+    return b[:4096] + b"\x00" * 4096 * 6 + b[4096 * 7:]
+
+
+DANOS = {"não é uma base": lambda b: b"lixo" * 5000, "cortada a meio": lambda b: b[:len(b) // 2],
+         "cortada a zero": lambda b: b"", "zeros no meio": _zeros_no_meio}
+
+
+def estragar(store, pid, dano) -> Path:
+    """Estraga a base como numa falha de luz, com o programa fechado."""
+    store.close_all()
+    f = store.base / pid / "projeto.db"
+    f.write_bytes(DANOS[dano](f.read_bytes()))
+    return f
+
+
+def gravar_ref(store, pid, *refs):
+    for r in refs:
+        store.db(pid).save_reference({"referencia": r, "descricao": "tubo azul", "fornecedor": "a.pt"})
+
+
+def refs_de(store, pid) -> set[str]:
+    return {r["referencia"] for r in store.db(pid).references()}
+
+
+@pytest.fixture
+def dois(store):
+    """Projetos Boa e Má, cada um com uma referência e uma rejeitada, e já com cópia."""
+    boa, ma = store.create("Boa"), store.create("Má")
+    for p, n in ((boa, "B"), (ma, "M")):
+        gravar_ref(store, p.id, f"{n}-1")
+        store.db(p.id).reject({"referencia": f"{n}-MAU"})
+    store.copiar()
+    return boa, ma
+
+
+@pytest.mark.parametrize("dano", ["não é uma base", "cortada a meio"])
+def test_copias__um_projeto_estragado_nao_esconde_os_outros(store, dois, dano):
+    boa, ma = dois
+    estragar(store, ma.id, dano)
+    assert [p.nome for p in store.list()] == ["Boa"]
+    assert [r["referencia"] for r in store.search_all("tubo azul")] == ["B-1"]
+    assert store.rejected_elsewhere("00000000") == {"BMAU": ["Boa"]}
+
+
+@pytest.mark.parametrize("dano", DANOS)
+def test_copias__projeto_estragado_e_reposto_ao_abrir(store, dois, dano):
+    boa, ma = dois
+    f = estragar(store, ma.id, dano)
+    estragado = f.read_bytes()
+    avisos, repostos = store.verificar()
+    assert repostos == [ma.id] and len(avisos) == 1 and "Má" in avisos[0] and today() in avisos[0]
+    assert [p.nome for p in store.list()] == ["Boa", "Má"]
+    assert refs_de(store, ma.id) == {"M-1"} and store.db(ma.id).rejected_set() == {"MMAU"}
+    if estragado:  # não se deita nada fora
+        assert f.with_name("projeto.estragada.db").read_bytes() == estragado
+    gravar_ref(store, ma.id, "M-2")  # e pode-se continuar a trabalhar
+    assert refs_de(store, ma.id) == {"M-1", "M-2"}
+    assert store.verificar() == ([], [])
+
+
+def test_copias__projeto_estragado_sem_copia(store, project):
+    outro = store.create("Outro")
+    f = estragar(store, project.id, "não é uma base")
+    antes = f.read_bytes()
+    avisos, repostos = store.verificar()
+    assert repostos == [] and len(avisos) == 1 and "não há cópia" in avisos[0] and str(f.parent) in avisos[0]
+    assert f.read_bytes() == antes and [p.id for p in store.list()] == [outro.id]
+
+
+def test_copias__usa_a_copia_mais_recente_que_esteja_boa(store, dois):
+    ma = dois[1]
+    (recente,) = store.copias.lista(ma.id)
+    shutil.copy(recente, recente.with_name("2020-01-01.db"))
+    recente.write_bytes(b"lixo" * 5000)
+    estragar(store, ma.id, "não é uma base")
+    avisos, repostos = store.verificar()
+    assert repostos == [ma.id] and "2020-01-01" in avisos[0] and refs_de(store, ma.id) == {"M-1"}
+
+
+def test_copias__restos_da_base_estragada_nao_estragam_a_reposta(store, dois):
+    ma = dois[1]
+    f = estragar(store, ma.id, "não é uma base")
+    Path(f"{f}-journal").write_bytes(b"resto" * 500)
+    store.verificar()
+    assert not Path(f"{f}-journal").exists() and refs_de(store, ma.id) == {"M-1"} and em_bom_estado(f)
+
+
+def test_copias__projeto_ocupado_por_outro_programa_nao_se_troca(store, dois, monkeypatch):
+    boa, ma = dois
+    intact = ProjectDB.intact
+
+    def ocupado(self):
+        if ma.id in str(self.path):
+            raise sqlite3.OperationalError("database is locked")
+        return intact(self)
+    monkeypatch.setattr(ProjectDB, "intact", ocupado)
+    gravar_ref(store, ma.id, "M-2")  # ainda não está na cópia: trocar perdia-a
+    avisos, repostos = store.verificar()
+    assert repostos == [] and "outro programa" in avisos[0]
+    assert refs_de(store, ma.id) == {"M-1", "M-2"}
+
+
+def test_copias__projeto_ainda_a_chegar_de_outro_pc_nao_da_aviso(store):
+    store.receive("0123456789abcdef")  # base criada, mas ainda sem o nome do projeto
+    assert store.verificar() == ([], [])
+    store.copiar()
+    assert store.copias.lista("0123456789abcdef") == []
+
+
+@pytest.fixture
+def dia(monkeypatch):
+    """Muda o dia de hoje das cópias: dia("2026-01-02")."""
+    return lambda d: monkeypatch.setattr("app.dados.copias.today", lambda: d)
+
+
+def test_copias__uma_por_dia_so_quando_muda_e_ficam_as_ultimas_sete(store, project, dia):
+    def dias():
+        return [f.stem for f in store.copias.lista(project.id)]
+    for n in range(1, 10):
+        dia(f"2026-01-{n:02}")
+        gravar_ref(store, project.id, f"R-{n}")
+        store.copiar()
+    assert dias() == [f"2026-01-{n:02}" for n in range(9, 2, -1)]
+    dia("2026-01-10")
+    store.copiar()  # não mudou nada: as sete que há não se gastam com versões iguais
+    assert dias()[0] == "2026-01-09"
+    gravar_ref(store, project.id, "R-10")
+    store.copiar()
+    gravar_ref(store, project.id, "R-11")
+    store.copiar()  # mais tarde, no mesmo dia: atualiza a de hoje e não toca nas outras
+    assert dias() == [f"2026-01-{n:02}" for n in range(10, 3, -1)]
+
+    def na_copia(d) -> int:
+        with contextlib.closing(sqlite3.connect(store.copias.pasta / project.id / f"{d}.db")) as c:
+            return c.execute("SELECT COUNT(*) FROM referencias").fetchone()[0]
+    assert (na_copia("2026-01-10"), na_copia("2026-01-09")) == (11, 9)
+
+
+def test_copias__uma_copia_que_falha_nao_tira_o_lugar_as_boas(store, project, dia, monkeypatch):
+    dia("2026-01-01")
+    store.copiar()
+    (boa,) = store.copias.lista(project.id)
+    gravar_ref(store, project.id, "R-1")
+    for falha in (lambda self, f: Path(f).write_bytes(b"lixo" * 5000), lambda self, f: (_ for _ in ()).throw(OSError("disco cheio"))):
+        monkeypatch.setattr(ProjectDB, "copy_to", falha)
+        dia("2026-01-02")
+        store.copiar()  # não rebenta
+        assert store.copias.lista(project.id) == [boa] and em_bom_estado(boa)
+        assert [f.name for f in boa.parent.iterdir()] == [boa.name]
+
+
+def test_copias__copiar_enquanto_se_grava(store, project):
+    erros = ao_mesmo_tempo(lambda i: gravar_ref(store, project.id, f"A-{i}"), lambda i: store.copiar(),
+                           lambda i: store.db(project.id).add_chat("utilizador", str(i)), vezes=15)
+    assert erros == []
+    store.copiar()
+    (copia,) = store.copias.lista(project.id)
+    with contextlib.closing(sqlite3.connect(copia)) as c:
+        assert c.execute("SELECT COUNT(*) FROM referencias").fetchone()[0] == 15
+
+
+def test_copias__apagar_um_projeto_deixa_uma_copia_durante_trinta_dias(store, dois):
+    boa, ma = dois
+    gravar_ref(store, ma.id, "M-2")
+    store.delete(ma.id)
+    (copia,) = store.copias.lista(ma.id)
+    with contextlib.closing(sqlite3.connect(copia)) as c:
+        assert {r[0] for r in c.execute("SELECT referencia FROM referencias")} == {"M-1", "M-2"}  # até ao último momento
+    store.copiar()
+    assert store.copias.lista(ma.id)
+    apagados = store.base / "apagados.json"
+    for atras, fica in ((29, True), (32, False)):
+        d = time.strftime("%Y-%m-%d", time.localtime(time.time() - atras * 86400))
+        apagados.write_text(json.dumps({ma.id: d}), encoding="utf-8")
+        store.copiar()
+        assert bool(store.copias.lista(ma.id)) == fica
+    assert store.copias.lista(boa.id)  # as dos projetos que existem nunca saem assim
+
+
+def test_copias__projeto_apagado_e_reposto_a_mao_fica_com_as_copias(store, dois):
+    """Como o README manda: pôr a cópia no lugar da base. Mesmo que a linha em apagados.json lá fique."""
+    ma = dois[1]
+    store.delete(ma.id)
+    store.close_all()
+    (store.base / ma.id).mkdir()
+    shutil.copy(store.copias.lista(ma.id)[0], store.base / ma.id / "projeto.db")
+    (store.base / "apagados.json").write_text(json.dumps({ma.id: "2020-01-01"}), encoding="utf-8")
+    assert store.verificar() == ([], [])
+    store.copiar()
+    assert [p.nome for p in store.list()] == ["Boa", "Má"] and refs_de(store, ma.id) == {"M-1"}
+    assert store.copias.lista(ma.id)
+
+
+@pytest.mark.parametrize("apagados", [{}, {"x": None}, {"x": "ontem"}, {"x": 5}])
+def test_copias__lista_de_apagados_estranha_nao_tira_copias(tmp_path, apagados):
+    (tmp_path / "x").mkdir()
+    Copias(tmp_path).limpar_apagados(apagados)
+    assert (tmp_path / "x").exists()
+
+
+def test_copias__projeto_reposto_recebe_o_que_falta_dos_outros_pcs(nodes):
+    a, b = nodes("A"), nodes("B")
+    p = a.store.create("Obra")
+    b.pull_from("127.0.0.1", a.port)
+    b.store.copiar()
+    gravar_ref(a.store, p.id, "DEPOIS-DA-COPIA")
+    b.pull_from("127.0.0.1", a.port)
+    assert refs_de(b.store, p.id) == {"DEPOIS-DA-COPIA"}
+    estragar(b.store, p.id, "não é uma base")
+    _, repostos = b.store.verificar()
+    assert repostos == [p.id] and refs_de(b.store, p.id) == set()
+    receber_de_novo(repostos, b.state.path)
+    b2 = SyncService(b.store, b.cfg, state_path=b.state.path, use_mdns=False)  # arranque seguinte da partilha
+    assert b2.node_id == b.node_id
+    b2.pull_from("127.0.0.1", a.port)
+    assert refs_de(b.store, p.id) == {"DEPOIS-DA-COPIA"}
+
+
+def test_copias__sem_partilha_nao_se_cria_o_estado_dela(tmp_path):
+    receber_de_novo(["0123456789abcdef"], tmp_path / "estado.json")
+    assert not (tmp_path / "estado.json").exists()
+
+
+def test_copias__um_projeto_estragado_nao_para_a_rede_local(nodes):
+    a, b = nodes("A"), nodes("B")
+    projetos = [a.store.create(f"Obra {i}") for i in range(3)]
+    b.pull_from("127.0.0.1", a.port)
+    for p in projetos:
+        gravar_ref(a.store, p.id, "NOVA-1")
+    estragar(b.store, projetos[1].id, "não é uma base")
+    b.pull_from("127.0.0.1", a.port)
+    assert [refs_de(b.store, projetos[i].id) for i in (0, 2)] == [{"NOVA-1"}] * 2
 
 
 # ====================================================================================================================

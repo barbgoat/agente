@@ -21,11 +21,15 @@ import threading
 import time
 import uuid
 from pathlib import Path
+from typing import Iterator
 
 from ..dominio import texto as embeddings
 from ..infra.config import PROJECTS_DIR
+from ..infra.ficheiros import gravar, ler
 from ..dominio.modelos import NAO_ENCONTRADO, Projeto, SYNC_TABLES, today
-from ..dominio.texto import norm_ref
+from ..dominio.regras import code_in_text
+from ..dominio.texto import looks_like_code, norm_ref
+from .copias import Copias
 
 log = logging.getLogger(__name__)
 
@@ -130,6 +134,22 @@ def _tokens(text: str) -> list[str]:
 _STOP = {"de", "do", "da", "dos", "das", "com", "para", "em", "e", "o", "a", "os", "as", "um", "uma", "x"}
 
 
+def _somar_ao_guardado(antigo: dict, novo: dict) -> tuple[float | None, str | None]:
+    """(quantidade, material pedido) de uma referência que já estava guardada e volta a ser validada. Soma-se, para nada
+    se perder; se for o mesmo pedido com a mesma quantidade, é a mesma compra validada outra vez."""
+    q0, q1 = antigo.get("quantidade"), novo.get("quantidade")
+    p0, p1 = (antigo.get("pedido_original") or "").strip(), (novo.get("pedido_original") or "").strip()
+    pedidos = [p for p in p0.split(" · ") if p]
+    mesmo = p1.lower() in [p.lower() for p in pedidos]
+    if p1 and not mesmo:
+        pedidos.append(p1)
+    if q0 is None or q1 is None or (mesmo and q0 == q1):
+        q = q0 if q1 is None else q1
+    else:
+        q = q0 + q1
+    return q, " · ".join(pedidos) or None
+
+
 def _ref_text(r: dict) -> str:
     return " ".join(str(r.get(k) or "") for k in ("referencia", "marca", "descricao", "pedido_original", "fornecedor"))
 
@@ -157,11 +177,26 @@ class ProjectDB:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.conn = sqlite3.connect(self.path, check_same_thread=False)
         self.conn.row_factory = sqlite3.Row
-        self.conn.executescript(SCHEMA)
-        self.conn.commit()
+        try:
+            self.conn.executescript(SCHEMA)
+            self.conn.commit()
+        except sqlite3.Error:
+            self.conn.close()  # senão o ficheiro ficava preso, e no Windows não se podia repor
+            raise
 
     def close(self) -> None:
         self.conn.close()
+
+    def intact(self) -> bool:
+        return self.conn.execute("PRAGMA quick_check(1)").fetchone()[0] == "ok"
+
+    def copy_to(self, ficheiro: Path) -> None:
+        """Cópia completa, com a base aberta."""
+        destino = sqlite3.connect(ficheiro)
+        try:
+            self.conn.backup(destino)
+        finally:
+            destino.close()
 
     # ---------------------------------------------------------------- projeto
     def project_info(self) -> dict | None:
@@ -177,19 +212,27 @@ class ProjectDB:
 
     # ---------------------------------------------------------------- referências
     def save_reference(self, item: dict) -> str:
-        """Grava uma referência validada. Mesma ref + mesmo fornecedor -> atualiza."""
+        """Grava uma referência validada. Mesma ref + mesmo fornecedor -> atualiza a que já lá está: as quantidades somam-se
+        e o que o resultado novo não traz (preço, datasheet...) fica como estava."""
         ref = (item.get("referencia") or "").strip()
         if not ref or ref.lower() == NAO_ENCONTRADO:
             raise ValueError("Referência vazia ou 'não encontrado' não pode ser validada")
         existing = None
-        for row in self.conn.execute("SELECT id, referencia FROM referencias WHERE IFNULL(fornecedor,'')=?",
+        for row in self.conn.execute("SELECT * FROM referencias WHERE IFNULL(fornecedor,'')=?",
                                      (item.get("fornecedor") or "",)):
             if norm_ref(row["referencia"]) == norm_ref(ref):
-                existing = row["id"]
+                existing = dict(row)
                 break
-        rid = existing or str(uuid.uuid4())
+        rid = existing["id"] if existing else str(uuid.uuid4())
         values = {f: item.get(f) for f in REF_FIELDS}
         values["referencia"] = ref
+        if existing and existing["validado"]:  # (uma que foi apagada começa do zero)
+            if not values["preco"]:
+                values["data"] = existing["data"]  # a data é a do preço
+            for f in REF_FIELDS:
+                if values[f] in (None, ""):
+                    values[f] = existing[f]
+            values["quantidade"], values["pedido_original"] = _somar_ao_guardado(existing, item)
         values["data"] = values["data"] or today()
         emb = embeddings.dumps(embeddings.embed(_ref_text(values)))
         self.conn.execute(
@@ -247,7 +290,8 @@ class ProjectDB:
         self.conn.commit()
 
     def search_local(self, text: str, limit: int = 10) -> list[dict]:
-        """Pesquisa local sem IA: FTS5 (texto) + embeddings de n-gramas (semelhança)."""
+        """Pesquisa local sem IA: FTS5 (texto) + embeddings de n-gramas (semelhança). score: 0 a 1; codigo: o texto traz o
+        código desta referência. Uma semelhança alta não garante que é a mesma peça: ver dominio/caracteristicas.py."""
         text = (text or "").strip()
         if not text:
             return []
@@ -265,12 +309,14 @@ class ProjectDB:
             except sqlite3.OperationalError:
                 pass
         scores: dict[str, float] = {}
+        com_codigo: set[str] = set()
         for row in self.conn.execute("SELECT * FROM referencias WHERE validado=1"):
             r = dict(row)
             nr = norm_ref(r["referencia"])
-            # 2) o utilizador escreveu o próprio código
-            if len(nr) >= 4 and nr in ntext:
+            # 2) o utilizador escreveu o próprio código, inteiro ("2000" numa referência não é o de "calha 2000 mm")
+            if nr and (nr == ntext or (len(nr) >= 4 and looks_like_code(r["referencia"]) and code_in_text(nr, text))):
                 scores[r["id"]] = 1.0
+                com_codigo.add(r["id"])
                 continue
             # 3) embeddings (semelhança) + cobertura dos termos pedidos
             sim = embeddings.cosine(qv, embeddings.loads(r["emb"]))
@@ -287,7 +333,7 @@ class ProjectDB:
         for rid, s in sorted(scores.items(), key=lambda x: -x[1])[:limit]:
             r = self.get_reference(rid)
             r.pop("emb", None)
-            out.append(dict(r, score=round(min(s, 1.0), 3)))
+            out.append(dict(r, score=round(min(s, 1.0), 3), codigo=rid in com_codigo))
         return out
 
     # ---------------------------------------------------------------- rejeitadas
@@ -429,25 +475,100 @@ class ProjectStore:
     """Gere as "caixas" de projeto: cada uma tem a sua pasta e base de dados.
 
     Os projetos apagados ficam anotados em apagados.json, para a rede local não os trazer de volta dos outros PCs.
+    Uma base estragada não impede de usar as outras: verificar() repõe-na com a cópia mais recente (copias.py).
     """
 
-    def __init__(self, base: Path = PROJECTS_DIR):
+    def __init__(self, base: Path = PROJECTS_DIR, copias: Path | None = None):
         self._vez = threading.RLock()
         self.base = Path(base)
         self.base.mkdir(parents=True, exist_ok=True)
         self._dbs: dict[str, ProjectDB] = {}
+        self.copias = Copias(copias or self.base.parent / "copias")
+        self._com_erro: set[str] = set()  # para o registo não repetir o mesmo erro a cada leitura
 
     @staticmethod
     def valid_id(pid: str) -> bool:
         return bool(re.fullmatch(r"[0-9a-fA-F-]{8,64}", pid or ""))
 
     def list(self) -> list[Projeto]:
+        """Os que abrem. Um estragado não esconde os outros."""
         out = []
+        for pid in self._ids():
+            try:
+                info = self.db(pid).project_info()
+            except sqlite3.Error as e:
+                self._registar_erro(pid, e)
+                continue
+            out.append(Projeto(pid, info["nome"] if info else pid, self.base / pid))
+        return sorted(out, key=lambda p: p.nome.lower())
+
+    def _ids(self) -> Iterator[str]:
         for d in self.base.iterdir():
             if d.is_dir() and self.valid_id(d.name) and (d / "projeto.db").exists():
-                info = self.db(d.name).project_info()
-                out.append(Projeto(d.name, info["nome"] if info else d.name, d))
-        return sorted(out, key=lambda p: p.nome.lower())
+                yield d.name
+
+    def _registar_erro(self, pid: str, e: Exception) -> None:
+        if pid not in self._com_erro:
+            self._com_erro.add(pid)
+            log.error("projeto %s: %s", pid, e)
+
+    # ---------------------------------------------------------------- cópias de segurança
+    def verificar(self) -> tuple[list[str], list[str]]:
+        """No arranque, antes de usar os projetos: repõe as bases estragadas com a cópia mais recente.
+        Devolve (avisos para mostrar, ids dos projetos repostos)."""
+        avisos, repostos = [], []
+        for pid in sorted(self._ids()):
+            ficheiro = self.base / pid / "projeto.db"
+            estado = self._estado(pid)
+            if estado == "bom":
+                continue
+            if estado == "ocupado":
+                avisos.append("Não consegui abrir um projeto. Se outro programa o estiver a usar, feche-o e volte a abrir o "
+                              f"ArticLab. O projeto está em {ficheiro.parent}.")
+                continue
+            db = self._dbs.pop(pid, None)
+            if db:
+                db.close()
+            try:
+                reposto = self.copias.repor(pid, ficheiro)
+            except OSError as e:
+                self._registar_erro(pid, e)
+                reposto = None
+            if reposto:
+                nome, dia = reposto
+                self._com_erro.discard(pid)
+                repostos.append(pid)
+                log.warning("projeto %s reposto com a cópia de %s", pid, dia)
+                avisos.append(f"O projeto {nome} estava estragado e foi reposto com a cópia de {dia}. Pode faltar o que "
+                              "gravou depois dela.")
+            elif estado == "estragado":  # "vazio" sem cópia é normal: ainda está a chegar de outro PC
+                avisos.append(f"Um projeto está estragado e não há cópia dele. O ficheiro continua em {ficheiro.parent}.")
+        return avisos, repostos
+
+    def _estado(self, pid: str) -> str:
+        """"bom", "vazio" (sem os dados do projeto, ex: ficheiro cortado a zero), "estragado" ou "ocupado"."""
+        try:
+            db = self._abrir(pid)  # ao abrir, o SQLite desfaz sozinho uma gravação que tenha ficado a meio
+            inteira, info = db.intact(), db.project_info()
+        except sqlite3.Error as e:
+            self._registar_erro(pid, e)
+            codigo = getattr(e, "sqlite_errorcode", 0) & 0xFF
+            return "estragado" if codigo in (sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB) else "ocupado"
+        return "estragado" if not inteira else "bom" if info else "vazio"
+
+    def copiar(self) -> None:
+        """Copia os projetos que mudaram desde a última cópia. O que correr mal fica no registo e não incomoda ninguém."""
+        for p in self.list():
+            self._copiar(p.id)
+        self.copias.limpar_apagados({pid: dia for pid, dia in self._apagados().items() if not self.exists(pid)})
+
+    def _copiar(self, pid: str) -> None:
+        try:
+            db = self.db(pid)
+            if db.project_info() and self.copias.em_falta(pid, db.path):
+                self.copias.fazer(pid, db)
+        except (OSError, LookupError, sqlite3.Error) as e:
+            log.error("cópia do projeto %s: %s", pid, type(e).__name__)
 
     def create(self, nome: str, pid: str | None = None) -> Projeto:
         pid = pid or str(uuid.uuid4())
@@ -484,7 +605,7 @@ class ProjectStore:
     def _apagados(self) -> dict[str, str]:
         """id -> data em que foi apagado."""
         try:
-            dados = json.loads((self.base / "apagados.json").read_text(encoding="utf-8"))
+            dados = json.loads(ler(self.base / "apagados.json"))
         except FileNotFoundError:
             return {}
         except (OSError, ValueError) as e:
@@ -496,15 +617,15 @@ class ProjectStore:
         return pid in self._apagados()
 
     def _anotar_apagado(self, pid: str) -> None:
-        novo = self.base / "apagados.json.tmp"
         try:
-            novo.write_text(json.dumps({**self._apagados(), pid: today()}, indent=1), encoding="utf-8")
-            novo.replace(self.base / "apagados.json")  # troca de uma vez: nunca fica meio escrito
+            gravar(self.base / "apagados.json", json.dumps({**self._apagados(), pid: today()}, indent=1))
         except OSError as e:
             log.error("não consegui anotar o projeto apagado: %s", type(e).__name__)
 
     def delete(self, pid: str) -> None:
-        """Apaga neste PC. Os outros PCs ficam com a sua cópia."""
+        """Apaga neste PC, depois de fazer uma cópia. Os outros PCs ficam com o projeto."""
+        if self.exists(pid):
+            self._copiar(pid)
         self._anotar_apagado(pid)
         db = self._dbs.pop(pid, None)
         if db:
@@ -515,8 +636,10 @@ class ProjectStore:
         """Pesquisa em todas as bases de projetos (referências validadas)."""
         results = []
         for p in self.list():
-            for r in self.db(p.id).search_local(text, limit):
-                results.append(dict(r, projeto=p.nome))
+            try:
+                results += [dict(r, projeto=p.nome) for r in self.db(p.id).search_local(text, limit)]
+            except sqlite3.Error as e:
+                self._registar_erro(p.id, e)
         results.sort(key=lambda r: -r["score"])
         return results[:limit]
 
@@ -525,7 +648,12 @@ class ProjectStore:
         out: dict[str, list[str]] = {}
         for p in self.list():
             if p.id != pid:
-                for ref in self.db(p.id).rejected_set():
+                try:
+                    refs = self.db(p.id).rejected_set()
+                except sqlite3.Error as e:
+                    self._registar_erro(p.id, e)
+                    continue
+                for ref in refs:
                     out.setdefault(ref, []).append(p.nome)
         return out
 
