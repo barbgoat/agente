@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, ContextManager, Iterator, Protocol
 
-from .modelos import EntradaCatalogo, Ficha, Produto, Projeto, Referencia, Resultado, Site
+from .modelos import EntradaCatalogo, Ficha, LinkWeb, PaginaFabricante, Produto, Projeto, Referencia, Resultado, Site
 
 
 class LLMError(Exception):
@@ -261,6 +261,13 @@ class OpcoesWeb(Protocol):
     paginas_por_site: int
 
 
+class OpcoesExa(Protocol):
+    """A pesquisa aberta na Web (Exa): ligada ou não, em que sites e quantas pesquisas por mês."""
+    ativo: bool
+    sites: list[str]
+    limite_mensal: int
+
+
 class Definicoes(Protocol):
     """As definições de que a pesquisa precisa."""
     sites: list[Site]
@@ -268,6 +275,7 @@ class Definicoes(Protocol):
     web: OpcoesWeb
     max_alternativas: int
     limiar_local: float
+    exa: OpcoesExa
 
     @property
     def allowed_domains(self) -> list[str]: ...
@@ -360,6 +368,39 @@ class PesquisaNoNavegador(Protocol):
     def endereco(self, texto: str) -> str: ...
 
 
+class ErroDescoberta(Exception):
+    """A pesquisa na Web falhou: sem chave, chave recusada, sem créditos, sem rede ou demorou demais. A mensagem é curta,
+    em português, e nunca leva a chave. contou: o pedido chegou à Exa e pode ter sido cobrado (conta para o limite)."""
+
+    def __init__(self, mensagem: str, contou: bool = False):
+        super().__init__(mensagem)
+        self.contou = contou
+
+
+class DescobertaWeb(Protocol):
+    """Pesquisa aberta na Web (Exa): só descobre links nos sites indicados; as páginas lê-as a app, com o leitor de
+    sempre (só esses sites, com o robots.txt)."""
+    nome: str
+
+    def descobrir(self, texto: str, sites: list[str], pais: str, limite_s: float) -> list[LinkWeb]:
+        """Os links que a pesquisa encontra. Lança ErroDescoberta se falhar."""
+
+    def ler_pagina(self, leitor: LeitorWeb, url: str) -> PaginaFabricante: ...
+
+
+class UsoDescoberta(Protocol):
+    """As pesquisas na Web guardadas (iguais não se pagam outra vez) e quantas se fizeram este mês, neste computador."""
+
+    def guardada(self, chave: str) -> list[LinkWeb] | None: ...
+
+    def guardar(self, chave: str, links: list[LinkWeb]) -> None: ...
+
+    def usadas(self) -> int: ...
+
+    def contar(self) -> int:
+        """Mais uma pesquisa este mês; devolve quantas vão."""
+
+
 @dataclass(frozen=True)
 class Ligacoes:
     """Implementações usadas pela pesquisa. Escolhidas num só sítio: main.py."""
@@ -370,6 +411,8 @@ class Ligacoes:
     prompts: Prompts
     metricas: Metricas = SEM_METRICAS
     navegador: PesquisaNoNavegador | None = None  # "Ver no Google" (sem ele, o botão não aparece)
+    descoberta: DescobertaWeb | None = None       # pesquisa aberta na Web (Exa); sem ela, não se procura na Web
+    uso_descoberta: UsoDescoberta | None = None   # cache e contador do mês dessa pesquisa
 
 
 class Chaves(Protocol):

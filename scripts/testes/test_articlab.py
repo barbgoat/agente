@@ -101,6 +101,19 @@ from app.ui.project_view import ABAS, ProjectView
 from app.ui.results_table import COLS, ResultsTable
 from app.ui.settings_dialog import SettingsDialog
 from main import definicoes, ligacoes, nova_janela, pasta_dos_projetos
+import app.servicos.pesquisa_web as pesquisa_web
+from app.dominio.descoberta_web import (ARTIGO, BOTAO, CATEGORIA, CHAMAR, contador_texto, DESLIGADA, em_ingles,
+                                        lingua_do_link, MENSAGEM_A_CONFIRMAR, NAO, ordenar_links, PESQUISAR_NA_MESMA,
+                                        PROCURAR_TAMBEM, quando_chamar, referencia_na_pagina, referencia_no_endereco,
+                                        SERIE, SERIE_ESCOLHA, serie_no_nome)
+from app.dominio.essenciais import o_que_falta
+from app.dominio.modelos import LinkWeb
+from app.dominio.regras import not_found
+from app.fontes.exa import Exa
+from app.fontes.fabricantes import marca_do_site, tipo_de_pagina
+from app.infra import uso_exa
+from app.infra.uso_exa import UsoExa
+from app.ui.processo import ProcessoDialog
 
 
 # ====================================================================================================================
@@ -112,10 +125,12 @@ ALLOWED = ["fornecedor1.pt", "fabricante2.com"]
 
 @pytest.fixture(autouse=True)
 def config_verdadeira_intocada(tmp_path, monkeypatch):
-    """Nenhum teste grava no config.json do programa (ex: ao mudar de nível na janela), nem lê ou grava as chaves ou as
-    fichas técnicas guardadas."""
+    """Nenhum teste grava no config.json do programa (ex: ao mudar de nível na janela), nem lê ou grava as chaves, as
+    fichas técnicas ou as pesquisas na Web guardadas."""
     monkeypatch.setattr(segredos, "DATA_DIR", tmp_path / "chaves")
     monkeypatch.setattr(cache_fichas, "PASTA", tmp_path / "fichas")
+    monkeypatch.setattr(uso_exa, "PASTA", tmp_path / "exa")  # as pesquisas na Web guardadas e o contador do mês
+    monkeypatch.delenv("EXA_API_KEY", raising=False)  # os testes nunca chamam a Exa: sem chave, nem sairia daqui
     gravar = Config.save
     monkeypatch.setattr(Config, "save", lambda self, path=tmp_path / "config.json": gravar(self, path))
 
@@ -5820,6 +5835,578 @@ def test_ui__texto_escrito_comeca_as_perguntas_do_motor(win, monkeypatch):
     v.input.setText("5SY4116-7")  # um código não precisa de perguntas: pesquisa logo
     v.send()
     assert enviados[-1] == [{"descricao": "5SY4116-7", "quantidade": None}]
+
+# ====================================================================================================================
+# EXA
+# Fase 3 (C1): pesquisa aberta na Web com a Exa, só nos sites de fabricantes da lista. A Exa e os sites são falsos:
+# os testes nunca chamam a Exa.
+# ====================================================================================================================
+CHAVE_EXA = "exa_chave-de-teste_0123456789"
+SITES_EXA = ["festo.com", "smc.eu", "fabricante3.com"]
+ENCHER = ("<p>" + "Informação técnica do fabricante, condições de utilização, pressão de funcionamento e "
+          "temperatura ambiente indicadas no catálogo. " * 4 + "</p>")
+
+
+def pagina_fabricante(titulo: str, corpo: str, jsonld: str = "") -> str:
+    ld = f'<script type="application/ld+json">{jsonld}</script>' if jsonld else ""
+    return f"<html><head><title>{titulo}</title>{ld}</head><body><main>{corpo}{ENCHER}</main></body></html>"
+
+
+FESTO_QSL = pagina_fabricante(
+    "Racor rápido em L QSL-10H | Festo PT",
+    "<h1>Racor rápido em L QSL-10H</h1><p>Número de peça 153059. Racor rápido em cotovelo para tubo com diâmetro "
+    "exterior 10 mm, rosca G1/4.</p><a href='https://www.festo.com/media/qsl_dados.pdf'>Ficha técnica</a>",
+    # o JSON-LD dos fabricantes fala às vezes de outro produto (um acessório): nunca se usa
+    '{"@context":"https://schema.org","@type":"Product","name":"Guide pin LCP45-0004 P758 RR-LT","mpn":"LCP45-0004"}')
+FESTO_DSBC = pagina_fabricante(
+    "Comprar Cilindro padronizado DSBC online | Festo PT",
+    "<h1>Cilindro padronizado DSBC</h1><p>Perfil padrão com duas ranhuras de sensor. Diâmetros de 32 a 125 mm. "
+    "Exemplo de configuração: DSBC-32-100-PPVA-N3.</p>")
+FONTE_F3 = pagina_fabricante(
+    "Fonte de alimentação FA-2405 | Fabricante3",
+    "<h1>Fonte de alimentação FA-2405</h1><p>Referência FA-2405. Entrada 230 V AC, saída 24 V DC, 5 A.</p>")
+FANTASMA = pagina_fabricante("Sensor indutivo XYZ-12345 | Fabricante3",  # o código do título não está no texto
+                             "<h1>Sensores indutivos</h1><p>Gama de sensores indutivos M12 e M18.</p>")
+SO_JS = "<html><head><title>Válvula | SMC</title></head><body><div id='app'></div></body></html>"
+
+
+def fake_fabricantes(log: list | None = None, atraso: float = 0.0) -> httpx.MockTransport:
+    """Sites de fabricantes falsos. log: endereços pedidos (o robots.txt não conta)."""
+    paginas = {
+        "/pt/pt/a/153059": FESTO_QSL, "/es/es/a/153059": FESTO_QSL,
+        "/pt/pt/p/cilindro-padronizado-id_DSBC": FESTO_DSBC,
+        "/pt-pt/produtos/valvula-js": SO_JS,
+        "/produto/fa-2405": FONTE_F3, "/produto/fantasma": FANTASMA,
+        **{f"/produto/p{i}": pagina_fabricante(f"Produto {i} | Fabricante3", "<h1>Produto</h1>") for i in range(1, 9)},
+    }
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        url, host, path = str(request.url), request.url.host, request.url.path
+        if path == "/robots.txt":
+            return httpx.Response(200, text="User-agent: *\nDisallow: /privado\n")
+        if log is not None:
+            log.append(url)
+        if host == "ftp.festo.com":
+            raise httpx.ConnectError("[SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed")
+        if path.endswith(".pdf"):
+            return httpx.Response(500, text="o PDF não se descarrega na pesquisa")
+        if path == "/pt/pt/a/999999":
+            return httpx.Response(403, text="recusado")
+        if atraso:
+            time.sleep(atraso)
+        if path in paginas:
+            return httpx.Response(200, text=paginas[path], headers={"content-type": "text/html"})
+        return httpx.Response(404, text="nada")
+    return httpx.MockTransport(handler)
+
+
+def fake_exa(respostas, pedidos: list | None = None, atraso: float = 0.0) -> httpx.MockTransport:
+    """A Exa falsa. respostas: uma lista por pesquisa (a 1.ª, a 2.ª...) de endereços, um código HTTP, ou uma exceção.
+    pedidos: recebe (corpo, cabeçalhos) de cada pesquisa."""
+    fila = list(respostas)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert str(request.url) == "https://api.exa.ai/search"
+        if pedidos is not None:
+            pedidos.append((json.loads(request.content), dict(request.headers)))
+        if atraso:
+            time.sleep(atraso)
+        r = fila.pop(0) if fila else []
+        if isinstance(r, Exception):
+            raise r
+        if isinstance(r, int):
+            return httpx.Response(r, json={"error": "simulado"})
+        return httpx.Response(200, json={"results": [{"url": u, "title": f"Página {i}"} for i, u in enumerate(r)]})
+    return httpx.MockTransport(handler)
+
+
+@pytest.fixture
+def chave_exa(monkeypatch):
+    monkeypatch.setenv("EXA_API_KEY", CHAVE_EXA)
+
+
+class Relogio:
+    def __init__(self, t: float = 1_800_000_000.0):  # 15/01/2027
+        self.t = t
+
+    def __call__(self) -> float:
+        return self.t
+
+
+def com_exa(store, project, respostas=(), pedidos=None, log=None, ativo=True, uso=None, atraso_exa=0.0,
+            atraso_paginas=0.0, limite=1000, tmp=None):
+    """Um Searcher com a pesquisa na Web ligada, a Exa falsa e os fabricantes falsos."""
+    cfg = make_cfg()
+    cfg.exa.ativo, cfg.exa.sites, cfg.exa.limite_mensal = ativo, list(SITES_EXA), limite
+    sites = fake_fabricantes(log, atraso_paginas)
+    lig = replace(ligacoes(), descoberta=Exa(fake_exa(respostas, pedidos, atraso_exa)),
+                  uso_descoberta=uso or UsoExa(tmp), novo_leitor=lambda c: WebSearcher(c, transport=sites))
+    return Searcher(cfg, store, project.id, lig, web=WebSearcher(cfg, transport=fake_site_transport()))
+
+
+def sem_resposta(pedido: str) -> ItemResult:
+    """O que as lojas deram: nada."""
+    return ItemResult(pedido=pedido, quantidade=None, resultados=[not_found(pedido, None, "Sem resultados.")])
+
+
+def linha(pedido: str, confianca: str, ref: str = "PUN-12X2-BL") -> dict:
+    return {**not_found(pedido), "referencia": ref, "confianca": confianca, "origem": "web"}
+
+
+FESTO_PT = "https://www.festo.com/pt/pt/a/153059"
+FESTO_ES = "https://www.festo.com/es/es/a/153059"
+DSBC = "https://www.festo.com/pt/pt/p/cilindro-padronizado-id_DSBC"
+
+
+# ------------------------------------------------------------------ desligada, configuração e quando se chama
+def test_exa__configuracao_desligada_por_omissao(tmp_path):
+    c = Config()
+    assert (c.exa.ativo, c.exa.sites, c.exa.limite_mensal) == (
+        False, ["festo.com", "smc.eu", "siemens.com", "telemecaniquesensors.com"], 1000)
+    real = Config.load()
+    assert real.exa.ativo is False and real.exa.limite_mensal == 1000
+    p = tmp_path / "c.json"
+    p.write_text(json.dumps({"exa": {"ativo": True, "sites": ["https://www.Festo.com/pt", "festo.com", "smc.eu"],
+                                     "limite_mensal": "500"}}), encoding="utf-8")
+    c = Config.load(p)
+    assert (c.exa.ativo, c.exa.sites, c.exa.limite_mensal) == (True, ["festo.com", "smc.eu"], 500)
+    c.save(p)
+    assert Config.load(p).exa == c.exa and CHAVE_EXA not in p.read_text(encoding="utf-8")
+    p.write_text(json.dumps({"exa": {"ativo": "sim", "limite_mensal": "muitas"}}), encoding="utf-8")
+    c = Config.load(p)  # só true liga; um limite que não é um número fica o de omissão
+    assert c.exa.ativo is False and c.exa.limite_mensal == 1000 and len(c.exa.sites) == 4
+
+
+def test_exa__desligada_nao_chama_nem_mostra_botao(store, project, chave_exa):
+    pedidos = []
+    s = com_exa(store, project, [[FESTO_PT]], pedidos, ativo=False)
+    res = sem_resposta("racor cotovelo 10mm")
+    s._na_web(res)
+    assert pedidos == [] and res.web == {} and "exa" not in res.processo
+    r = s.procurar_na_web("racor cotovelo 10mm")
+    assert pedidos == [] and r.avisos == [DESLIGADA] and r.resultados == []
+
+
+@pytest.mark.parametrize("niveis, esperado", [
+    ([NAO_ENCONTRADO], CHAMAR), (["alternativa", OPCAO], CHAMAR), ([A_CONFIRMAR, "alternativa"], BOTAO),
+    (["provável", A_CONFIRMAR], NAO), (["exato"], NAO)])
+def test_exa__quando_se_chama(niveis, esperado):
+    assert quando_chamar([linha("x", n) for n in niveis]) == esperado
+
+
+@pytest.mark.parametrize("nivel, botao", [("exato", None), ("provável", None), (A_CONFIRMAR, PROCURAR_TAMBEM)])
+def test_exa__com_resposta_das_lojas_nao_se_gasta_nenhuma(store, project, chave_exa, nivel, botao):
+    pedidos = []
+    s = com_exa(store, project, [[FESTO_PT]], pedidos)
+    res = ItemResult("racor cotovelo 10mm", None, resultados=[linha("racor cotovelo 10mm", nivel)])
+    s._na_web(res)
+    assert pedidos == [] and res.web.get("botao") == botao and len(res.resultados) == 1
+    if botao:  # "Procurar também na web": só com o clique, e conta para o limite
+        assert res.web["mensagem"] == MENSAGEM_A_CONFIRMAR
+        r = s.procurar_na_web(res.pedido, None, {norm_ref("PUN-12X2-BL")})
+        assert len(pedidos) == 1 and r.resultados[0]["referencia"] == "QSL-10H"
+        assert r.web["contador"] == "Exa: 1 de 1000 este mês, neste computador."
+
+
+def test_exa__sem_sites_na_lista_nao_chama(store, project, chave_exa):
+    pedidos = []
+    s = com_exa(store, project, [[FESTO_PT]], pedidos)
+    s.cfg.exa.sites = []
+    res = sem_resposta("racor cotovelo 10mm")
+    s._na_web(res)
+    assert pedidos == [] and any("não há sites na lista" in a for a in res.avisos)
+
+
+# ------------------------------------------------------------------ pedido vago
+def test_exa__pedido_vago_diz_o_que_falta_e_nao_gasta(store, project, chave_exa):
+    pedidos = []
+    s = com_exa(store, project, [[FESTO_PT]], pedidos)
+    res = sem_resposta("racor 12mm")
+    s._na_web(res)
+    assert pedidos == [] and res.resultados[0]["confianca"] == NAO_ENCONTRADO
+    assert res.web == {"botao": PESQUISAR_NA_MESMA, "mensagem": "Pesquisa na Web não feita: falta indicar a forma (reto, "
+                       "cotovelo, T). Convém indicar a rosca (ex.: G1/4). Não se gastou nenhuma pesquisa."}
+    r = s.procurar_na_web("racor 12mm")  # "Pesquisar na mesma"
+    assert len(pedidos) == 1 and r.resultados
+
+
+@pytest.mark.parametrize("pedido, falta", [
+    ("racor 12mm", "a forma"), ("racor cotovelo", "a medida do tubo"), ("racor cotovelo 10mm", None),
+    ("racor reto G1/4", None),
+    ("fonte de alimentação 230V", "a tensão de saída"), ("fonte 24V DC", "a corrente ou a potência"),
+    ("fonte 24V 5A", None), ("fonte 24 V DC 120 W", None),
+    ("eletroválvula 5/2", "a tensão da bobina"), ("eletroválvula 24V DC", "a rosca (ex.: G1/4) ou as vias"),
+    ("eletroválvula 24V DC G1/4", None), ("electroválvula 230V 5/2", None),
+    ("tubo pneumático", "o diâmetro exterior"), ("tubo PU 8mm", None),
+    ("sensor M12 PNP", "o tipo"), ("sensor indutivo", None),
+    ("cilindro pneumático", "o diâmetro"), ("cilindro 32x100", None), ("cilindro diâmetro 32 curso 100", None),
+    ("interruptor inversor", "aparelhagem de parede"), ("interruptor inversor de escada", None),
+    ("comutador inversor rede gerador 40A", None),
+    ("disjuntor 16A", None),  # material sem mínimos: nunca bloqueia
+])
+def test_exa__minimos_de_cada_material(pedido, falta):
+    f = o_que_falta(pedido)
+    faltas = " ".join(f.falta) if f else ""
+    assert (falta in faltas) if falta else faltas == ""
+
+
+@pytest.mark.parametrize("pedido", ["racor QSL-10H", "racor QS", "cilindro DSBC", "fonte 6EP1336-3BA10"])
+def test_exa__codigo_ou_serie_nunca_bloqueia(pedido):
+    assert o_que_falta(pedido) is None
+
+
+# ------------------------------------------------------------------ o que vai para a Exa
+def test_exa__para_a_exa_vai_so_o_material(store, project, chave_exa):
+    pedidos = []
+    s = com_exa(store, project, [[FESTO_PT]], pedidos)
+    s._na_web(sem_resposta("racor cotovelo 10mm"))
+    corpo, cabecalhos = pedidos[0]
+    assert corpo == {"query": "racor cotovelo 10mm", "includeDomains": SITES_EXA, "numResults": 10, "userLocation": "PT"}
+    assert cabecalhos["x-api-key"] == CHAVE_EXA
+    assert project.nome not in json.dumps(corpo, ensure_ascii=False)
+
+
+def test_exa__a_chave_nunca_aparece(store, project, chave_exa, caplog, tmp_path):
+    caplog.set_level(logging.DEBUG)
+    s = com_exa(store, project, [401, [FESTO_PT]], tmp=tmp_path / "exa")
+    feitas = []
+    for pedido in ("racor cotovelo 10mm", "racor cotovelo 12mm"):
+        res = sem_resposta(pedido)
+        s._na_web(res)
+        feitas.append([res.avisos, res.processo, res.resultados, res.web])
+    tudo = caplog.text + json.dumps(feitas, ensure_ascii=False, default=str)
+    tudo += "".join(f.read_text(encoding="utf-8") for f in (tmp_path / "exa").glob("*"))
+    assert "a chave foi recusada (HTTP 401)" in tudo and CHAVE_EXA not in tudo
+
+
+# ------------------------------------------------------------------ páginas de fabricantes
+def test_exa__a_referencia_esta_escrita_na_pagina_e_diz_de_onde_veio(store, project, chave_exa):
+    log, pedidos = [], []
+    s = com_exa(store, project, [[FESTO_ES, FESTO_PT, "https://www.festo.com/media/catalogo.pdf"]], pedidos, log)
+    res = sem_resposta("racor cotovelo 10mm")
+    s._na_web(res)
+    [r] = res.resultados  # o "não encontrado" das lojas deixou de o ser
+    assert (r["referencia"], r["marca"], r["fornecedor"], r["origem"], r["link"]) == (
+        "QSL-10H", "Festo", "Exa · festo.com", "exa", FESTO_PT)
+    assert r["confianca"] == "provável" and "encontrada pela Exa" in r["duvida"]
+    assert r["datasheet"] == "https://www.festo.com/media/qsl_dados.pdf"
+    assert "LCP45" not in json.dumps(res.resultados)  # o JSON-LD de outro produto não conta
+    # a página em português primeiro; deu "provável", por isso não se abriu mais nenhuma (a espanhola é a mesma)
+    assert log == [FESTO_PT] and len(pedidos) == 1
+    assert any("Parou aqui" in x for x in res.processo["exa"])
+
+
+@pytest.mark.parametrize("nome, texto, url, ref", [
+    ("Racor rápido em L QSL-10H", "QSL-10H para tubo 10 mm", "", "QSL-10H"),
+    ("Racor rápido QS-12", "Racor QS-12, peça 153035", "", "QS-12"),
+    ("Cilindro normalizado ISO 15552", "Cilindro ISO 15552 com amortecimento", "", None),
+    ("Sensor indutivo XYZ-12345", "Gama de sensores indutivos", "", None),  # o código do nome não está no texto
+    ("", "SITOP 6EP1336-3BA10 fonte 24 V",
+     "https://mall.industry.siemens.com/goos/mmpdata.ashx?MLFB1=6EP1336-3BA10&lang=pt", "6EP1336-3BA10"),
+    ("Capacitive sensor", "XT218A1PCM12 capacitive",
+     "https://telemecaniquesensors.com/global/en/product/reference/XT218A1PCM12", "XT218A1PCM12"),
+    ("Racor", "sem código nenhum", "https://www.festo.com/pt/pt/a/153059", None),
+])
+def test_exa__referencia_so_se_estiver_escrita_na_pagina(nome, texto, url, ref):
+    assert (referencia_na_pagina(nome, texto) or (referencia_no_endereco(url, texto) if url else None)) == ref
+
+
+@pytest.mark.parametrize("url, tipo, marca", [
+    ("https://www.festo.com/pt/pt/a/153059", ARTIGO, "Festo"),
+    ("https://www.festo.com/pt/pt/p/cilindro-padronizado-id_DSBC", SERIE, "Festo"),
+    ("https://www.festo.com/pt/pt/c/produtos/tubos-id_pim314", CATEGORIA, "Festo"),
+    ("https://www.smc.eu/es-es/productos/codo-articulado-l%7E30173%7Ecfg", SERIE, "SMC"),
+    ("https://www.smc.eu/es-es/productos/racores%7E21033%7Enav", CATEGORIA, "SMC"),
+    ("https://telemecaniquesensors.com/global/en/product/reference/XT218A1PCM12", ARTIGO, "Telemecanique Sensors"),
+    ("https://media.festo.com/media/2923_documentation.pdf", "", "Festo"),
+    ("https://outro.com/p/x-id_y", "", None),
+])
+def test_exa__tipo_de_pagina_pelo_endereco(url, tipo, marca):
+    assert (tipo_de_pagina(url), marca_do_site(url)) == (tipo, marca)
+
+
+@pytest.mark.parametrize("nome, marca, serie", [
+    ("Cilindro padronizado DSBC", "Festo", "DSBC"), ("On/off valve MS4-EE", "Festo", "MS4-EE"),
+    ("Codo articulado - L", "SMC", None), ("Cilindro ISO DSBG", "Festo", "DSBG"), ("Racor FESTO", "Festo", None)])
+def test_exa__nome_da_serie(nome, marca, serie):
+    assert serie_no_nome(nome, marca) == serie
+
+
+def test_exa__pagina_de_serie_e_opcao_sem_referencia(store, project, chave_exa):
+    pedidos = []
+    s = com_exa(store, project, [[DSBC], [FESTO_PT]], pedidos)
+    res = sem_resposta("cilindro diâmetro 32 curso 100")
+    s._na_web(res)
+    [r] = res.resultados
+    assert (r["confianca"], r["referencia"], r["duvida"], r["descricao"]) == (
+        OPCAO, "", SERIE_ESCOLHA, "Cilindro padronizado DSBC")
+    assert not can_validate(r) and "DSBC-32-100-PPVA-N3" not in json.dumps(res.resultados)  # nunca se monta o código
+    assert len(pedidos) == 1 and res.n_opcoes == 1  # a série chegou: não se pesquisa em inglês
+
+
+@pytest.mark.parametrize("url, motivo", [
+    ("https://www.smc.eu/pt-pt/produtos/valvula-js", "o site só mostra o conteúdo com JavaScript"),
+    ("https://www.smc.eu/privado/valvula", "robots.txt"),
+    ("https://www.festo.com/pt/pt/a/999999", "HTTP 403"),
+    ("https://ftp.festo.com/public/qsl.html", "certificado de segurança"),
+])
+def test_exa__pagina_que_nao_se_le_fica_so_com_o_link(store, project, chave_exa, url, motivo):
+    log = []
+    s = com_exa(store, project, [[url], []], log=log)
+    res = sem_resposta("racor cotovelo 10mm")
+    s._na_web(res)
+    [r] = res.resultados
+    assert (r["confianca"], r["referencia"], r["link"], r["origem"]) == (OPCAO, "", url, "exa") and not can_validate(r)
+    assert motivo in r["duvida"] and any(motivo in a and "só com o link" in a for a in res.avisos)
+    assert "/privado/" not in " ".join(log)  # o robots.txt não deixa: nem se pede
+
+
+def test_exa__pdf_mostra_se_so_o_link_e_nao_se_descarrega(store, project, chave_exa):
+    log = []
+    pdf = "https://www.festo.com/media/catalogo.pdf"
+    s = com_exa(store, project, [[pdf], []], log=log)
+    res = sem_resposta("racor cotovelo 10mm")
+    s._na_web(res)
+    [r] = res.resultados
+    assert (r["confianca"], r["referencia"], r["link"]) == (OPCAO, "", pdf) and "PDF" in r["duvida"]
+    assert pdf not in log
+
+
+def test_exa__codigo_no_titulo_que_nao_esta_no_texto_nao_conta(store, project, chave_exa):
+    s = com_exa(store, project, [["https://fabricante3.com/produto/fantasma"], []])
+    res = sem_resposta("sensor indutivo M12")
+    s._na_web(res)
+    [r] = res.resultados
+    assert (r["confianca"], r["referencia"]) == (OPCAO, "") and "não mostra uma referência" in r["duvida"]
+
+
+def test_exa__no_maximo_4_paginas_por_pesquisa(store, project, chave_exa):
+    log = []
+    s = com_exa(store, project, [[f"https://fabricante3.com/produto/p{i}" for i in range(1, 8)], []], log=log)
+    res = sem_resposta("racor cotovelo 10mm")
+    s._na_web(res)
+    assert log == [f"https://fabricante3.com/produto/p{i}" for i in range(1, 5)] and len(res.resultados) == 4
+
+
+def test_exa__referencias_ja_nas_lojas_ou_rejeitadas_nao_se_repetem(store, project, chave_exa):
+    s = com_exa(store, project, [[FESTO_PT], []])
+    res = ItemResult("racor cotovelo 10mm", None, resultados=[linha("racor cotovelo 10mm", "alternativa", "QSL-10H")])
+    s._na_web(res)
+    assert [r["origem"] for r in res.resultados if r["referencia"] == "QSL-10H"] == ["web"]
+    assert any("já está nos resultados" in x for x in res.processo["exa"])
+    store.db(project.id).reject({**linha("racor cotovelo 10mm", "provável", "QSL-10H"), "fornecedor": "Exa · festo.com"})
+    res = sem_resposta("racor cotovelo 10mm")
+    com_exa(store, project, [[FESTO_PT], []])._na_web(res)
+    assert "QSL-10H" not in [r["referencia"] for r in res.resultados]
+
+
+def test_exa__ficha_tecnica_do_fabricante_confirma_medidas(store, project, chave_exa):
+    ficha = "https://www.festo.com/media/qsl_dados.pdf"
+    cache_fichas.guardar_ficha(ficha, ["QSL-10H Racor. Pressão de funcionamento 10 bar. Tubo 10 mm."])
+    s = com_exa(store, project, [[FESTO_PT]])
+    res = sem_resposta("racor cotovelo 10mm 10 bar")  # a página não diz a pressão; a ficha diz
+    s._na_web(res)
+    r = res.resultados[0]
+    assert r["referencia"] == "QSL-10H" and r["confianca"] == "provável"
+    assert ["pressão", "10 bar"] == r["medidas"][-1][:2] and r["medidas"][-1][3] == CONFERE
+    assert "ficha técnica" in r["medidas"][-1][2] and "QSL-10H: ficha técnica lida" in res.processo["fichas"][0]
+
+
+def test_exa__nada_entra_nas_validadas_sem_guardar(store, project, chave_exa):
+    s = com_exa(store, project, [[FESTO_PT]])
+    res = sem_resposta("racor cotovelo 10mm")
+    s._na_web(res)
+    db = store.db(project.id)
+    assert db.references() == []
+    validate(db, res.resultados[0])
+    assert [r["referencia"] for r in db.references()] == ["QSL-10H"]
+
+
+# ------------------------------------------------------------------ línguas
+def test_exa__em_ingles_so_se_o_portugues_nao_der_nada(store, project, chave_exa):
+    pedidos = []
+    s = com_exa(store, project, [[], [FESTO_PT]], pedidos)
+    res = sem_resposta("racor cotovelo 10mm")
+    s._na_web(res)
+    assert [p[0]["query"] for p in pedidos] == ["racor cotovelo 10mm", "fitting elbow 10mm"]
+    assert res.resultados[0]["referencia"] == "QSL-10H"
+
+
+def test_exa__no_maximo_2_pesquisas_por_pedido(store, project, chave_exa):
+    pedidos = []
+    s = com_exa(store, project, [[], [], [FESTO_PT]], pedidos)
+    res = sem_resposta("racor cotovelo 10mm")
+    s._na_web(res)
+    assert len(pedidos) == 2 and res.resultados[0]["confianca"] == NAO_ENCONTRADO
+    assert "Exa: não encontrou nos sites da lista páginas que sirvam para este pedido." in res.avisos
+
+
+@pytest.mark.parametrize("url, lingua", [
+    ("https://www.festo.com/pt/pt/a/153059", "pt"), ("https://www.festo.com/us/en/a/529537", "en"),
+    ("https://www.festo.com/ar/es/a/190658", "es"), ("https://www.smc.eu/pt-pt/produtos/x~1~cfg", "pt"),
+    ("https://telemecaniquesensors.com/global/en/product/reference/XT218A1PCM12", "en"),
+    ("https://mall.industry.siemens.com/goos/mmpdata.ashx?MLFB1=6EP1336-3BA10&lang=pt", "pt"),
+    ("https://ftp.festo.com/public/DSBG_EN.PDF", "en"), ("https://media.festo.com/media/2923_documentation.pdf", ""),
+])
+def test_exa__lingua_da_pagina_pelo_endereco(url, lingua):
+    assert lingua_do_link(url) == lingua
+
+
+def test_exa__portugues_e_ingles_primeiro_e_o_mesmo_artigo_uma_vez():
+    links = [LinkWeb(u) for u in ("https://www.festo.com/ar/es/a/1", "https://media.festo.com/x.pdf",
+                                  "https://www.festo.com/us/en/a/2", "https://www.festo.com/pt/pt/a/2",
+                                  "https://www.festo.com/pt/pt/a/1")]
+    assert [x.url for x in ordenar_links(links)] == [
+        "https://www.festo.com/pt/pt/a/2", "https://www.festo.com/pt/pt/a/1", "https://media.festo.com/x.pdf"]
+
+
+@pytest.mark.parametrize("pedido, ingles", [
+    ("cilindro pneumático Festo, diâmetro 32, curso 100", "pneumatic cylinder festo, diameter 32, stroke 100"),
+    ("racor cotovelo 10mm", "fitting elbow 10mm"),
+    ("fonte de alimentação 24V DC 5A", "power supply 24v dc 5a"),
+    ("racor reto 8mm com 5 A", "fitting straight 8mm with 5 a"),  # o "a" fica: pode ser ampere
+    ("QSL-10H", None),  # nada a traduzir: não se gasta outra pesquisa
+])
+def test_exa__pedido_em_ingles(pedido, ingles):
+    assert em_ingles(pedido) == ingles
+
+
+# ------------------------------------------------------------------ guardadas 7 dias e limite do mês
+def test_exa__pesquisa_igual_nao_se_paga_durante_7_dias(store, project, chave_exa, tmp_path):
+    relogio = Relogio()
+    uso = UsoExa(tmp_path / "exa", relogio)
+    pedidos = []
+    s = com_exa(store, project, [[FESTO_PT], [FESTO_PT]], pedidos, uso=uso)
+    for dias in (0, 6):
+        relogio.t += dias * 86400
+        res = sem_resposta("racor cotovelo 10mm")
+        s._na_web(res)
+        assert res.resultados[0]["referencia"] == "QSL-10H"
+    assert len(pedidos) == 1 and uso.usadas() == 1
+    assert any("não se pagou outra vez" in x for x in res.processo["exa"])
+    relogio.t += 2 * 86400  # 8 dias depois da primeira
+    s._na_web(sem_resposta("racor cotovelo 10mm"))
+    assert len(pedidos) == 2 and uso.usadas() == 2
+
+
+def test_exa__limite_do_mes_neste_computador(store, project, chave_exa, tmp_path):
+    relogio = Relogio()
+    uso = UsoExa(tmp_path / "exa", relogio)
+    (tmp_path / "exa").mkdir()
+    (tmp_path / "exa" / "uso.json").write_text("estragado", encoding="utf-8")
+    assert uso.usadas() == 0  # um ficheiro estragado não impede a pesquisa
+    uso.contar()
+    uso.contar()
+    pedidos = []
+    s = com_exa(store, project, [[FESTO_PT]], pedidos, uso=uso, limite=2)
+    res = sem_resposta("racor cotovelo 10mm")
+    s._na_web(res)
+    assert pedidos == [] and res.resultados[0]["confianca"] == NAO_ENCONTRADO
+    assert "Exa: chegou ao limite do mês (2 de 2, neste computador). A pesquisa continuou sem a Exa." in res.avisos
+    assert res.web["contador"] == contador_texto(2, 2) == "Exa: 2 de 2 este mês, neste computador."
+    relogio.t += 31 * 86400  # no mês seguinte conta-se de novo
+    assert uso.usadas() == 0
+    s._na_web(sem_resposta("racor cotovelo 10mm"))
+    assert len(pedidos) == 1 and uso.usadas() == 1
+
+
+# ------------------------------------------------------------------ falhas
+@pytest.mark.parametrize("resposta, motivo, contou", [
+    (401, "a chave foi recusada (HTTP 401)", False),
+    (402, "sem créditos (HTTP 402)", False),
+    (httpx.ConnectError("sem rede"), "sem ligação", False),
+    (httpx.ReadTimeout("lenta"), "não respondeu em 8 s", True),  # chegou à Exa: pode ter sido cobrada
+])
+def test_exa__falhas_avisam_e_a_pesquisa_continua(store, project, chave_exa, resposta, motivo, contou):
+    pedidos = []
+    s = com_exa(store, project, [resposta, [FESTO_PT]], pedidos)
+    res = sem_resposta("racor cotovelo 10mm")
+    s._na_web(res)
+    assert len(pedidos) == 1  # a segunda falhava da mesma forma
+    assert res.resultados[0]["confianca"] == NAO_ENCONTRADO  # fica o que as lojas deram
+    assert [a for a in res.avisos if a.startswith("Exa: ") and motivo in a and "continuou sem a Exa" in a]
+    assert s.lig.uso_descoberta.usadas() == (1 if contou else 0)
+
+
+def test_exa__sem_chave_nao_chama(store, project):
+    pedidos = []
+    s = com_exa(store, project, [[FESTO_PT]], pedidos)
+    res = sem_resposta("racor cotovelo 10mm")
+    s._na_web(res)
+    assert pedidos == [] and "Exa: falta a chave (variável EXA_API_KEY). A pesquisa continuou sem a Exa." in res.avisos
+
+
+def test_exa__mais_de_8_s_nao_se_espera(store, project, chave_exa, monkeypatch):
+    monkeypatch.setattr(pesquisa_web, "LIMITE_EXA_S", 0.2)
+    s = com_exa(store, project, [[FESTO_PT]], atraso_exa=1.5)
+    res = sem_resposta("racor cotovelo 10mm")
+    t0 = time.perf_counter()
+    s._na_web(res)
+    assert time.perf_counter() - t0 < 1.2
+    assert any("não respondeu em 0.2 s" in a for a in res.avisos) and res.resultados[0]["confianca"] == NAO_ENCONTRADO
+
+
+def test_exa__no_maximo_20_s_por_pedido(store, project, chave_exa, monkeypatch):
+    monkeypatch.setattr(pesquisa_web, "LIMITE_TOTAL_S", 1.5)
+    log = []
+    s = com_exa(store, project, [[f"https://fabricante3.com/produto/p{i}" for i in range(1, 5)]], log=log,
+                atraso_paginas=0.6)
+    res = sem_resposta("racor cotovelo 10mm")
+    t0 = time.perf_counter()
+    s._na_web(res)
+    assert time.perf_counter() - t0 < 3 and len(log) < 4
+    assert any("passaram 1.5 s" in a for a in res.avisos)
+
+
+# ------------------------------------------------------------------ interface
+def test_exa__tabela_linhas_da_web(qapp):
+    t = ResultsTable()
+    da_web = {**linha("racor cotovelo 10mm", OPCAO, ""), "origem": "exa", "link": DSBC, "duvida": SERIE_ESCOLHA}
+    da_loja = {**linha("racor cotovelo 10mm", OPCAO, ""), "origem": "catalogo", "link": "https://www.fornecedor1.pt/p/x"}
+    t.add_results([da_web, da_loja])
+    assert t._por_ler(t.rows) == [da_loja]  # numa página de fabricante não se "lê a referência na loja"
+    assert t.table.item(0, 1).toolTip() == SERIE_ESCOLHA
+    assert not t.table.item(0, 0).flags() & Qt.ItemIsUserCheckable  # sem referência não se guarda
+    t.remover([da_web])
+    assert t.rows == [da_loja] and t.table.rowCount() == 1
+
+
+def test_exa__botoes_na_janela(win, store, chave_exa, tmp_path, monkeypatch):
+    v = win.vista()
+    v.cfg.exa.ativo, v.cfg.exa.sites = True, list(SITES_EXA)
+    pedidos = []
+    sites = fake_fabricantes()
+
+    def searcher(self, wk):
+        lig = replace(ligacoes(), descoberta=Exa(fake_exa([[FESTO_PT]], pedidos)), uso_descoberta=UsoExa(tmp_path / "exa"),
+                      novo_leitor=lambda c: WebSearcher(c, transport=sites))
+        return Searcher(self.cfg, self.store, self.project.id, lig, web=WebSearcher(self.cfg, transport=fake_site_transport()),
+                        progress=wk.progress.emit)
+    monkeypatch.setattr(ProjectView, "_searcher", searcher)
+    for pedido in ("racor 12mm", "racor 14mm"):
+        res = sem_resposta(pedido)
+        res.web = {"botao": PESQUISAR_NA_MESMA, "mensagem": f"{pedido}: falta indicar a forma."}
+        v._show_item([res])
+    assert not v.barra_web.isHidden() and v.b_web.text().strip() == "Procurar na web (2)"
+    assert "2 materiais" in v.texto_web.text() and "até 4 pesquisas" in v.texto_web.text()
+    v.clear_results()
+    assert v.barra_web.isHidden()
+
+    res = sem_resposta("racor 12mm")
+    res.web = {"botao": PESQUISAR_NA_MESMA, "mensagem": "racor 12mm: falta indicar a forma."}
+    v._show_item([res])
+    assert v.texto_web.text() == "racor 12mm: falta indicar a forma." and v.b_web.text().strip() == PESQUISAR_NA_MESMA
+    assert pedidos == [] and "racor 12mm: falta indicar a forma." in v.chat.toPlainText()
+    v.b_web.click()
+    wait(v)
+    assert len(pedidos) == 1 and v.barra_web.isHidden()
+    refs = [(r["referencia"], r["fornecedor"]) for r in v.t_main.rows if r["pedido"] == "racor 12mm"]
+    assert refs == [("QSL-10H", "Exa · festo.com")]  # o "não encontrado" saiu
+    assert "Exa: 1 de 1000 este mês, neste computador." in v.chat.toPlainText()
+    assert store.db(v.project.id).references() == []  # só com "Guardar marcadas"
+    d = ProcessoDialog(v.t_main.rows[0], v.t_main.rows[0]["processo"], v)
+    assert any("Pesquisa na Web (Exa):" in lb.text() for lb in d.findChildren(QLabel))
+
 
 if __name__ == "__main__":
     sys.exit(pytest.main(["-q", __file__, *sys.argv[1:]]))

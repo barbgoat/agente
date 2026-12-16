@@ -24,8 +24,11 @@ from dataclasses import dataclass, field
 from typing import Callable
 
 from ..dominio.confirmacao import comparar_preco
+from ..dominio.descoberta_web import (BOTAO, DESLIGADA, MENSAGEM_A_CONFIRMAR, mensagem_do_vago, NAO, PESQUISAR_NA_MESMA,
+                                      PROCURAR_TAMBEM, quando_chamar)
+from ..dominio.essenciais import o_que_falta
 from ..dominio.dominios_web import matching_domain
-from ..dominio.modelos import NAO_ENCONTRADO, OPCAO, Site, today
+from ..dominio.modelos import NAO_ENCONTRADO, OPCAO, ORDEM_CONFIANCAS, Site, today
 from ..dominio.caracteristicas import comparar, CONFERE, entender, palavras_em_falta, POR_CONFIRMAR
 from ..dominio.fichas import aplicar_ficha, confirmar_na_ficha
 from ..dominio.texto import as_written, code_norm, codigo_no_pedido, codigos_em, looks_like_code, norm_ref, terms
@@ -35,6 +38,7 @@ from ..dominio.regras import (candidate, code_in_text, com_processo, decidir, EX
 from ..dominio.portas import (Catalogo, Definicoes, Image, LeitorWeb, Ligacoes, LLMError, MetricaPesquisa, Motor,
                               Pagina, Repositorio)
 from ..dominio.niveis import NIVEIS, PAGINAS_EM_PARALELO
+from .pesquisa_web import PesquisaWeb, ResultadoWeb
 
 log = logging.getLogger("articlab.pesquisa")
 
@@ -74,6 +78,9 @@ class ItemResult:
     n_opcoes: int = 0  # quantos produtos dos sites correspondem ao pedido, ao todo (as opções)
     # como se chegou aos resultados: {"entendido": {tipo, marcas, medidas}, "termos": [...], "sites": {domínio: [...]}}
     processo: dict = field(default_factory=dict)
+    # pesquisa na Web (Exa): {"botao", "mensagem"} se ficou à espera de um clique (só "a confirmar", ou pedido vago);
+    # {"contador"} se se procurou; {"na_web": True} nas respostas dos botões
+    web: dict = field(default_factory=dict)
 
     @property
     def encontrado(self) -> bool:
@@ -93,6 +100,7 @@ class Searcher:
         self.nivel = NIVEIS[cfg.nivel]
         self.paginas = cfg.web.paginas_por_site * self.nivel.vezes_paginas
         self._por_completar: list[tuple] = []  # (fonte, catálogo, categorias) a completar depois de responder
+        self._web_aberta: PesquisaWeb | None = None
 
     # ------------------------------------------------------------------ o processo
     @staticmethod
@@ -340,6 +348,7 @@ class Searcher:
                 self._rejeitadas_noutros(res)
                 self._confirmar_nas_fichas(res)
                 if opcoes:
+                    self._na_web(res)
                     self._juntar_opcoes(res)
                 self._processo(res)
                 if not res.encontrado:
@@ -377,15 +386,19 @@ class Searcher:
         res.resultados = antes + depois
 
     # ------------------------------------------------------------------ fichas técnicas
-    def _confirmar_nas_fichas(self, res: ItemResult) -> None:
+    def _confirmar_nas_fichas(self, res: ItemResult, so_da_web: bool = False) -> None:
         """Nos resultados (não nas opções) com medidas por confirmar e ficha técnica: lê a ficha e confirma nela o que
-        puder (dominio/fichas.py). Uma ficha que falha não estraga as outras nem a resposta: fica a nota no processo."""
+        puder (dominio/fichas.py). Uma ficha que falha não estraga as outras nem a resposta: fica a nota no processo.
+        As fichas das páginas de fabricantes (pesquisa na Web) leem-se com o leitor desses sites. so_da_web: só essas."""
         linhas = [r for r in res.resultados if r.get("confianca") not in (OPCAO, NAO_ENCONTRADO) and r.get("datasheet")
-                  and any(m[3] == POR_CONFIRMAR for m in r.get("medidas") or [])]
+                  and any(m[3] == POR_CONFIRMAR for m in r.get("medidas") or [])
+                  and (not so_da_web or r.get("origem") == "exa")]
         if not linhas:
             return
 
         def ler(r: dict):
+            if r.get("origem") == "exa":
+                return self.pesquisa_web().ler_ficha(r["datasheet"])
             dominio = matching_domain(r["datasheet"], self.cfg.allowed_domains)
             site = next((s for s in self.cfg.sites if s.domain == dominio), None) if dominio else None
             return self.lig.fonte_para(site, self.web).ler_ficha(r["datasheet"]) if site else None
@@ -458,9 +471,10 @@ class Searcher:
         } for _, dominio, h, ref in achadas[:MAX_OPCOES]]
         if not opcoes:
             return
-        res.n_opcoes = len(opcoes) + escondidas
+        total = len(opcoes) + escondidas
+        res.n_opcoes += total  # as da pesquisa na Web já lá estão
         if escondidas:
-            res.avisos.append(f"Há {res.n_opcoes} produtos nos sites que correspondem a \"{res.pedido}\": mostram-se os "
+            res.avisos.append(f"Há {total} produtos nos sites que correspondem a \"{res.pedido}\": mostram-se os "
                               f"{len(opcoes)} mais parecidos. Acrescente ao pedido uma medida, a marca ou o tipo para afinar.")
         achados = [r for r in res.resultados if r["referencia"] != NAO_ENCONTRADO]  # um "não encontrado" deixa de o ser
 
@@ -473,6 +487,80 @@ class Searcher:
                      key=lambda r: not comparar(res.pedido, r.get("descricao") or "", marca=r.get("marca") or None).pode_servir)
         res.resultados = cabeca + opcoes + fim
         res.tempo_total_s = round(res.tempo_total_s + time.perf_counter() - t0, 2)
+
+    # ------------------------------------------------------------------ pesquisa na Web (Exa)
+    def pesquisa_web(self) -> PesquisaWeb:
+        if self._web_aberta is None:
+            self._web_aberta = PesquisaWeb(self.cfg, self.lig, self.progress)
+        return self._web_aberta
+
+    def fechar(self) -> None:
+        """Fecha o leitor das páginas de fabricantes (o das lojas é partilhado: fecha-o quem o criou)."""
+        if self._web_aberta is not None:
+            self._web_aberta.fechar()
+
+    def _na_web(self, res: ItemResult) -> None:
+        """Depois das lojas: a pesquisa na Web, se a base local, os catálogos e as lojas não deram exato, provável nem a
+        confirmar. Só "a confirmar": não se gasta sozinha, fica o botão. Pedido vago: não se gasta, diz-se o que falta e
+        fica o botão "Pesquisar na mesma"."""
+        web = self.pesquisa_web()
+        if res.erro or not web.ligada():
+            return
+        decisao = quando_chamar(res.resultados)
+        if decisao == NAO:
+            return
+        if decisao == BOTAO:
+            res.web = {"botao": PROCURAR_TAMBEM, "mensagem": MENSAGEM_A_CONFIRMAR}
+            return
+        falta = o_que_falta(res.pedido)
+        if falta is not None and falta.falta:
+            res.web = {"botao": PESQUISAR_NA_MESMA, "mensagem": mensagem_do_vago(falta.falta, falta.convem)}
+            res.processo["exa"] = [res.web["mensagem"]]
+            return
+        w = web.procurar(res.pedido, res.quantidade, self._ja(res.resultados), self.db.rejected_set(),
+                         self.cfg.max_alternativas)
+        self._juntar_da_web(res, w)
+        self._confirmar_nas_fichas(res, so_da_web=True)
+
+    @staticmethod
+    def _ja(linhas: list[dict]) -> set[str]:
+        return {norm_ref(r["referencia"]) for r in linhas if r.get("referencia") and r["referencia"] != NAO_ENCONTRADO}
+
+    @staticmethod
+    def _juntar_da_web(res: ItemResult, w: ResultadoWeb) -> None:
+        """Os resultados da Web com nível juntam-se aos das lojas, pela ordem dos níveis; as opções da Web vão a seguir.
+        Um "não encontrado" deixa de o ser."""
+        res.avisos += [a for a in w.avisos if a not in res.avisos]
+        res.processo["exa"] = w.processo + [w.contador]
+        res.web = {"contador": w.contador}
+        if not (w.linhas or w.opcoes):
+            return
+        ordem = {c: i for i, c in enumerate(ORDEM_CONFIANCAS)}
+        antes = [r for r in res.resultados if r["referencia"] != NAO_ENCONTRADO]
+        com_nivel = sorted(w.linhas + antes, key=lambda r: ordem.get(r.get("confianca"), len(ordem)))
+        res.resultados = com_nivel + w.opcoes
+        res.n_opcoes += len(w.opcoes)
+
+    def procurar_na_web(self, pedido: str, quantidade: float | None = None, ja: set[str] | None = None) -> ItemResult:
+        """Os botões "Procurar também na web" e "Pesquisar na mesma": a pesquisa na Web deste pedido, já. ja: as
+        referências (normalizadas) que já estão na tabela para este pedido, para não se repetirem. Sem nada encontrado,
+        não há linhas (o "não encontrado" das lojas já está na tabela)."""
+        t0 = time.perf_counter()
+        res = ItemResult(pedido=pedido, quantidade=quantidade, motor=None, modelo="", web={"na_web": True})
+        web = self.pesquisa_web()
+        if not web.ligada():
+            res.avisos.append(DESLIGADA)
+            return res
+        w = web.procurar(pedido, quantidade, ja or set(), self.db.rejected_set(), self.cfg.max_alternativas)
+        res.resultados = w.linhas + w.opcoes
+        res.n_opcoes = len(w.opcoes)
+        res.avisos = list(w.avisos)
+        res.web = {"na_web": True, "contador": w.contador}
+        res.processo = {"pedido": pedido, "entendido": {**entender(pedido), "codigo": codigo_no_pedido(pedido)},
+                        "termos": [pedido], "motor": "sem motor", "exa": w.processo + [w.contador]}
+        self._confirmar_nas_fichas(res, so_da_web=True)
+        res.tempo_total_s = round(time.perf_counter() - t0, 2)
+        return res
 
     def ler_opcoes(self, linhas: list[dict]) -> list[dict]:
         """Lê na página da loja a referência (e marca, preço, ficha) das opções que ainda não a têm; altera as linhas

@@ -189,6 +189,45 @@ A ficha só confirma:
 A coluna "encontrado" diz a página e a linha de onde veio: `24 V AC, tensão de comando (ficha técnica, pág. 4: «tensão
 de alimentação de comando em CA ● em 50 Hz valor nominal 24 V»)`.
 
+### Pesquisa na Web (Exa)
+
+Quando a base local, os catálogos e as lojas não chegam, o programa pode procurar em sites de fabricantes com a
+[Exa](https://exa.ai) (`app/servicos/pesquisa_web.py`). **Vem desligada.** Para a ligar:
+
+1. guardar a chave na variável de ambiente `EXA_API_KEY` (nunca no `config.json`, e nunca aparece nos registos);
+2. no `config.json`, na secção `"exa"`, pôr `"ativo": true`. Lá estão também os sites (por omissão `festo.com`,
+   `smc.eu`, `siemens.com` e `telemecaniquesensors.com`) e o limite do mês (`"limite_mensal": 1000`).
+
+Quando se procura:
+- sozinha, só quando as lojas não deram exato, provável nem a confirmar. Se só deram "a confirmar", aparece o botão
+  **Procurar também na web**, que conta para o limite;
+- num pedido vago, não se gasta nenhuma pesquisa: o programa diz o que falta indicar e mostra **Pesquisar na mesma**.
+  Mínimos: racor (forma e medida do tubo ou rosca), tubo (diâmetro exterior), sensor (tipo), fonte (tensão de saída e
+  corrente ou potência), eletroválvula (tensão da bobina e rosca ou vias), cilindro (diâmetro e curso) e interruptor
+  inversor (aparelhagem de parede ou comutador de fontes). Um pedido com código ou com o nome de uma série nunca fica
+  bloqueado (`app/dominio/essenciais.py`).
+
+Como se procura:
+- no máximo 2 pesquisas por pedido: em português e, só se essa não der nada, em inglês;
+- para a Exa vai só o texto do material, os sites e o país (nunca o projeto nem o cliente). A Exa só dá os links;
+- as páginas lê-as o programa, com o leitor de sempre (só os sites da lista, com o robots.txt): primeiro as páginas em
+  português, depois em inglês, as outras línguas no fim, e o mesmo artigo noutro país só uma vez. Até 4 páginas por
+  pesquisa e 20 s por pedido; pára na primeira que dê uma referência exata ou provável;
+- a referência tem de estar escrita na página (no nome ou no endereço, e sempre também no texto). Os dados escondidos
+  da página (JSON-LD) não contam: nos fabricantes falam às vezes de outro produto. Medidas e fichas técnicas
+  confirmam-se como nas lojas;
+- uma página de série fica **opção**, com "Página da série; escolha o modelo." (o código nunca se monta). Um PDF, uma
+  categoria ou uma página que não se leu (só com JavaScript, robots.txt, HTTP 403, certificado) também ficam opção, só
+  com o link e sem referência, e não se podem guardar;
+- cada linha diz de onde veio, no fornecedor (`Exa · festo.com`), e o **Porquê?** mostra cada pesquisa e cada página.
+  Nada entra nas referências validadas sem carregar em **Guardar marcadas**.
+
+Custos e falhas:
+- uma pesquisa igual (texto, sites e país) feita há menos de 7 dias não se paga outra vez (`data\exa\cache.json`);
+- o resumo mostra `Exa: X de 1000 este mês, neste computador.` No limite, não se chama e aparece um aviso.
+  **O contador é de cada PC** (`data\exa\uso.json`): com vários PCs e a mesma chave, o limite real é a soma de todos;
+- sem chave, chave recusada, sem créditos, sem rede ou mais de 8 s: um aviso, e a pesquisa continua sem a Exa.
+
 ## Funcionalidades
 
 | | |
@@ -231,6 +270,10 @@ Cada parte é um módulo independente; a pesquisa só os coordena. Dependências
 | `app/extracao/pdf.py` | Texto das fichas técnicas em PDF: para a referência, até 3 páginas; para confirmar as medidas, até 12 páginas, só com o `pypdf`. |
 | `app/dominio/fichas.py` | O que a ficha técnica confirma das medidas por confirmar (rótulos, linhas, tensão de comando, poder de corte). |
 | `app/infra/cache_fichas.py` | Fichas técnicas já lidas, guardadas 30 dias em `data\fichas\`. |
+| `app/servicos/pesquisa_web.py` | Pesquisa na Web (Exa): as pesquisas, as páginas lidas, os limites de tempo e o que fica opção. |
+| `app/dominio/descoberta_web.py`, `app/dominio/essenciais.py` | Quando se procura na Web, as línguas e a ordem dos links, o que se lê de uma página de fabricante; o mínimo que cada material tem de dizer. |
+| `app/fontes/exa.py`, `app/fontes/fabricantes.py` | O pedido à Exa (chave em `EXA_API_KEY`) e a leitura das páginas de fabricantes; a marca e o tipo de página (artigo, série, categoria) de cada site. |
+| `app/infra/uso_exa.py` | Pesquisas na Web guardadas 7 dias e o contador do mês, neste PC (`data\exa\`). |
 | `app/llm/` | Motores (Claude, compatível OpenAI). |
 | `app/dominio/niveis.py` | O que muda em LOW, MEDIUM e HIGH (só dados: para afinar um nível basta mexer aqui). |
 | `app/servicos/pesquisa.py` | Coordena: base local → catálogo/site → (motor) → resultados. |
@@ -316,7 +359,7 @@ scripts\correr_testes.bat ui         # só os que têm "ui" no nome (ver as áre
 scripts\correr_testes.bat -x         # para no primeiro erro (aceita opções do pytest)
 ```
 
-530 testes, todos em `scripts\testes\test_articlab.py`, com os sites e motores falsos que usam. O ficheiro está dividido
+630 testes, todos em `scripts\testes\test_articlab.py`, com os sites e motores falsos que usam. O ficheiro está dividido
 por áreas, e o nome de cada teste começa pela área (`test_<área>__…`), por isso `correr_testes.bat niveis` corre só essa:
 
 | Área | Testa |
@@ -328,6 +371,7 @@ por áreas, e o nome de cada teste começa pela área (`test_<área>__…`), por
 | `confirmacao`, `local_confirmado` | Preço, marca e descrição confirmados na página; referências guardadas confirmadas na loja |
 | `paginas`, `fichas`, `fontes_pode_servir` | Medidas só no que é do produto na página da loja (excertos da página real da Sonepar) e na ficha técnica (excertos de fichas reais); fontes com mais corrente que podem servir |
 | `ui`, `janela`, `pesquisa_guiada`, `conversa`, `instancia_unica`, `teste_ligacao` | Interface, ecrãs de portátil, menus, uma só janela, testes de ligação e arranque rápido |
+| `exa` | Pesquisa na Web com uma Exa e sites de fabricantes falsos: quando se chama, pedido vago, línguas, páginas, séries, cache, limite do mês e falhas (nunca chamam a Exa) |
 | `arquitetura`, `dependencias`, `servicos`, `logs` | Camadas e as suas dependências, serviços, registo de erros e métricas |
 
 Usam sites e motores simulados, por isso não gastam créditos nem precisam de rede.

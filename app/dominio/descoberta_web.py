@@ -1,0 +1,256 @@
+"""Pesquisa aberta na Web (Exa): as regras, sem rede nem ficheiros.
+
+- Quando se chama: só quando a base local, os catálogos e as lojas não dão exato, provável nem a confirmar. Se só dão
+  "a confirmar", não se chama sozinha: fica o botão "Procurar também na web".
+- Em que línguas: primeiro o pedido em português e, só se esse não der nada, em inglês (glossário fixo, sem motor).
+- Por que ordem se abrem os links: português, inglês, sem língua conhecida e, no fim, as outras línguas (espanhol,
+  francês...). O mesmo artigo em vários países conta uma vez.
+- O que se lê de uma página de fabricante: a referência escrita no nome da página (nunca montada), ou a série.
+- Os textos que se mostram: porque uma página não se leu, o contador do mês, o pedido vago.
+"""
+from __future__ import annotations
+
+import re
+from urllib.parse import parse_qsl, unquote, urlencode, urlparse
+
+from .dominios_web import normalize_domain
+from .modelos import A_CONFIRMAR
+from .regras import code_in_text
+from .texto import codigo_no_pedido, norm_ref, sem_acentos
+
+CHAMAR, BOTAO, NAO = "chamar", "botão", "não"
+ARTIGO, SERIE, CATEGORIA, PDF = "artigo", "série", "categoria", "pdf"
+PROCURAR_TAMBEM = "Procurar também na web"
+PESQUISAR_NA_MESMA = "Pesquisar na mesma"
+MENSAGEM_A_CONFIRMAR = ("As lojas só deram resultados a confirmar. Pode procurar também na Web (Exa): gasta até 2 "
+                        "pesquisas do limite do mês.")
+DESLIGADA = "A pesquisa na Web (Exa) está desligada: liga-se no config.json, na secção \"exa\"."
+SO_COM_JAVASCRIPT = "o site só mostra o conteúdo com JavaScript"
+TEXTO_MINIMO = 300  # menos texto do que isto: a página só mostra o conteúdo com JavaScript
+SERIE_ESCOLHA = "Página da série; escolha o modelo."
+
+
+# ====================================================================================================== quando
+def quando_chamar(resultados: list[dict]) -> str:
+    """CHAMAR: nada de exato, provável nem a confirmar. BOTAO: só "a confirmar" (decide a pessoa). NAO: já há resposta."""
+    niveis = {r.get("confianca") for r in resultados}
+    if niveis & {"exato", "provável"}:
+        return NAO
+    return BOTAO if A_CONFIRMAR in niveis else CHAMAR
+
+
+def e_lista(partes: list[str] | tuple[str, ...]) -> str:
+    """["a", "b", "c"] -> "a, b e c"."""
+    partes = list(partes)
+    return partes[0] if len(partes) == 1 else ", ".join(partes[:-1]) + " e " + partes[-1]
+
+
+def mensagem_do_vago(falta: tuple[str, ...], convem: tuple[str, ...] = ()) -> str:
+    texto = f"Pesquisa na Web não feita: falta indicar {e_lista(falta)}."
+    if convem:
+        texto += f" Convém indicar {e_lista(convem)}."
+    return texto + " Não se gastou nenhuma pesquisa."
+
+
+def contador_texto(usadas: int, limite: int) -> str:
+    return f"Exa: {usadas} de {limite} este mês, neste computador."
+
+
+# ====================================================================================================== línguas
+_FRASES = (  # primeiro as expressões, depois as palavras (sem acentos, como fica o pedido)
+    ("fonte de alimentacao", "power supply"), ("cilindro pneumatico", "pneumatic cylinder"),
+    ("tubo pneumatico", "pneumatic tubing"), ("valvula solenoide", "solenoid valve"),
+    ("interruptor inversor", "changeover switch"), ("comutador inversor", "changeover switch"),
+    ("sensor indutivo", "inductive sensor"), ("sensor capacitivo", "capacitive sensor"),
+    ("sensor fotoeletrico", "photoelectric sensor"), ("sensor magnetico", "magnetic sensor"),
+    ("fim de curso", "limit switch"), ("duplo efeito", "double acting"), ("simples efeito", "single acting"),
+    ("racor rapido", "push-in fitting"), ("rosca macho", "male thread"), ("rosca femea", "female thread"),
+    ("tensao de saida", "output voltage"), ("corrente de saida", "output current"),
+    ("contacto auxiliar", "auxiliary contact"), ("botao de pressao", "push button"),
+)
+_PALAVRAS = {
+    "racor": "fitting", "racores": "fittings", "cotovelo": "elbow", "joelho": "elbow", "reto": "straight",
+    "direito": "straight", "uniao": "union", "reducao": "reducer", "cilindro": "cylinder", "curso": "stroke",
+    "diametro": "diameter", "amortecimento": "cushioning", "eletrovalvula": "solenoid valve",
+    "electrovalvula": "solenoid valve", "valvula": "valve", "tubo": "tubing", "mangueira": "hose",
+    "pneumatico": "pneumatic", "pneumatica": "pneumatic", "eletrico": "electric", "indutivo": "inductive",
+    "capacitivo": "capacitive", "fotoeletrico": "photoelectric", "magnetico": "magnetic", "interruptor": "switch",
+    "comutador": "switch", "inversor": "changeover", "disjuntor": "circuit breaker", "rele": "relay",
+    "bobina": "coil", "rosca": "thread", "macho": "male", "femea": "female", "alimentacao": "supply",
+    "saida": "output", "entrada": "input", "corrente": "current", "tensao": "voltage", "potencia": "power",
+    "alcance": "range", "cabo": "cable", "conector": "connector", "ligacao": "connection", "vias": "way",
+    "pressostato": "pressure switch", "manometro": "pressure gauge", "regulador": "regulator", "filtro": "filter",
+    "silenciador": "silencer", "polegada": "inch", "polegadas": "inch", "azul": "blue", "preto": "black",
+    "branco": "white", "vermelho": "red", "verde": "green", "amarelo": "yellow", "transparente": "transparent",
+    "latao": "brass", "aco": "steel", "inox": "stainless steel", "plastico": "plastic", "aluminio": "aluminium",
+    "polos": "poles", "polo": "pole", "com": "with", "sem": "without", "para": "for", "e": "and",
+    "de": "", "do": "", "da": "", "dos": "", "das": "", "em": "", "um": "", "uma": "",  # "a" não: pode ser ampere
+}
+# uma palavra solta: não faz parte de um código ("QSL-10H") nem de uma medida ("10mm")
+_PALAVRA = re.compile(r"(?<![\w/-])[a-z]+(?![\w/-])")
+
+
+def em_ingles(texto: str) -> str | None:
+    """O pedido em inglês, com o glossário: medidas, marcas e códigos ficam como estão, e o que o glossário não conhece
+    também. None se nada muda (não vale a pena outra pesquisa)."""
+    t = " ".join(sem_acentos(texto).split())
+    if not t:
+        return None
+    en = t
+    for pt, ing in _FRASES:
+        en = re.sub(rf"(?<![\w/-]){pt}(?![\w/-])", ing, en)
+    en = _PALAVRA.sub(lambda m: _PALAVRAS.get(m.group(0), m.group(0)), en)
+    en = " ".join(en.replace(" ,", ",").split())
+    return en if en and en != t else None
+
+
+LINGUAS = frozenset("pt en es fr de it nl pl cs sk sv da fi no hu ro tr ru zh ja ko el bg hr sl lt lv et".split())
+_PRIORIDADE = {"pt": 0, "en": 1, "": 2}  # as outras línguas: 3
+_PAIS_E_LINGUA = re.compile(r"[a-z]{2}")
+_LOCALE = re.compile(r"([a-z]{2})[-_][a-z]{2}")
+_PARAMETROS_DE_LINGUA = ("lang", "language", "hl", "locale")
+
+
+def _segmentos(url: str) -> tuple:
+    p = urlparse(url)
+    return p, [s.lower() for s in unquote(p.path).split("/") if s]
+
+
+def lingua_do_link(url: str) -> str:
+    """A língua da página, pelo endereço: "pt", "en", "es"... ou "" se não se percebe. Nos sites que escrevem o país e a
+    língua (/pt/pt/, /us/en/, /ar/es/), a língua é a segunda."""
+    p, s = _segmentos(url)
+    for k, v in parse_qsl(p.query):
+        if k.lower() in _PARAMETROS_DE_LINGUA and v[:2].lower() in LINGUAS:
+            return v[:2].lower()
+    if len(s) >= 2 and _PAIS_E_LINGUA.fullmatch(s[0]) and s[1] in LINGUAS:
+        return s[1]
+    for x in s:
+        m = _LOCALE.fullmatch(x)  # pt-pt, es-co, en_us
+        if m and m.group(1) in LINGUAS:
+            return m.group(1)
+    for x in s[:2]:
+        if x in LINGUAS:  # /en/produtos/..., /global/en/...
+            return x
+    m = re.search(r"[_-]([a-z]{2})\.pdf$", s[-1]) if s else None  # DSBG_EN.PDF
+    return m.group(1) if m and m.group(1) in LINGUAS else ""
+
+
+def sem_lingua(url: str) -> str:
+    """O endereço sem o país e a língua: o mesmo artigo em vários países dá o mesmo."""
+    p, s = _segmentos(url)
+    if len(s) >= 2 and _PAIS_E_LINGUA.fullmatch(s[0]) and s[1] in LINGUAS:
+        s = s[2:]
+    s = [x for x in s if not _LOCALE.fullmatch(x)]
+    q = urlencode([(k, v) for k, v in parse_qsl(p.query) if k.lower() not in _PARAMETROS_DE_LINGUA])
+    return normalize_domain(p.hostname or "") + "/" + "/".join(s) + (f"?{q}" if q else "")
+
+
+def ordenar_links(links: list) -> list:
+    """Português primeiro, depois inglês, depois sem língua conhecida e as outras línguas no fim (dentro de cada grupo,
+    pela ordem da Exa). O mesmo artigo em vários países fica uma vez, na melhor língua. links: com .url."""
+    vistos, out = set(), []
+    for link in sorted(links, key=lambda x: _PRIORIDADE.get(lingua_do_link(x.url), 3)):
+        k = sem_lingua(link.url)
+        if k not in vistos:
+            vistos.add(k)
+            out.append(link)
+    return out
+
+
+def chave_da_pesquisa(texto: str, sites: list[str], pais: str) -> str:
+    """O que torna duas pesquisas iguais (para a cache): o texto, os sites e o país."""
+    return f"{' '.join(texto.lower().split())}|{','.join(sorted(sites))}|{pais}"
+
+
+def e_pdf(url: str) -> bool:
+    p = urlparse(url)
+    caminho = unquote(p.path).lower()
+    return (caminho.endswith(".pdf") or "/download-document/" in caminho
+            or bool(re.search(r"(?:^|&)(?:dl|download)=(?:true|1)(?:&|$)", p.query.lower())))
+
+
+# ====================================================================================================== páginas
+def motivo_nao_lida(erro: str) -> str:
+    """O erro do leitor, dito para quem usa o programa."""
+    e = erro or ""
+    if "robots" in e.lower():
+        return "o site não permite leitura automática (robots.txt)"
+    m = re.search(r"HTTP (\d{3})", e)
+    if m:
+        n = m.group(1)
+        if n in ("401", "403", "429"):
+            return f"o site recusou o acesso (HTTP {n})"
+        if n in ("404", "410"):
+            return f"a página já não existe (HTTP {n})"
+        return f"o site respondeu com um erro (HTTP {n})"
+    if "CERTIFICATE" in e.upper() or "SSL" in e.upper():
+        return "o certificado de segurança do site não foi verificado"
+    if "demasiado grande" in e:
+        return "a página é demasiado grande"
+    if "não permitido" in e:
+        return "o endereço está fora dos sites da pesquisa na Web"
+    if "timeout" in e.lower() or "timed out" in e.lower():
+        return "o site não respondeu a tempo"
+    return f"não foi possível abrir a página ({e[:60] or 'erro desconhecido'})"
+
+
+_COMPRAR = re.compile(r"^(?:comprar|compre|buy|kaufen|acheter)\s+", re.I)
+_ONLINE = re.compile(r"\s+(?:online|en\s+l[ií]nea|en\s+ligne)$", re.I)
+
+
+def nome_da_pagina(titulo: str) -> str:
+    """O nome do produto no título da página: "Comprar Cilindro padronizado DSBC online | Festo PT" -> "Cilindro
+    padronizado DSBC"."""
+    nome = (titulo or "").split("|")[0].strip()
+    nome = _ONLINE.sub("", _COMPRAR.sub("", nome)).strip()
+    return " ".join(nome.split())
+
+
+# normas escritas no nome ("Cilindro ISO 15552"): o número não é a referência de nada
+_NORMA = re.compile(r"\b(?:ISO|DIN|EN|IEC|VDMA|CETOP)(?:\s+(?:ISO|DIN|EN|IEC))*\s*-?\s*\d[\d.]*(?:-\d+)*")
+_CHAVES_DE_CODIGO = ("mlfb", "mlfb1", "ref", "reference", "referencia", "sku", "pn", "partnumber", "part", "code")
+
+
+def _no_texto(cod: str | None, texto: str, minimo: int = 4) -> str | None:
+    return cod if cod and len(norm_ref(cod)) >= minimo and code_in_text(norm_ref(cod), texto or "") else None
+
+
+def referencia_na_pagina(nome: str, texto: str) -> str | None:
+    """A referência escrita no nome da página, se também estiver no texto dela. Nunca se monta a partir de nada: é o
+    código inteiro do nome ("Racor rápido acodado QSL-10H"), ou a palavra do nome que é um código ("Racor rápido
+    QS-12"); as normas ("ISO 15552") não contam."""
+    nome = _NORMA.sub(" ", nome or "")
+    cod = _no_texto(codigo_no_pedido(nome), texto, 3)
+    if cod:
+        return cod
+    soltos = [_no_texto(codigo_no_pedido(w.strip(".,;:()\"'")), texto) for w in nome.split()]
+    return max((c for c in soltos if c), key=lambda c: len(norm_ref(c)), default=None)
+
+
+def referencia_no_endereco(url: str, texto: str) -> str | None:
+    """O código que vem no endereço da página (".../product/reference/XT218A1PCM12", "?MLFB1=6EP1336-3BA10",
+    ".../a/153059"), só se também estiver escrito no texto da página."""
+    p, s = _segmentos(url)
+    valores = [v for k, v in parse_qsl(p.query) if k.lower() in _CHAVES_DE_CODIGO]
+    valores += [unquote(p.path).rstrip("/").rsplit("/", 1)[-1]] if s else []
+    for v in valores:
+        cod = _no_texto(codigo_no_pedido(v.strip()), texto)
+        if cod:
+            return cod
+    return None
+
+
+# normas, unidades e designações em maiúsculas que não são o nome de uma série
+NAO_SERIE = frozenset("ISO DIN EN IEC VDMA NPT BSP BSPP BSPT PNP NPN AC DC CC CA NA NF NO NC LED USB PDF PU PA PE PP "
+                      "PVC IP UV DUO OEM CE UL RAL".split())
+
+
+def serie_no_nome(nome: str, marca: str | None = None) -> str | None:
+    """O nome da série escrito no nome da página ("Cilindro padronizado DSBC" -> "DSBC"): uma palavra em maiúsculas
+    com pelo menos duas letras, que não é uma norma, uma unidade nem a marca."""
+    marca = norm_ref(marca or "")
+    for w in re.findall(r"(?<![\w-])[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)*(?![\w-])", nome or ""):
+        if len(re.sub(r"[^A-Z]", "", w)) >= 2 and w not in NAO_SERIE and (not marca or norm_ref(w) != marca):
+            return w
+    return None

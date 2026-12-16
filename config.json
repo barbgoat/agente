@@ -45,5 +45,15 @@
     "port": 47800,
     "token": "",
     "interval_s": 60
+  },
+  "exa": {
+    "ativo": false,
+    "sites": [
+      "festo.com",
+      "smc.eu",
+      "siemens.com",
+      "telemecaniquesensors.com"
+    ],
+    "limite_mensal": 1000
   }
 }

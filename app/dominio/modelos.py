@@ -122,6 +122,30 @@ class Ficha:
     erro: str = ""
 
 
+@dataclass
+class LinkWeb:
+    """Um link que a pesquisa na Web (Exa) devolveu: só o endereço e o título. A página lê-a a app."""
+    url: str
+    titulo: str = ""
+
+
+@dataclass
+class PaginaFabricante:
+    """Uma página de um fabricante, aberta com o leitor da app depois da pesquisa na Web.
+    tipo: "artigo" (um produto), "série" (escolhe-se o modelo no site), "categoria", "pdf" (não se abre) ou "" (não se
+    sabe). referencia: escrita na página (nunca montada). erro: porque não se leu, já em português (vazio se se leu)."""
+    url: str
+    dominio: str = ""
+    tipo: str = ""
+    nome: str = ""
+    referencia: str | None = None
+    serie: str | None = None
+    marca: str | None = None
+    texto: str = ""                 # o texto do produto, onde se confirmam as medidas
+    datasheet: str | None = None
+    erro: str = ""
+
+
 # tabelas de um projeto partilhadas entre PCs (o chat não sai deste)
 SYNC_TABLES = ("projetos", "referencias", "rejeitadas", "pedidos", "comparacoes")
 

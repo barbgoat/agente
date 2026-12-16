@@ -366,7 +366,8 @@ def candidate(pedido: str, quantidade, ref: str, marca, fornecedor: str, nome: s
             "_texto": texto}
 
 
-def rank_candidates(found: list[dict], pedido: str, max_alt: int = 3, rejected: set[str] | None = None) -> list[dict]:
+def rank_candidates(found: list[dict], pedido: str, max_alt: int = 3, rejected: set[str] | None = None,
+                    prefixo: str = "Sem motor") -> list[dict]:
     """Ordena (o código pedido, depois o que não contradiz o pedido, depois a semelhança), tira repetidos e rejeitadas, e dá
     a confiança (nunca "exato" por descrição)."""
     rejected = rejected or set()
@@ -406,7 +407,7 @@ def rank_candidates(found: list[dict], pedido: str, max_alt: int = 3, rejected: 
         r["confianca"] = conf if i == 0 else "alternativa"
         com_processo(r, c, decisao)
         r["duvida"] = " ".join(x for x in (porque, (
-            f"Sem motor: {nota or 'lido da página da loja'} (semelhança com o pedido {min(score, 1):.0%}). "
+            f"{prefixo}: {nota or 'lido da página da loja'} (semelhança com o pedido {min(score, 1):.0%}). "
             "Confirme no link se é o material pedido.")) if x)
         r["descricao"], r["duvida"] = _com_estado(r["descricao"], r["duvida"], r.pop("_estado", ""))
         out.append(r)

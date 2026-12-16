@@ -208,7 +208,7 @@ class ResultsTable(QWidget):
                     item.setForeground(QColor(MUTED))
                 elif not r.get("referencia"):
                     item.setForeground(QColor(MUTED))
-                    item.setToolTip(POR_LER)
+                    item.setToolTip(r.get("duvida") or "" if r.get("origem") == "exa" else POR_LER)
             self.table.setItem(i, c, item)
         self._paint(i)
 
@@ -232,6 +232,15 @@ class ResultsTable(QWidget):
         self._paint(self.rows.index(r))
         self.apply_filter()
         self.mudou.emit()
+
+    def remover(self, linhas: list[dict]) -> None:
+        """Tira estas linhas da tabela (ex: o "não encontrado" de um material que a pesquisa na Web encontrou)."""
+        for r in linhas:
+            i = next((k for k, x in enumerate(self.rows) if x is r), None)
+            if i is not None:
+                self.rows.pop(i)
+                self.table.removeRow(i)
+        self._atualizar_vazio()
 
     def checked(self) -> list[dict]:
         return [r for i, r in enumerate(self.rows)
@@ -273,7 +282,9 @@ class ResultsTable(QWidget):
 
     @staticmethod
     def _por_ler(linhas: list[dict]) -> list[dict]:
-        return [r for r in linhas if not r.get("referencia") and r.get("link") and not r.get("_estado")]
+        # as páginas de fabricantes (pesquisa na Web) não são lojas: a referência não se lê assim
+        return [r for r in linhas if not r.get("referencia") and r.get("link") and not r.get("_estado")
+                and r.get("origem") != "exa"]
 
     def _menu(self, pos) -> None:
         row = self.table.rowAt(pos.y())

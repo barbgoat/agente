@@ -69,6 +69,32 @@ class SyncConfig:
     interval_s: int = 60
 
 
+SITES_EXA = ["festo.com", "smc.eu", "siemens.com", "telemecaniquesensors.com"]
+
+
+@dataclass
+class ExaConfig:
+    """Pesquisa aberta na Web (Exa), em sites de fabricantes: desligada por omissão. A chave fica na variável de ambiente
+    EXA_API_KEY, nunca aqui. O limite do mês conta-se em cada computador."""
+    ativo: bool = False
+    sites: list[str] = field(default_factory=lambda: list(SITES_EXA))
+    limite_mensal: int = 1000
+
+    @staticmethod
+    def ler(d) -> "ExaConfig":
+        d = d if isinstance(d, dict) else {}
+        sites = []
+        for x in d.get("sites", SITES_EXA) or []:
+            dom = normalize_domain(str(x))
+            if dom and dom not in sites:
+                sites.append(dom)
+        try:
+            limite = max(0, int(d.get("limite_mensal", 1000)))
+        except (TypeError, ValueError):
+            limite = 1000
+        return ExaConfig(ativo=d.get("ativo") is True, sites=sites, limite_mensal=limite)
+
+
 @dataclass
 class Config:
     sites: list[Site] = field(default_factory=list)
@@ -81,6 +107,7 @@ class Config:
     max_alternativas: int = 3
     limiar_local: float = 0.75
     sync: SyncConfig = field(default_factory=SyncConfig)
+    exa: ExaConfig = field(default_factory=ExaConfig)
 
     @property
     def allowed_domains(self) -> list[str]:
@@ -112,6 +139,7 @@ class Config:
             max_alternativas=int(raw.get("max_alternativas", 3)),
             limiar_local=float(raw.get("limiar_local", 0.75)),
             sync=sub(SyncConfig, "sync"),
+            exa=ExaConfig.ler(raw.get("exa")),
         )
         return cfg
 

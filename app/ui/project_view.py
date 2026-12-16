@@ -25,7 +25,7 @@ from ..dominio.regras import not_found
 from ..servicos.pesquisa import ItemResult, Searcher
 from ..servicos.questionario import perguntar
 from ..dominio.questionario import pesquisa_unica
-from ..dominio.texto import codigo_no_pedido
+from ..dominio.texto import codigo_no_pedido, norm_ref
 from ..servicos.validacao import can_validate, reject, validate
 from .nivel import SeletorNivel
 from .conversa import PainelConversa
@@ -179,6 +179,20 @@ class ProjectView(QWidget):
         self.mensagem.hide()
         self._ditas: list[tuple[str, str]] = []
         rl.addWidget(self.mensagem)
+        # a pesquisa na Web (Exa) à espera de um clique: as lojas só deram "a confirmar", ou o pedido é vago
+        self.barra_web = QWidget()
+        bw = QHBoxLayout(self.barra_web)
+        bw.setContentsMargins(0, 0, 0, 0)
+        self.texto_web = QLabel("", objectName="Hint", wordWrap=True)
+        self.texto_web.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        self.b_web = QPushButton("")
+        self.b_web.setIcon(icon("search"))
+        self.b_web.clicked.connect(self._procurar_na_web)
+        bw.addWidget(self.texto_web, 1)
+        bw.addWidget(self.b_web)
+        self.barra_web.hide()
+        self._pendentes_web: list[tuple[str, float | None, dict]] = []  # (pedido, quantidade, ItemResult.web)
+        rl.addWidget(self.barra_web)
         # o andamento da pesquisa e o que se gravou ou exportou (uma linha; só aparece quando tem texto)
         self.status = QLabel("", objectName="Hint")
         self.status.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)  # um texto comprido não alarga a janela
@@ -321,6 +335,7 @@ class ProjectView(QWidget):
         for b in (self.btn_send, self.btn_file, self.btn_opcoes, self.input, self.nivel, self.conversa):
             b.setEnabled(not on)
         self.btn_photo.setEnabled(not on and self._photo_allowed())
+        self.b_web.setEnabled(not on)
         if not on:
             self._status("")
         self.main.set_busy(on)
@@ -489,10 +504,64 @@ class ProjectView(QWidget):
                     out.append(r)
                 return out
             finally:
+                s.fechar()
                 if s.web is not getattr(self, "_web", None):
                     s.web.close()  # só fecha leitores que não são o partilhado
 
+        self._pendentes_web = []
+        self._atualizar_barra_web()
         self._run(job, self._search_done, self._show_item)
+
+    # ------------------------------------------------------------------ pesquisa na Web (Exa), a pedido
+    def _atualizar_barra_web(self) -> None:
+        """Um material à espera: a mensagem dele e o botão ("Procurar também na web" ou "Pesquisar na mesma"). Vários:
+        um botão para todos, com quantas pesquisas podem gastar."""
+        n = len(self._pendentes_web)
+        if n == 1:
+            web = self._pendentes_web[0][2]
+            self.texto_web.setText(web.get("mensagem") or "")
+            self.b_web.setText(f" {web.get('botao')}")
+        elif n:
+            self.texto_web.setText(f"{n} materiais podem ser procurados também na Web (Exa). Gasta até {2 * n} "
+                                   "pesquisas do limite do mês.")
+            self.b_web.setText(f" Procurar na web ({n})")
+        self.barra_web.setVisible(bool(n))
+
+    def _procurar_na_web(self) -> None:
+        pendentes, self._pendentes_web = self._pendentes_web, []
+        self._atualizar_barra_web()
+        if not pendentes:
+            return
+        ja = {p: {norm_ref(r["referencia"]) for r in self.t_main.rows if r.get("pedido") == p and r.get("referencia")
+                  and r["referencia"] != NAO_ENCONTRADO} for p, _q, _w in pendentes}
+
+        def job(wk: Worker):
+            s = self._searcher(wk)
+            try:
+                out = []
+                for i, (pedido, qtd, _w) in enumerate(pendentes, 1):
+                    wk.progress.emit(f"[{i}/{len(pendentes)}] Pesquisa na Web: {pedido}")
+                    try:
+                        r = s.procurar_na_web(pedido, qtd, ja[pedido])
+                    except Exception as e:  # um material com erro não pára os outros
+                        log.error("pesquisa na Web interrompida", exc_info=True)
+                        r = ItemResult(pedido=pedido, quantidade=qtd, motor=None, modelo="", web={"na_web": True},
+                                       erro=f"{type(e).__name__}: {str(e)[:200]}")
+                    wk.item.emit([r])
+                    out.append([r])
+                return out
+            finally:
+                s.fechar()
+
+        self._run(job, lambda _out: None, self._mostrar_da_web)
+
+    def _mostrar_da_web(self, results: list[ItemResult]) -> None:
+        """O que a Web encontrou entra na tabela; o "não encontrado" desse material sai (deixou de o ser)."""
+        r = results[0]
+        if r.resultados:
+            self.t_main.remover([x for x in self.t_main.rows if x.get("pedido") == r.pedido
+                                 and x.get("referencia") == NAO_ENCONTRADO and not x.get("_estado")])
+        self._show_item(results)
 
     def _ver_processo(self, t: ResultsTable, r: dict) -> None:
         """Como se chegou a esta linha. As opções não levam o processo (são muitas): vem da resposta do mesmo pedido."""
@@ -513,6 +582,11 @@ class ProjectView(QWidget):
                 if r.processo and x["confianca"] != OPCAO and x["referencia"] != NAO_ENCONTRADO:
                     x["processo"] = r.processo
             t.add_results(r.resultados)
+        if len(results) == 1 and results[0].web.get("botao"):
+            r = results[0]
+            self._pendentes_web.append((r.pedido, r.quantidade, r.web))
+            self._chat_html("agente", r.web.get("mensagem") or "")
+            self._atualizar_barra_web()
         parts = []
         for r in results:
             linha = self._summary(r)
@@ -535,8 +609,16 @@ class ProjectView(QWidget):
         self.update_photo_button()
 
     def _summary(self, r: ItemResult) -> str:
+        txt = ProjectView._resumo(r)  # também se chama sem janela (self=None)
+        contador = r.web.get("contador")
+        return f"{txt.rstrip('.')}. {contador}" if contador and not r.erro else txt
+
+    @staticmethod
+    def _resumo(r: ItemResult) -> str:
         if r.erro:
             return f"{r.pedido}: erro ({r.erro})"
+        if r.web.get("na_web") and not r.resultados:
+            return f"{r.pedido}: a pesquisa na Web (Exa) não encontrou nada que sirva."
         main = [x for x in r.resultados if x["referencia"] != NAO_ENCONTRADO and x["confianca"] != OPCAO]
         opcoes = [x for x in r.resultados if x["confianca"] == OPCAO]
         if not main and opcoes:
@@ -697,6 +779,8 @@ class ProjectView(QWidget):
     def clear_results(self) -> None:
         self.t_main.clear()
         self.t_cmp.clear()
+        self._pendentes_web = []
+        self._atualizar_barra_web()
 
     # ------------------------------------------------------------------ ações dos menus da janela
     def ocupado(self) -> bool:
