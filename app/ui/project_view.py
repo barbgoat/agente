@@ -21,7 +21,7 @@ from ..dominio.modelos import NAO_ENCONTRADO, OPCAO, Projeto
 from ..servicos.exportacao import export
 from ..dominio.portas import DefinicoesPrograma, Image, LeitorWeb
 from ..dominio.niveis import NIVEIS
-from ..dominio.regras import not_found
+from ..dominio.regras import codigo_trocado, not_found
 from ..servicos.pesquisa import ItemResult, Searcher
 from ..servicos.questionario import perguntar
 from ..dominio.questionario import pesquisa_unica
@@ -713,7 +713,26 @@ class ProjectView(QWidget):
         self._run(job, done)
 
     # ------------------------------------------------------------------ validação
+    @staticmethod
+    def _codigos_trocados(rows: list[dict]) -> list[tuple[dict, str]]:
+        """As linhas cuja referência não é o código do pedido (ex: pediu MNH1H-2-3/8-MS, a linha é MN1H-2-3/8-MS), com
+        esse código. Um "exato" com outro código não conta: é o mesmo produto, pelo código da loja ou pelo GTIN."""
+        out = []
+        for r in rows:
+            cod = codigo_no_pedido(r.get("pedido") or "")
+            if r.get("confianca") != "exato" and codigo_trocado(cod, r.get("referencia"), r.get("descricao") or ""):
+                out.append((r, cod))
+        return out
+
     def _validate(self, table: ResultsTable, rows: list[dict]) -> None:
+        trocados = self._codigos_trocados(rows)
+        if trocados:
+            lista = "\n".join(f"Pediu {c}, vai guardar {r['referencia']}" for r, c in trocados)
+            if QMessageBox.question(self, "Guardar referência", f"O código a guardar é diferente do pedido:\n\n{lista}"
+                                    "\n\nGuardar na mesma?") != QMessageBox.Yes:
+                fora = [r for r, _ in trocados]
+                rows = [r for r in rows if not any(r is x for x in fora)]
+                self._status(f"Não se guardou: {', '.join(r['referencia'] for r in fora)} (código diferente do pedido).")
         n = 0
         antes = {r["id"]: r["quantidade"] for r in self.db.references()}
         for r in rows:

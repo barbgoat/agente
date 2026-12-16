@@ -162,7 +162,8 @@ class Searcher:
         for i, h in enumerate(hits[: 1 + self.cfg.max_alternativas]):
             c = self._comparar_local(pedido, h)
             # "exato" só se o pedido traz o código desta referência; o resto é tão bom quanto a descrição mostra
-            decisao = decidir(codigo_no_pedido(pedido), bool(h.get("codigo")), False, 0, False, c, "provável")
+            decisao = decidir(codigo_no_pedido(pedido), bool(h.get("codigo")), False, 0, False, c, "provável",
+                              h["referencia"], f"{h.get('descricao') or ''} {h.get('referencia') or ''}")
             if i:
                 decisao = {**decisao, "confianca": "alternativa",
                            "motivo": "Alternativa: já há um resultado principal para este pedido. " + decisao["motivo"]}

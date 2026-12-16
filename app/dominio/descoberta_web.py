@@ -16,7 +16,7 @@ from urllib.parse import parse_qsl, unquote, urlencode, urlparse
 from .dominios_web import normalize_domain
 from .modelos import A_CONFIRMAR
 from .regras import code_in_text
-from .texto import codigo_no_pedido, norm_ref, sem_acentos
+from .texto import codigo_modelo, codigo_no_pedido, norm_ref, sem_acentos
 
 CHAMAR, BOTAO, NAO = "chamar", "botão", "não"
 ARTIGO, SERIE, CATEGORIA, PDF = "artigo", "série", "categoria", "pdf"
@@ -213,7 +213,28 @@ _CHAVES_DE_CODIGO = ("mlfb", "mlfb1", "ref", "reference", "referencia", "sku", "
 
 
 def _no_texto(cod: str | None, texto: str, minimo: int = 4) -> str | None:
-    return cod if cod and len(norm_ref(cod)) >= minimo and code_in_text(norm_ref(cod), texto or "") else None
+    if not cod or codigo_modelo(cod) or len(norm_ref(cod)) < minimo:
+        return None
+    return cod if code_in_text(norm_ref(cod), texto or "") else None
+
+
+def modelo_no_nome(nome: str) -> str | None:
+    """Um modelo de código no nome da página, com campos por preencher ("Cilindro padronizado DSBC-32- -PPVA-N3"): a
+    página é da série, e o código nunca é a referência."""
+    nome = _NORMA.sub(" ", nome or "")
+    cod = codigo_no_pedido(nome)
+    if cod and codigo_modelo(cod):
+        return cod
+    for w in nome.split():
+        if codigo_modelo(w) and re.search(r"[A-Za-z]{2}", w) and re.search(r"[\d-]", w):
+            return w
+    return None
+
+
+def serie_do_modelo(modelo: str) -> str | None:
+    """"DSBC-32- -PPVA-N3" -> "DSBC": o começo do modelo, antes do primeiro campo."""
+    m = re.match(r"\s*([A-Za-z][A-Za-z0-9]*)", modelo or "")
+    return m.group(1).upper() if m and len(re.sub(r"[^A-Za-z]", "", m.group(1))) >= 2 else None
 
 
 def referencia_na_pagina(nome: str, texto: str) -> str | None:

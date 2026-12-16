@@ -108,7 +108,8 @@ from app.dominio.descoberta_web import (ARTIGO, BOTAO, CATEGORIA, CHAMAR, contad
                                         SERIE, SERIE_ESCOLHA, serie_no_nome)
 from app.dominio.essenciais import o_que_falta
 from app.dominio.modelos import LinkWeb
-from app.dominio.regras import not_found
+from app.dominio.regras import codigo_trocado, not_found
+from app.dominio.texto import codigo_modelo, codigo_no_pedido
 from app.fontes.exa import Exa
 from app.fontes.fabricantes import marca_do_site, tipo_de_pagina
 from app.infra import uso_exa
@@ -5867,6 +5868,12 @@ FONTE_F3 = pagina_fabricante(
     "<h1>Fonte de alimentação FA-2405</h1><p>Referência FA-2405. Entrada 230 V AC, saída 24 V DC, 5 A.</p>")
 FANTASMA = pagina_fabricante("Sensor indutivo XYZ-12345 | Fabricante3",  # o código do título não está no texto
                              "<h1>Sensores indutivos</h1><p>Gama de sensores indutivos M12 e M18.</p>")
+FESTO_MODELO = pagina_fabricante(  # num endereço de artigo, um modelo com o curso por preencher
+    "Cilindro padronizado DSBC-32- -PPVA-N3 | Festo PT",
+    "<h1>Cilindro padronizado DSBC-32- -PPVA-N3</h1><p>Número de peça 1463254. Escolha o curso.</p>")
+FESTO_MN1H = pagina_fabricante(
+    "Air solenoid valve MN1H-2-3/8-MS | Festo USA",
+    "<h1>Air solenoid valve MN1H-2-3/8-MS</h1><p>Part number 161727. Solenoid valve 3/8, 230 V AC.</p>")
 SO_JS = "<html><head><title>Válvula | SMC</title></head><body><div id='app'></div></body></html>"
 
 
@@ -5875,6 +5882,7 @@ def fake_fabricantes(log: list | None = None, atraso: float = 0.0) -> httpx.Mock
     paginas = {
         "/pt/pt/a/153059": FESTO_QSL, "/es/es/a/153059": FESTO_QSL,
         "/pt/pt/p/cilindro-padronizado-id_DSBC": FESTO_DSBC,
+        "/pt/pt/a/1463254": FESTO_MODELO, "/us/en/a/161727": FESTO_MN1H,
         "/pt-pt/produtos/valvula-js": SO_JS,
         "/produto/fa-2405": FONTE_F3, "/produto/fantasma": FANTASMA,
         **{f"/produto/p{i}": pagina_fabricante(f"Produto {i} | Fabricante3", "<h1>Produto</h1>") for i in range(1, 9)},
@@ -6406,6 +6414,114 @@ def test_exa__botoes_na_janela(win, store, chave_exa, tmp_path, monkeypatch):
     assert store.db(v.project.id).references() == []  # só com "Guardar marcadas"
     d = ProcessoDialog(v.t_main.rows[0], v.t_main.rows[0]["processo"], v)
     assert any("Pesquisa na Web (Exa):" in lb.text() for lb in d.findChildren(QLabel))
+
+
+
+# ====================================================================================================================
+# CODIGOS
+# Um modelo de código com campos vazios nunca é uma referência; um código diferente do pedido (mesmo numa letra) é no
+# máximo "alternativa", com os dois códigos na dúvida, e pede confirmação ao guardar. Em todas as fontes.
+# ====================================================================================================================
+@pytest.mark.parametrize("ref, modelo", [
+    ("DSBC-32- -PPVA-N3", True), ("DSBC-32-...-PPVA-N3", True), ("DSBC-32-xx-PPVA", True), ("DSBC-□-PPVA", True),
+    ("DSBC-32-", True), ("DSBC-32-100-PPVA-N3", False), ("PUN-12X2-BL", False), ("5SY4116-7", False),
+    ("XVB L0M4", False), ("6ES7 138-4CA00-0AA0", False), ("MN1H-2-3/8-MS", False), ("40.52.9.024.0000", False)])
+def test_codigos__modelo_com_campos_vazios(ref, modelo):
+    assert codigo_modelo(ref) is modelo
+
+
+@pytest.mark.parametrize("pedido, ref, trocado", [
+    ("Festo MNH1H-2-3/8-MS", "MN1H-2-3/8-MS", True),     # uma letra a mais no pedido
+    ("Festo MN1H-2-3/8-MS", "mn1h 2 3/8 ms", False),      # só espaços, hífenes e maiúsculas
+    ("disjuntor 5SY4116", "5SY4116-7", False),            # completa o código pedido (ver as variantes)
+    ("tubo pneumático 12 mm", "PUN-12X2-BL", False),      # o pedido não traz código
+])
+def test_codigos__codigo_diferente_do_pedido(pedido, ref, trocado):
+    assert codigo_trocado(codigo_no_pedido(pedido), ref) is trocado
+
+
+def test_codigos__sem_motor_codigo_diferente_e_alternativa_com_os_dois_codigos():
+    pedido = "Festo MNH1H-2-3/8-MS"
+    [r] = rank_candidates([candidate(pedido, None, "MN1H-2-3/8-MS", "Festo", "fornecedor1.pt",
+                                     "Electroválvula Festo MN1H-2-3/8-MS 3/8", "https://www.fornecedor1.pt/p/mn1h",
+                                     score=0.9)], pedido)
+    assert r["confianca"] == "alternativa"
+    assert r["duvida"].startswith("Pediu MNH1H-2-3/8-MS, encontrei MN1H-2-3/8-MS; confirme o código.")
+    [r] = rank_candidates([candidate(pedido, None, "MNH1H 2-3/8 MS", "Festo", "fornecedor1.pt", "Electroválvula Festo",
+                                     "https://www.fornecedor1.pt/p/mnh1h", score=0.9)], pedido)
+    assert r["confianca"] == "exato"  # o mesmo código, escrito com espaços
+
+
+def test_codigos__com_motor_codigo_diferente_e_alternativa():
+    pedido = "Festo MNH1H-2-3/8-MS"
+    fontes = [{"tipo": "web", "url": "https://www.fornecedor1.pt/p/mn1h", "fornecedor": "fornecedor1.pt",
+               "texto": "Electroválvula Festo MN1H-2-3/8-MS, rosca 3/8", "pdfs": [], "ref": None, "lista": False,
+               "nome": "Electroválvula Festo MN1H-2-3/8-MS"}]
+    [r] = postprocess([{"referencia": "MN1H-2-3/8-MS", "fonte": 1, "confianca": "provável"}], pedido=pedido,
+                      quantidade=None, sources=fontes, allowed=ALLOWED, rejected=set())
+    assert r["confianca"] == "alternativa" and "Pediu MNH1H-2-3/8-MS, encontrei MN1H-2-3/8-MS" in r["duvida"]
+
+
+def test_codigos__base_local_codigo_diferente_e_alternativa(store, project):
+    s = _searcher(store, project)
+    guardada = {"id": "1", "referencia": "MN1H-2-3/8-MS", "marca": "Festo", "fornecedor": "fornecedor1.pt",
+                "descricao": "Electroválvula Festo MN1H-2-3/8-MS", "preco": None, "data": None, "datasheet": None,
+                "link": None, "projeto": "Obra Teste", "score": 0.95, "pedido_original": "electroválvula MN1H"}
+    [r] = s._local_results("Festo MNH1H-2-3/8-MS", None, [guardada])
+    assert r["confianca"] == "alternativa" and "Pediu MNH1H-2-3/8-MS, encontrei MN1H-2-3/8-MS" in r["duvida"]
+
+
+def test_codigos__modelo_nunca_e_referencia_nas_lojas_nem_no_motor():
+    pedido = "cilindro pneumático Festo diâmetro 32 curso 100"
+    cands = [candidate(pedido, None, ref, "Festo", "fornecedor1.pt", f"Cilindro {ref}", f"https://www.fornecedor1.pt/{i}",
+                       score=0.9) for i, ref in enumerate(("DSBC-32- -PPVA-N3", "DSBC-32-100-PPVA-N3"))]
+    assert [r["referencia"] for r in rank_candidates(cands, pedido)] == ["DSBC-32-100-PPVA-N3"]
+    fontes = [{"tipo": "web", "url": "https://www.fornecedor1.pt/p/dsbc", "fornecedor": "fornecedor1.pt",
+               "texto": "Cilindro DSBC-32- -PPVA-N3", "pdfs": [], "ref": None, "lista": False, "nome": "Cilindro"}]
+    [r] = postprocess([{"referencia": "DSBC-32- -PPVA-N3", "fonte": 1, "confianca": "provável"}], pedido=pedido,
+                      quantidade=None, sources=fontes, allowed=ALLOWED, rejected=set())
+    assert r["referencia"] == NAO_ENCONTRADO
+    # há lojas que vendem códigos com "XX" (ex: os da Eurotherm): pedido esse código, é esse
+    [r] = rank_candidates([candidate("2404-P4-VH-XX-ENG", None, "2404-P4-VH-XX-ENG", None, "unisgroup.com",
+                                     "Controlador 2404-P4-VH-XX-ENG", "https://www.unisgroup.com/x", score=1)],
+                          "2404-P4-VH-XX-ENG")
+    assert r["confianca"] == "exato"
+
+
+def test_codigos__exa_modelo_no_nome_e_pagina_da_serie(store, project, chave_exa):
+    pedidos = []
+    s = com_exa(store, project, [["https://www.festo.com/pt/pt/a/1463254"], [FESTO_PT]], pedidos)
+    res = sem_resposta("cilindro pneumático Festo, diâmetro 32, curso 100")
+    s._na_web(res)
+    [r] = res.resultados
+    assert (r["confianca"], r["referencia"], r["duvida"]) == (OPCAO, "", SERIE_ESCOLHA)
+    assert "(DSBC)" in r["porque"] and "1463254" not in r["referencia"]
+    assert len(pedidos) == 1  # a série chegou: não se pesquisa em inglês
+
+
+def test_codigos__exa_codigo_diferente_do_pedido_e_alternativa(store, project, chave_exa):
+    s = com_exa(store, project, [["https://www.festo.com/us/en/a/161727"]])
+    res = sem_resposta("Festo MNH1H-2-3/8-MS")
+    s._na_web(res)
+    r = res.resultados[0]
+    assert (r["referencia"], r["confianca"]) == ("MN1H-2-3/8-MS", "alternativa")
+    assert r["duvida"].startswith("Pediu MNH1H-2-3/8-MS, encontrei MN1H-2-3/8-MS; confirme o código.")
+
+
+@pytest.mark.parametrize("resposta, guardadas", [(QMessageBox.No, ["PUN-12X2-AZ", "PUN-12X2-BL"]),
+                                                 (QMessageBox.Yes, ["MN1H-2-3/8-MS", "PUN-12X2-AZ", "PUN-12X2-BL"])])
+def test_codigos__guardar_codigo_diferente_pede_confirmacao(win, store, monkeypatch, resposta, guardadas):
+    v = win.vista()
+    perguntas = []
+    monkeypatch.setattr(QMessageBox, "question", lambda pai, titulo, texto: perguntas.append(texto) or resposta)
+    trocada = {**linha("Festo MNH1H-2-3/8-MS", "alternativa", "MN1H-2-3/8-MS"), "descricao": "Air solenoid valve"}
+    normal = {**linha("tubo pneumático 12 mm", "provável"), "descricao": "Tubo PU 12x8"}
+    exata = {**linha("F1-778", "exato", "PUN-12X2-AZ"), "descricao": "Tubo PU 12x8"}  # código da loja: o mesmo produto
+    v.t_main.add_results([trocada, normal, exata])
+    v._validate(v.t_main, [trocada, normal, exata])
+    assert len(perguntas) == 1 and "Pediu MNH1H-2-3/8-MS, vai guardar MN1H-2-3/8-MS" in perguntas[0]
+    assert "F1-778" not in perguntas[0] and "tubo" not in perguntas[0]
+    assert sorted(r["referencia"] for r in store.db(v.project.id).references()) == guardadas
 
 
 if __name__ == "__main__":

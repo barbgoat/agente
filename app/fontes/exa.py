@@ -13,8 +13,9 @@ import re
 
 import httpx
 
-from ..dominio.descoberta_web import (ARTIGO, PDF, SERIE, SO_COM_JAVASCRIPT, TEXTO_MINIMO, e_pdf, motivo_nao_lida,
-                                      nome_da_pagina, referencia_na_pagina, referencia_no_endereco, serie_no_nome)
+from ..dominio.descoberta_web import (ARTIGO, CATEGORIA, PDF, SERIE, SO_COM_JAVASCRIPT, TEXTO_MINIMO, e_pdf, motivo_nao_lida,
+                                      modelo_no_nome, nome_da_pagina, referencia_na_pagina, referencia_no_endereco,
+                                      serie_do_modelo, serie_no_nome)
 from ..dominio.dominios_web import host_of
 from ..dominio.modelos import LinkWeb, PaginaFabricante
 from ..dominio.portas import ErroDescoberta, LeitorWeb
@@ -92,9 +93,12 @@ class Exa:
         if len(texto.strip()) < TEXTO_MINIMO:
             return PaginaFabricante(url, dominio, tipo, nome=nome, marca=marca, erro=SO_COM_JAVASCRIPT)
         ref = serie = None
-        if tipo in ("", ARTIGO):  # nunca o JSON-LD: nos fabricantes fala às vezes de outro produto (acessórios)
+        modelo = modelo_no_nome(nome) if tipo != CATEGORIA else None
+        if modelo:  # "DSBC-32- -PPVA-N3": um modelo com campos por preencher, mesmo num endereço de artigo
+            tipo, serie = SERIE, serie_do_modelo(modelo)
+        elif tipo in ("", ARTIGO):  # nunca o JSON-LD: nos fabricantes fala às vezes de outro produto (acessórios)
             ref = referencia_na_pagina(nome, texto) or referencia_no_endereco(url, texto)
-        if not ref and tipo in ("", SERIE):
+        if not ref and not serie and tipo in ("", SERIE):
             serie = serie_no_nome(nome, marca)
             if not tipo and serie and re.search(r"\d", serie):
                 serie = None  # num site que não se conhece, um código que não está no texto não é uma série

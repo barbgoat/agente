@@ -20,7 +20,7 @@ from collections.abc import Iterable
 from .caracteristicas import comparar, Comparacao
 from .confirmacao import confirmar_descricao, confirmar_marca, confirmar_preco, sem_precos
 from .modelos import A_CONFIRMAR, NAO_ENCONTRADO, ORDEM_CONFIANCAS, today
-from .texto import codigo_no_pedido, looks_like_code, norm_ref, terms
+from .texto import codigo_modelo, codigo_no_pedido, looks_like_code, norm_ref, terms
 from .dominios_web import url_allowed
 
 CONFIANCAS = ("exato", "provável", "alternativa", NAO_ENCONTRADO)  # as que o motor pode propor
@@ -120,15 +120,27 @@ def variantes_do_codigo(codigo: str, textos: Iterable[str]) -> dict[str, str]:
     return out
 
 
+def codigo_trocado(codigo: str | None, ref: str | None, texto: str = "") -> bool:
+    """O pedido traz um código e a referência encontrada é outra, mesmo que só numa letra ("MNH1H-2-3/8-MS" e
+    "MN1H-2-3/8-MS"). Não contam: espaços, hífenes e maiúsculas; uma referência que completa o código pedido ("5SY4116"
+    e "5SY4116-7", ver decidir); e um código pedido que está escrito no próprio produto, em `texto` (uma gama, "S7-1200")."""
+    if not codigo or not ref or ref == NAO_ENCONTRADO:
+        return False
+    nc, nr = norm_ref(codigo), norm_ref(ref)
+    return bool(nc and nr) and nr != nc and not nr.startswith(nc) and not code_in_text(nc, texto)
+
+
 def decidir(codigo: str | None, e_este: bool, variante: bool, n_variantes: int, so_codigo: bool, c: Comparacao,
-            proposta: str) -> dict:
+            proposta: str, ref: str | None = None, texto: str = "") -> dict:
     """A confiança de uma referência e porquê: {"confianca", "duvida", "alerta", "motivo"}. proposta: a que o motor ou a
     semelhança lhe dão; aqui só desce, ou passa a "exato" se for o código pedido.
     - "provável": todas as medidas pedidas conferem;
     - "a confirmar": nenhuma contradiz, mas falta confirmar pelo menos uma (diz qual na dúvida);
     - "alternativa": pelo menos uma é diferente;
     - "exato": o código pedido é o deste produto, com medidas por confirmar; se uma medida do pedido o contradisser,
-      continua "exato", com um aviso (alerta): o código ou a medida do pedido pode estar errado."""
+      continua "exato", com um aviso (alerta): o código ou a medida do pedido pode estar errado.
+    ref, texto: a referência encontrada e o que o produto diz (nome e página). Se o pedido traz um código e a referência é
+    outra (codigo_trocado), fica no máximo "alternativa", e a dúvida mostra os dois códigos."""
     partes, alerta = [], None
     if c.diferentes and e_este:
         alerta = (f"Atenção: o código pedido é o deste produto, mas o pedido diz outra coisa ({'; '.join(c.diferentes)}). "
@@ -166,6 +178,11 @@ def decidir(codigo: str | None, e_este: bool, variante: bool, n_variantes: int, 
         motivo += " Todas as medidas pedidas conferem." if c.medidas else " O pedido não diz medidas para comparar."
     elif e_este and c.em_falta:
         motivo += f" Por confirmar: {', '.join(c.em_falta)}."
+    if not e_este and not variante and codigo_trocado(codigo, ref, texto):
+        conf = "alternativa"
+        partes = [p for p in partes if not p.startswith("Não é o código pedido")]
+        partes.insert(0, f"Pediu {codigo}, encontrei {ref}; confirme o código.")
+        motivo = f"Alternativa: o código encontrado ({ref}) não é o pedido ({codigo})."
     if alerta:
         motivo += " " + alerta
     if c.nota:  # bobina AC ou DC sem o pedido o dizer: só se avisa, a confiança fica
@@ -281,6 +298,10 @@ def postprocess(raw: list[dict], *, pedido: str, quantidade, sources: list[dict]
         nref = norm_ref(ref)
         if not nref or nref in rejected or nref in seen:
             continue
+        if codigo_modelo(ref) and nref != ncod:  # um modelo com campos vazios ("DSBC-32- -PPVA-N3") nunca é uma
+            # referência, a não ser que seja exatamente o código pedido (há lojas que vendem códigos com "XX")
+            descartados += 1
+            continue
 
         try:
             idx = int(r.get("fonte") or 0)
@@ -314,7 +335,7 @@ def postprocess(raw: list[dict], *, pedido: str, quantidade, sources: list[dict]
             provas = _provas(nref, {**src, "texto": src["medidas"]}, sources)[0]
         comp = comparar(pedido, nome or c["descricao"] or "", provas, c["marca"])
         decisao = decidir(codigo, e_este, nref in variantes, len(variantes), bool(da_loja) or looks_like_code(pedido),
-                          comp, conf)
+                          comp, conf, ref, f"{nome or ''} {provas}")
         conf, porque = decisao["confianca"], decisao["duvida"]
         duvida = " ".join(x for x in (porque, duvida) if x) or None
         if conf == "alternativa" or main_taken:  # só um resultado principal; os restantes são alternativas
@@ -376,13 +397,15 @@ def rank_candidates(found: list[dict], pedido: str, max_alt: int = 3, rejected: 
     vistos: dict[str, int] = {}
     unicos: list[dict] = []
     for r in found:
+        texto = r.pop("_texto", "") or ""
         r["_este"] = bool(codigo) and (r.get("_este", False) or norm_ref(r["referencia"]) == ncod)
-        r["_comparacao"] = comparar(pedido, r["descricao"] or "", r.pop("_texto", "") or "", marca=r["marca"])
+        r["_comparacao"] = comparar(pedido, r["descricao"] or "", texto, marca=r["marca"])
+        r["_no_produto"] = f"{r['descricao'] or ''} {texto}"
     def diferenca(c: Comparacao) -> int:  # 0 cumpre, 1 diferente mas pode servir (fonte com mais corrente), 2 diferente
         return 0 if not c.diferentes else 1 if c.pode_servir else 2
     for r in sorted(found, key=lambda r: (not r["_este"], diferenca(r["_comparacao"]), -r["_score"])):
         n = norm_ref(r["referencia"])
-        if n in rejected:
+        if n in rejected or codigo_modelo(r["referencia"]) and not r["_este"]:  # um modelo nunca é uma referência
             continue
         if n in vistos:
             antes = unicos[vistos[n]]
@@ -397,10 +420,11 @@ def rank_candidates(found: list[dict], pedido: str, max_alt: int = 3, rejected: 
     variantes = {norm_ref(r["referencia"]) for r in unicos if codigo and norm_ref(r["referencia"]).startswith(ncod)} if not ha_este else set()
     for i, r in enumerate(unicos[: 1 + max_alt]):
         score, nota, este, c = r.pop("_score"), r.pop("_nota", ""), r.pop("_este"), r.pop("_comparacao")
+        no_produto = r.pop("_no_produto", "")
         # uma palavra só ("válvula") é vaga demais para ter uma resposta provável
         proposta = "provável" if score >= 0.75 and n_termos >= 2 else "alternativa"
         decisao = decidir(codigo, este, norm_ref(r["referencia"]) in variantes, len(variantes),
-                          ha_este or looks_like_code(pedido), c, proposta)
+                          ha_este or looks_like_code(pedido), c, proposta, r["referencia"], no_produto)
         conf, porque = decisao["confianca"], decisao["duvida"]
         if i and conf != "alternativa":
             decisao = {**decisao, "motivo": "Alternativa: já há um resultado principal para este pedido. " + decisao["motivo"]}

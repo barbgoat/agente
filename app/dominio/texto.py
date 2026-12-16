@@ -158,6 +158,16 @@ def codigo_no_pedido(texto: str) -> str | None:
     return max(achados, key=lambda c: len(code_norm(c)), default=None)
 
 
+# campos por preencher num código: "DSBC-32- -PPVA-N3", "DSBC-32-...-PPVA", "DSBC-32-xx-PPVA", "DSBC-□-PPVA"
+_CAMPO_VAZIO = re.compile(r"-\s+-|--|^\s*-|-\s*$|\s-\s|\.\.\.|…|[□■◻◼?*]|(?:^|[-\s/.])x{2,}(?=$|[-\s/.])", re.I)
+
+
+def codigo_modelo(ref: str) -> bool:
+    """O código é um modelo, com partes vazias ou por preencher (espaços entre hífenes, "...", "xx", "□"): nunca é a
+    referência de um produto; é a página de uma série, onde se escolhe o modelo."""
+    return bool(_CAMPO_VAZIO.search((ref or "").strip()))
+
+
 def codigos_em(texto: str) -> list[str]:
     """Pedaços do pedido que podem ser um código ("autómato siemens 6ES7138-4CA00-0AA0"), dos mais compridos para os mais
     curtos. Alguns não são: servem para comparar com códigos conhecidos, nunca como resposta."""
