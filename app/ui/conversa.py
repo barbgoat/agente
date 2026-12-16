@@ -29,6 +29,8 @@ from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QLayout, QPushButton,
 from ..dominio.questionario import (AEspera, GuiaoMotor, MAX_PESQUISAS, NAO_SEI, numero, OUTRO, Pergunta,
                                     pergunta_da_quantidade, pergunta_do_tipo, Questionario, Resumo)
 from ..dominio.caracteristicas import marcas_em
+from ..dominio.portas import MotorSobrecarregado
+from ..servicos.pausa_motor import PAUSA
 from ..dominio.texto import sem_acentos
 from .familias import (AUTOMACAO, compor, compor_livre, ELETRICO, Familia, familia, FAMILIAS, MARCA, MARCAS_POR_TIPO,
                        PNEUMATICO)
@@ -37,7 +39,7 @@ from .theme import ACCENT_SOFT, BORDER, DANGER, icon, MUTED, SURFACE_2, TEXT, WA
 # tipos que se perguntam primeiro -> tipos das famílias fixas (o mecânico ainda não tem: pergunta-se o que é)
 TIPOS = {"Automação": (AUTOMACAO,), "Elétrico": (ELETRICO,), "Mecânico": (), "Pneumático": (PNEUMATICO,)}
 MAX_BOLHAS = 300  # a conversa guarda as últimas; as mais antigas saem (o histórico fica no separador Histórico)
-PRAZO_MOTOR_S = 25.0  # espera máxima pelas perguntas do motor; depois seguem as fixas (a resposta tardia é ignorada)
+PRAZO_MOTOR_S = 10.0  # espera máxima pelas perguntas do motor; depois seguem as fixas (a resposta tardia é ignorada)
 
 
 class _Mensageiro(QObject):
@@ -386,12 +388,17 @@ class PainelConversa(QWidget):
         if pedir is None:  # o motor deixou de estar pronto (ex: mudou nas definições)
             self._falhou(geracao, "nenhum motor pronto")
             return
+        if PAUSA.ativa():  # sobrecarregado há pouco: não se espera por ele
+            self._falhou(geracao, "o motor está sobrecarregado; volta a ser tentado daqui a uns minutos")
+            return
         mensageiro = self._mensageiro
 
         def correr() -> None:
             try:
                 q = pedir(espera.contexto)
             except Exception as e:  # noqa: BLE001 - qualquer falha leva às perguntas fixas
+                if isinstance(e, MotorSobrecarregado):
+                    PAUSA.pausar()  # as pesquisas e as perguntas seguintes não esperam por ele
                 erro = str(e) or type(e).__name__
                 try:
                     mensageiro.falhou.emit(geracao, erro)

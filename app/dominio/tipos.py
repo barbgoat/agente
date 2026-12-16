@@ -96,6 +96,23 @@ _GENERICAS = frozenset((
     "peca", "pecas", "metro", "metros", "alta", "baixa", "grande", "pequeno", "pequena", "standard", "normal"))
 
 
+_FEMININOS = ("eletroválvula", "fonte de alimentação")
+
+
+def um(nome: str) -> str:
+    """ "um cilindro pneumático", "uma eletroválvula"."""
+    return f"{'uma' if nome in _FEMININOS else 'um'} {nome}"
+
+
+def tipo_do_produto(nome: str, marca: str | None = None) -> Tipo | None:
+    """O tipo que o nome do produto (com a marca) diz, ou None se não disser nenhum dos da tabela."""
+    n = _t(f"{marca or ''} {nome}")
+    for tipo in TIPOS:
+        if tipo.produto.search(n) and not (tipo.nao and tipo.nao.search(n)):
+            return tipo
+    return None
+
+
 def palavras_do_material(texto: str) -> list[str]:
     """As palavras que dizem o que é: sem números, unidades ("mm"), marcas, cores nem palavras de duas letras."""
     return [w for w in terms(texto) if not w[0].isdigit() and len(w) > 2 and not re.fullmatch(_UNIDADE, w)

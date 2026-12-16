@@ -11,4 +11,5 @@
 - Parar e esperar pelo resultado. Não dizer que funciona nem fazer commit antes de o utilizador o colar.
 - Se houver falhas, corrigir só essas e dar o comando só para esses testes. A bateria completa corre outra vez no fim.
 - Não mudar o que um teste existente espera sem dizer porquê.
-- Falha conhecida, a ignorar: `test_avisos_motor__time_limit_covers_the_retries`.
+- Teste instável, a ignorar se falhar: `test_avisos_motor__time_limit_covers_the_retries` (mede tempos reais; cada
+  pedido ao motor abre uma ligação nova, cerca de 0,35 s, que às vezes passa o limite do teste).

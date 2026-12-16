@@ -31,13 +31,15 @@ from ..dominio.dominios_web import matching_domain
 from ..dominio.modelos import NAO_ENCONTRADO, OPCAO, ORDEM_CONFIANCAS, Site, today
 from ..dominio.caracteristicas import comparar, CONFERE, entender, palavras_em_falta, POR_CONFIRMAR
 from ..dominio.fichas import aplicar_ficha, confirmar_na_ficha
-from ..dominio.tipos import tipo_do_pedido
+from ..dominio.tipos import e_do_tipo, tipo_do_pedido, tipo_do_produto, um
+from .pausa_motor import mensagem_da_pausa, PAUSA
+from ..dominio.texto import sem_acentos
 from ..dominio.texto import as_written, code_norm, codigo_no_pedido, codigos_em, looks_like_code, norm_ref, terms
 from ..dominio.medidas import chave_marca, PENAL_OUTRA_MARCA, simplify_query
 from ..dominio.regras import (candidate, code_in_text, com_processo, decidir, EXTRACTION_SCHEMA, not_found, PHOTO_SCHEMA,
                               postprocess, QUERIES_SCHEMA, rank_candidates)
 from ..dominio.portas import (Catalogo, Definicoes, Image, LeitorWeb, Ligacoes, LLMError, MetricaPesquisa, Motor,
-                              Pagina, Repositorio)
+                              MotorSobrecarregado, Pagina, Repositorio)
 from ..dominio.niveis import NIVEIS, PAGINAS_EM_PARALELO
 from .pesquisa_web import PesquisaWeb, ResultadoWeb
 
@@ -82,6 +84,9 @@ class ItemResult:
     # pesquisa na Web (Exa): {"botao", "mensagem"} se ficou à espera de um clique (só "a confirmar", ou pedido vago);
     # {"contador"} se se procurou; {"na_web": True} nas respostas dos botões
     web: dict = field(default_factory=dict)
+    motor_pausado: bool = False  # o motor está sobrecarregado: os resultados foram lidos sem ele ("Tentar agora")
+    # opções do catálogo escondidas por serem de outro tipo de material que o pedido (mostram-se a pedido)
+    escondidas: list[dict] = field(default_factory=list)
 
     @property
     def encontrado(self) -> bool:
@@ -462,15 +467,25 @@ class Searcher:
                     ja.add(norm_ref(ref))
                 achadas.append(((-round(h["score"], 2), not ref, i), site.domain, h, ref))
         achadas.sort(key=lambda x: x[0])
+        tipo = tipo_do_pedido(res.pedido)
+        sem_tipo: list[tuple] = []
+        if tipo is not None:  # o tipo de material: os de outro tipo escondem-se, os que não o dizem vão para o fim
+            classe = {id(a): self._classe_da_opcao(tipo, a[2]) for a in achadas}
+            res.escondidas = [self._opcao(res, d, h, ref, f" Escondida: o nome diz que não é {um(tipo.nome)}.")
+                              for a in achadas if classe[id(a)] == "outro" for _, d, h, ref in [a]]
+            sem_tipo = [a for a in achadas if classe[id(a)] == "?"]
+            achadas = [a for a in achadas if classe[id(a)] == "mesmo"] + sem_tipo
         escondidas += max(0, len(achadas) - MAX_OPCOES)
-        opcoes = [{
-            "pedido": res.pedido, "quantidade": res.quantidade, "referencia": ref, "marca": h.get("marca") or None,
-            "fornecedor": dominio, "descricao": (h.get("nome") or "")[:160] or None, "preco": None, "data": None,
-            "datasheet": None, "link": h["url"], "confianca": OPCAO, "origem": "catalogo", "verificado": True,
-            "motor": None, "porque": "Opção: produto do catálogo guardado do site que corresponde às palavras do pedido. "
-            "Não foi comparado medida a medida com a página: confirme no link.", "duvida": None if ref else
-            "A loja ainda não mostrou a referência: clique duas vezes na linha para a ler na página.",
-        } for _, dominio, h, ref in achadas[:MAX_OPCOES]]
+        vistas = achadas[:MAX_OPCOES]
+        nota_tipo = f" O nome não diz se é {um(tipo.nome)}: confirme no link." if tipo else ""
+        opcoes = [self._opcao(res, d, h, ref, nota_tipo if a in sem_tipo else "")
+                  for a in vistas for _, d, h, ref in [a]]
+        if res.escondidas:
+            texto = f"{len(res.escondidas)} {'opção' if len(res.escondidas) == 1 else 'opções'} de outro tipo " \
+                    f"{'escondida' if len(res.escondidas) == 1 else 'escondidas'}"
+            res.processo["opcoes_escondidas"] = [f"{texto}, porque o nome diz outro material: "
+                                                 + ", ".join((r["descricao"] or r["link"])[:60] for r in res.escondidas[:6])
+                                                 + (", ..." if len(res.escondidas) > 6 else "")]
         if not opcoes:
             return
         total = len(opcoes) + escondidas
@@ -487,8 +502,35 @@ class Searcher:
         # das diferentes, primeiro as que podem servir (fonte com a tensão certa e mais corrente)
         fim = sorted((r for r in achados[1:] if diferente(r)),
                      key=lambda r: not comparar(res.pedido, r.get("descricao") or "", marca=r.get("marca") or None).pode_servir)
-        res.resultados = cabeca + opcoes + fim
+        n_sem_tipo = sum(1 for a in vistas if a in sem_tipo)
+        do_tipo, por_saber = opcoes[:len(opcoes) - n_sem_tipo], opcoes[len(opcoes) - n_sem_tipo:]
+        res.resultados = cabeca + do_tipo + fim + por_saber  # as que não dizem o tipo: no fim de tudo
         res.tempo_total_s = round(res.tempo_total_s + time.perf_counter() - t0, 2)
+
+    @staticmethod
+    def _opcao(res: ItemResult, dominio: str, h: dict, ref: str, nota: str = "") -> dict:
+        """Uma linha de opção, de um produto do catálogo guardado do site."""
+        return {
+            "pedido": res.pedido, "quantidade": res.quantidade, "referencia": ref, "marca": h.get("marca") or None,
+            "fornecedor": dominio, "descricao": (h.get("nome") or "")[:160] or None, "preco": None, "data": None,
+            "datasheet": None, "link": h["url"], "confianca": OPCAO, "origem": "catalogo", "verificado": True,
+            "motor": None, "porque": "Opção: produto do catálogo guardado do site que corresponde às palavras do pedido. "
+            "Não foi comparado medida a medida com a página: confirme no link." + nota, "duvida": None if ref else
+            "A loja ainda não mostrou a referência: clique duas vezes na linha para a ler na página.",
+        }
+
+    @staticmethod
+    def _classe_da_opcao(tipo, h: dict) -> str:
+        """"mesmo": o nome diz que é do tipo pedido; "outro": diz que é de outro tipo (ou o que faz dele outra coisa,
+        ex: "fechadura" num cilindro); "?": não diz o tipo."""
+        nome, marca = h.get("nome") or "", h.get("marca")
+        do_produto = tipo_do_produto(nome, marca)
+        if do_produto is tipo:
+            return "mesmo"
+        if do_produto is not None or not e_do_tipo(tipo, nome, "", marca) and tipo.nao and \
+                tipo.nao.search(" ".join(sem_acentos(f"{marca or ''} {nome}").split())):
+            return "outro"
+        return "?"
 
     # ------------------------------------------------------------------ pesquisa na Web (Exa)
     def pesquisa_web(self) -> PesquisaWeb:
@@ -643,7 +685,7 @@ class Searcher:
             r["pedido"] = pedido
         if fora:
             tipo = tipo_do_pedido(pedido)
-            res.processo["sem_motor"] = [f"Tirados por não serem {f'um {tipo.nome}' if tipo else 'do material pedido'}: "
+            res.processo["sem_motor"] = [f"Tirados por não serem {um(tipo.nome) if tipo else 'do material pedido'}: "
                                          f"{', '.join(fora[:6])}{', ...' if len(fora) > 6 else ''}."]
         if not res.resultados:
             tipo = tipo_do_pedido(pedido)
@@ -749,7 +791,8 @@ class Searcher:
                           simples=True).get("consultas", []):
                 juntar(q)
         except LLMError as e:
-            res.avisos.append(f"Termos de pesquisa: {e}")
+            if not isinstance(e, MotorSobrecarregado):  # a sobrecarga tem o seu aviso, no fim
+                res.avisos.append(f"Termos de pesquisa: {e}")
             juntar(simplify_query(pedido))  # sem os termos do motor, pelo menos as palavras como as lojas escrevem
         if adiantado is not None:
             adiantado.exception()  # espera que acabe, para não pedir a mesma página duas vezes
@@ -764,6 +807,11 @@ class Searcher:
 
     def _com_motor(self, metrica: MetricaPesquisa, engine: Motor, pedido: str, quantidade: float | None,
                    force_web: bool, recuperar: bool) -> ItemResult:
+        if recuperar and PAUSA.ativa():  # sobrecarregado há pouco: nem se tenta, para não esperar por ele outra vez
+            res = self._sem_motor(metrica, pedido, quantidade, force_web)
+            res.motor_pausado = True
+            res.avisos.insert(0, mensagem_da_pausa())
+            return res
         t0 = time.perf_counter()
         res = ItemResult(pedido=pedido, quantidade=quantidade, motor=engine.motor, modelo=engine.primary.modelo)
         self.progress(f"Base local: {pedido}")
@@ -777,9 +825,16 @@ class Searcher:
         costs: list[float] = []
 
         def call(system: str, user: str, schema: dict, simples: bool = False):
+            if recuperar and PAUSA.ativa():  # desistiu-se dele noutro pedido desta pesquisa: não se espera outra vez
+                raise MotorSobrecarregado(mensagem_da_pausa())
             metrica.modelo, inicio = engine.primary.modelo, time.perf_counter()
             try:
                 r = engine.complete_json(system, user, schema, simples=simples)
+            except MotorSobrecarregado:
+                if recuperar:  # na comparação de motores não: compara-se o que cada um faz
+                    PAUSA.pausar()
+                    res.motor_pausado = True
+                raise
             finally:
                 metrica.tempo_motor_s += time.perf_counter() - inicio
             metrica.modelo, metrica.fallback = r.modelo, metrica.fallback or r.fallback
@@ -857,6 +912,8 @@ class Searcher:
             metrica.motor_falhou = True
             res.erro = str(e)
             res.resultados = [not_found(pedido, quantidade, f"Erro do motor: {e}", engine.motor)]
+            if res.motor_pausado:
+                res.avisos.insert(0, mensagem_da_pausa())
             if recuperar:
                 self._recuperar(metrica, res)
         res.custo_usd = round(sum(costs), 6) if costs else None
@@ -891,13 +948,18 @@ class Searcher:
         if sem.processo.get("sem_motor"):
             res.processo["sem_motor"] = sem.processo["sem_motor"]
         if not sem.encontrado:
+            if res.motor_pausado:  # o aviso da sobrecarga já diz o que se passa; segue sem motor (e para a Web)
+                res.erro, res.motor, res.modelo = None, None, ""
+                res.resultados = sem.resultados
+                return
             motivo = (sem.resultados[0].get("duvida") or "") if sem.resultados else ""
             if motivo.startswith("Os produtos encontrados não são"):  # diz-se porque não há resultados sem ele
                 r = res.resultados[0]
                 r["duvida"] = " ".join(x for x in (r.get("duvida"), f"Sem motor: {motivo}") if x)
             return
-        res.avisos.append(f"O motor falhou: {(res.erro or '').rstrip('. ')}. Os resultados de \"{res.pedido}\" foram lidos "
-                          "diretamente das páginas, sem motor: confirme-os no link.")
+        if not res.motor_pausado:  # sobrecarregado: o aviso da pausa já diz que os resultados são sem motor
+            res.avisos.append(f"O motor falhou: {(res.erro or '').rstrip('. ')}. Os resultados de \"{res.pedido}\" "
+                              "foram lidos diretamente das páginas, sem motor: confirme-os no link.")
         res.resultados, res.n_paginas = sem.resultados, sem.n_paginas
         res.erro, res.motor, res.modelo = None, None, ""
 

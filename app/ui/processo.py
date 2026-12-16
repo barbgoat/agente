@@ -74,6 +74,9 @@ class ProcessoDialog(QDialog):
             if processo.get("sem_motor"):
                 linhas.append("Sem motor, de outro material:")
                 linhas += [f"    {x}" for x in processo["sem_motor"]]
+            if processo.get("opcoes_escondidas"):
+                linhas.append("Opções do catálogo:")
+                linhas += [f"    {x}" for x in processo["opcoes_escondidas"]]
             if processo.get("fichas"):
                 linhas.append("Fichas técnicas:")
                 linhas += [f"    {x}" for x in processo["fichas"]]

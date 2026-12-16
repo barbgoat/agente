@@ -111,6 +111,8 @@ from app.dominio.modelos import LinkWeb
 from app.dominio.regras import codigo_trocado, not_found
 from app.dominio.tipos import mesmo_material, tipo_do_pedido
 from app.dominio.questionario import ja_no_pedido
+from app.dominio.portas import MotorSobrecarregado
+from app.servicos.pausa_motor import AVISO as AVISO_PAUSA, PAUSA, PausaDoMotor
 from app.dominio.texto import codigo_modelo, codigo_no_pedido
 from app.fontes.exa import Exa
 from app.fontes.fabricantes import marca_do_site, tipo_de_pagina
@@ -136,6 +138,7 @@ def config_verdadeira_intocada(tmp_path, monkeypatch):
     monkeypatch.delenv("EXA_API_KEY", raising=False)  # os testes nunca chamam a Exa: sem chave, nem sairia daqui
     gravar = Config.save
     monkeypatch.setattr(Config, "save", lambda self, path=tmp_path / "config.json": gravar(self, path))
+    PAUSA.retomar()  # a pausa do motor (sobrecarregado) é de todo o programa: nenhum teste a herda de outro
 
 
 @pytest.fixture
@@ -1949,7 +1952,8 @@ def test_avisos_motor__overloaded_service_retries_then_clear_message(monkeypatch
     cfg = OpenAIConfig(nome="Google Gemini", base_url=GEMINI, modelo="gemini-3.8-flash")
     with pytest.raises(LLMError, match="sobrecarregado.*A chave está certa.*Modelo de reserva") as e:
         OpenAICompatProvider(cfg, "k", transport=httpx.MockTransport(sempre_503)).complete_json("s", "u", {})
-    assert len(pedidos) == 3 and "{" not in str(e.value)  # tentou 3 vezes; sem texto técnico
+    assert len(pedidos) == 2 and "{" not in str(e.value)  # dois 503 seguidos: desiste; sem texto técnico
+    assert isinstance(e.value, MotorSobrecarregado)
 
     respostas = [httpx.Response(503, text=corpo),
                  httpx.Response(200, json={"choices": [{"message": {"content": '{"ok": true}'}}]})]
@@ -1970,7 +1974,6 @@ def test_avisos_motor__reserve_model_used_when_main_is_overloaded(monkeypatch):
 
     import app.llm.openai_compat as oc
     monkeypatch.setattr(oc, "ESPERAS_S", (0.0, 0.0))
-    monkeypatch.setattr(oc, "ESPERAS_COM_RESERVA_S", (0.0,))
     monkeypatch.setattr(oc, "_CHEIO", {})
     modelos = []
 
@@ -1985,7 +1988,7 @@ def test_avisos_motor__reserve_model_used_when_main_is_overloaded(monkeypatch):
     p = OpenAICompatProvider(cfg, "k", transport=httpx.MockTransport(servidor))
     r = p.complete_json("s", "u", {})
     assert r.data == {"ok": True} and r.modelo == "gemini-3.5-flash-lite"
-    assert modelos == ["gemini-3.8-flash", "gemini-3.8-flash", "gemini-3.5-flash-lite"]  # 1 nova tentativa só
+    assert modelos == ["gemini-3.8-flash", "gemini-3.5-flash-lite"]  # com reserva, um 503 passa logo para ela
     modelos.clear()
     p.complete_json("s", "u", {})  # logo a seguir: o principal esteve cheio, vai direto à reserva
     assert modelos == ["gemini-3.5-flash-lite"]
@@ -1994,7 +1997,6 @@ def test_avisos_motor__reserve_model_used_when_main_is_overloaded(monkeypatch):
 def test_avisos_motor__both_models_overloaded_message(monkeypatch):
     import app.llm.openai_compat as oc
     monkeypatch.setattr(oc, "ESPERAS_S", (0.0, 0.0))
-    monkeypatch.setattr(oc, "ESPERAS_COM_RESERVA_S", (0.0,))
     monkeypatch.setattr(oc, "_CHEIO", {})
     cfg = OpenAIConfig(nome="Google Gemini", base_url=GEMINI, modelo="a", modelo_reserva="b")
     p = OpenAICompatProvider(cfg, "k", transport=httpx.MockTransport(lambda r: httpx.Response(503)))
@@ -2062,12 +2064,11 @@ def test_avisos_motor__time_limit_covers_the_retries(monkeypatch, servidor_lento
     """Erro de sobrecarga e nova tentativa contam para o mesmo limite, em vez de o recomeçarem."""
     import app.llm.openai_compat as oc
     monkeypatch.setattr(oc, "LIMITE_COM_RESERVA_S", 1.0)
-    monkeypatch.setattr(oc, "ESPERAS_COM_RESERVA_S", (0.0, 0.0, 0.0, 0.0, 0.0))
     monkeypatch.setattr(oc, "_CHEIO", {})
     servidor_lento.demora, servidor_lento.estado = {"cheio": 0.7}, {"cheio": 503}
     cfg = OpenAIConfig(nome="X", base_url=servidor_lento.url, modelo="cheio", modelo_reserva="rapido")
     r = OpenAICompatProvider(cfg, "k").complete_json("s", "u", {})
-    assert r.modelo == "rapido" and servidor_lento.pedidos == ["cheio", "cheio", "rapido"]
+    assert r.modelo == "rapido" and servidor_lento.pedidos == ["cheio", "rapido"]
     assert r.tempo_s < 2
 
 
@@ -3846,7 +3847,6 @@ def compat(responder, **cfg):
 
 def test_logs__uma_linha_por_tentativa_com_o_id_da_pesquisa(registo, monkeypatch):
     import app.llm.openai_compat as oc
-    monkeypatch.setattr(oc, "ESPERAS_COM_RESERVA_S", (0.0,))
     monkeypatch.setattr(oc, "_CHEIO", {})
 
     def responder(req):
@@ -3858,8 +3858,7 @@ def test_logs__uma_linha_por_tentativa_com_o_id_da_pesquisa(registo, monkeypatch
         compat(responder, modelo_reserva="reserva").complete_json("s", "pedido secreto", {})
     ls = linhas(registo(), "motor")
     assert [(l["modelo"], l["erro"], l["http"], l["tin"], l["tout"]) for l in ls] == [
-        ("principal", "Sobrecarga", "503", "-", "-"), ("principal", "Sobrecarga", "503", "-", "-"),
-        ("reserva", "-", "200", "7", "3")]
+        ("principal", "Sobrecarga", "503", "-", "-"), ("reserva", "-", "200", "7", "3")]
     assert {l["id"] for l in ls} == {pid}
     for x in ("secret", "corpo do erro", "segredo-1"):
         assert x not in registo()
@@ -4028,7 +4027,6 @@ def gemini(monkeypatch):
     é a lista dos pedidos recebidos."""
     monkeypatch.setattr(oc, "_CHEIO", {})
     monkeypatch.setattr(oc, "ESPERAS_S", (0.0, 0.0))
-    monkeypatch.setattr(oc, "ESPERAS_COM_RESERVA_S", (0.0,))
 
     def criar(nivel, responde=lambda m: 200, url=GEMINI, reserva="rapido"):
         pedidos = []
@@ -4072,7 +4070,7 @@ def test_niveis__fotos_vao_ao_modelo_principal_em_todos_os_niveis(gemini):
 def test_niveis__reserva_trabalha_sempre_com_o_raciocinio_minimo(gemini):
     p, pedidos = gemini("high", lambda m: 503 if m == "principal" else 200)
     assert p.complete_json("s", "u", {}).modelo == "rapido"
-    assert resumo(pedidos) == [("principal", "high"), ("principal", "high"), ("rapido", "low")]
+    assert resumo(pedidos) == [("principal", "high"), ("rapido", "low")]
 
 
 def test_niveis__modelo_rapido_cheio_passa_para_o_principal(gemini):
@@ -4132,7 +4130,7 @@ def test_niveis__high_espera_mais_do_que_medium_pelo_mesmo_modelo(gemini):
     p.complete_json("s", "u", {})
     assert resumo(pedidos) == [("rapido", "low")]  # já se sabe que demora mais de 30 s
     p, pedidos = gemini("high")
-    assert p.limite_s == 90 and p.complete_json("s", "u", {}).modelo == "principal"  # mas pode responder em 90 s
+    assert p.limite_s == 45 and p.complete_json("s", "u", {}).modelo == "principal"  # mas pode responder em 45 s
 
 
 def test_niveis__nivel_escolhe_o_esforco_do_claude():
@@ -6711,6 +6709,241 @@ def test_conversa__motor_falhou_e_as_fixas_nao_perguntam_a_marca(qapp):
     esperar_o_motor(c)
     assert c.bolhas()[-1] == "Quantas unidades?"
     c.deleteLater()
+
+
+# ====================================================================================================================
+# MOTOR_PAUSA
+# Motor sobrecarregado: no máximo 45 s por modelo e 60 s por pedido; dois 503 seguidos e desiste; depois, 5 minutos
+# sem o tentar (pesquisas e perguntas), com o aviso e o botão "Tentar agora". As perguntas esperam no máximo 10 s.
+# ====================================================================================================================
+def test_motor_pausa__limites_pedidos():
+    import app.servicos.pausa_motor as pm
+    import app.ui.conversa as conversa
+    assert (oc.LIMITE_POR_MODELO_S, oc.LIMITE_TOTAL_S, oc.SOBRECARGAS_SEGUIDAS) == (45.0, 60.0, 2)
+    assert pm.PAUSA_S == 300 and conversa.PRAZO_MOTOR_S == 10
+    assert max(n.limite_s for n in NIVEIS.values()) <= 45
+    assert AVISO_PAUSA == "Motor sobrecarregado; resultados sem motor."  # sem "IA" nos textos visíveis
+
+
+def test_motor_pausa__dois_503_seguidos_desiste_em_todos_os_modelos(monkeypatch):
+    import json as _json
+    monkeypatch.setattr(oc, "ESPERAS_S", (0.0, 0.0, 0.0))
+    monkeypatch.setattr(oc, "_CHEIO", {})
+    modelos = []
+
+    def servidor(respostas):
+        def h(r):
+            modelos.append(_json.loads(r.content)["model"])
+            x = respostas.pop(0)
+            return httpx.Response(x, json={"model": modelos[-1], "choices": [{"message": {"content": '{"ok": 1}'}}]})
+        return httpx.MockTransport(h)
+    sem_reserva = OpenAIConfig(nome="Google Gemini", base_url=GEMINI, modelo="a")
+    with pytest.raises(MotorSobrecarregado):
+        OpenAICompatProvider(sem_reserva, "k", transport=servidor([503, 503, 200, 200])).complete_json("s", "u", {})
+    assert modelos == ["a", "a"]  # não chega à 3.ª tentativa
+    oc._CHEIO.clear()
+    modelos.clear()
+    com_reserva = OpenAIConfig(nome="Google Gemini", base_url=GEMINI, modelo="a", modelo_reserva="b")
+    with pytest.raises(MotorSobrecarregado, match="os modelos a e b estão sobrecarregados"):
+        OpenAICompatProvider(com_reserva, "k", transport=servidor([503, 503, 200])).complete_json("s", "u", {})
+    assert modelos == ["a", "b"]  # um 503 em cada: dois seguidos
+    # um 503 entre respostas boas não conta como seguido
+    oc._CHEIO.clear()
+    modelos.clear()
+    p = OpenAICompatProvider(sem_reserva, "k", transport=servidor([503, 200, 503, 200]))
+    assert p.complete_json("s", "u", {}).data == {"ok": 1} and p.complete_json("s", "u", {}).data == {"ok": 1}
+    assert modelos == ["a", "a", "a", "a"]
+
+
+def test_motor_pausa__um_modelo_lento_espera_no_maximo_o_limite(monkeypatch, servidor_lento):
+    monkeypatch.setattr(oc, "LIMITE_POR_MODELO_S", 0.4)
+    monkeypatch.setattr(oc, "_CHEIO", {})
+    servidor_lento.demora = {"lento": 5}
+    cfg = OpenAIConfig(nome="X", base_url=servidor_lento.url, modelo="lento")
+    t0 = time.monotonic()
+    with pytest.raises(MotorSobrecarregado, match="não respondeu a tempo"):
+        OpenAICompatProvider(cfg, "k").complete_json("s", "u", {})
+    assert time.monotonic() - t0 < 2  # antes esperava 180 s pelo último modelo
+
+
+def test_motor_pausa__o_pedido_inteiro_espera_no_maximo_o_total(monkeypatch, servidor_lento):
+    monkeypatch.setattr(oc, "LIMITE_COM_RESERVA_S", 0.4)
+    monkeypatch.setattr(oc, "LIMITE_POR_MODELO_S", 5.0)
+    monkeypatch.setattr(oc, "LIMITE_TOTAL_S", 1.2)
+    monkeypatch.setattr(oc, "_CHEIO", {})
+    servidor_lento.demora = {"lento": 5, "reserva": 5}
+    cfg = OpenAIConfig(nome="X", base_url=servidor_lento.url, modelo="lento", modelo_reserva="reserva")
+    t0 = time.monotonic()
+    with pytest.raises(MotorSobrecarregado, match="os modelos lento e reserva não responderam a tempo"):
+        OpenAICompatProvider(cfg, "k").complete_json("s", "u", {})
+    assert time.monotonic() - t0 < 2.5 and servidor_lento.pedidos == ["lento", "reserva"]
+
+
+def test_motor_pausa__claude_sobrecarregado_desiste():
+    def handler(req):
+        return httpx2.Response(529, json={"type": "error", "error": {"type": "overloaded_error", "message": "Overloaded"}})
+    client = anthropic.Anthropic(api_key="k", max_retries=0, http_client=anthropic.DefaultHttpxClient(
+        transport=httpx2.MockTransport(handler)))
+    with pytest.raises(MotorSobrecarregado, match="sobrecarregado"):
+        ClaudeProvider(ClaudeConfig(), "k", client=client).complete_json("s", "u", {"type": "object"})
+
+
+def test_motor_pausa__a_pausa_dura_5_minutos_ou_ate_tentar_agora():
+    agora = [1000.0]
+    p = PausaDoMotor(lambda: agora[0])
+    assert not p.ativa()
+    p.pausar()
+    agora[0] += 299
+    assert p.ativa() and 0 < p.restante_s() <= 1
+    agora[0] += 2
+    assert not p.ativa()
+    p.pausar()
+    p.retomar()
+    assert not p.ativa()
+
+
+class MotorCheio(FakeProvider):
+    """Um motor que desiste por sobrecarga (dois 503 seguidos) em todos os pedidos."""
+
+    def complete_json(self, system, user, schema, image=None, max_tokens=8000, simples=False):
+        self.calls.append("cheio")
+        raise MotorSobrecarregado("Google Gemini: o modelo x está sobrecarregado neste momento (erro 503).")
+
+
+def test_motor_pausa__pesquisa_continua_sem_motor_e_os_seguintes_nao_esperam(store, project):
+    s = _searcher(store, project)
+    cheio = MotorCheio()
+    r = s.search_item(Engine(cheio), "tubo pneumático 12 mm")
+    assert r.encontrado and r.motor is None and r.erro is None and r.motor_pausado
+    assert r.resultados[0]["referencia"] == "PUN-12X2-BL"  # lido das páginas, sem motor
+    assert r.avisos[0].startswith(AVISO_PAUSA) and "Tentar agora" in r.avisos[0]
+    assert not [a for a in r.avisos if a.startswith("O motor falhou")]  # um só aviso, claro
+    assert PAUSA.ativa() and cheio.calls == ["cheio"]  # desistiu logo: não voltou a tentar na análise
+    r = s.search_item(Engine(cheio), "tubo pneumático 12 mm")  # o pedido seguinte nem tenta
+    assert cheio.calls == ["cheio"] and r.motor_pausado and r.avisos[0].startswith(AVISO_PAUSA)
+    assert r.resultados[0]["referencia"] == "PUN-12X2-BL"
+    PAUSA.retomar()  # "Tentar agora"
+    bom = FakeProvider()
+    r = s.search_item(Engine(bom), "tubo pneumático 12 mm")
+    assert bom.calls and not r.motor_pausado and r.motor == "claude"
+
+
+def test_motor_pausa__outras_falhas_do_motor_nao_pausam(store, project):
+    s = _searcher(store, project)
+    s.search_item(Engine(FakeProvider(fail=True)), "tubo pneumático 12 mm")
+    assert not PAUSA.ativa()
+    s.compare_item([Engine(MotorCheio()), Engine(FakeProvider("openai", "B"))], "tubo pneumático 12 mm")
+    assert not PAUSA.ativa()  # na comparação de motores compara-se o que cada um faz: não se pausa
+
+
+def test_motor_pausa__janela_mostra_o_aviso_e_tentar_agora(janela_niveis):
+    v = janela_niveis.vista()
+    PAUSA.pausar()
+    res = ItemResult(pedido="tubo", quantidade=None, motor_pausado=True, avisos=[AVISO_PAUSA],
+                     resultados=[not_found("tubo")])
+    v._show_item([res])
+    assert not v.barra_motor.isHidden() and v.texto_motor.text() == AVISO_PAUSA
+    assert v.b_tentar.text().strip() == "Tentar agora"
+    v.b_tentar.click()
+    assert not PAUSA.ativa() and v.barra_motor.isHidden()
+
+
+def test_motor_pausa__perguntas_nao_esperam_pelo_motor_em_pausa(qapp):
+    pedidos = []
+
+    def motor(contexto):
+        pedidos.append(contexto)
+        return ler_questionario(PERGUNTAS_DO_MOTOR)
+    PAUSA.pausar()
+    c = PainelConversa(motor=lambda: motor)
+    c.chips["Pneumático"].click()
+    esperar_o_motor(c)
+    assert pedidos == [] and c.bolhas()[-1] == "Qual destes?"  # as fixas, logo
+    assert any("sobrecarregado" in b for b in c.bolhas())
+    c.deleteLater()
+
+
+def test_motor_pausa__perguntas_com_o_motor_sobrecarregado_pausam(qapp):
+    def cheio(contexto):
+        raise MotorSobrecarregado("Google Gemini: o modelo x está sobrecarregado")
+    c = PainelConversa(motor=lambda: cheio)
+    c.chips["Pneumático"].click()
+    esperar_o_motor(c)
+    assert PAUSA.ativa() and c.bolhas()[-1] == "Qual destes?"
+    c.deleteLater()
+
+
+# ------------------------------------------------------------------ opções do catálogo: o tipo de material
+class CatalogoFalso:
+    def __init__(self, hits):
+        self.hits = hits
+
+    def opcoes(self, pedido, limite):
+        return [dict(h) for h in self.hits], len(self.hits)
+
+
+def _opcao_do_catalogo(ref, nome, score, marca=None):
+    return {"url": f"https://www.fornecedor1.pt/p/{ref}", "nome": nome, "marca": marca, "referencia": ref,
+            "score": score}
+
+
+OPCOES_CILINDRO = [
+    _opcao_do_catalogo("DSBC-1", "Cilindro normalizado DSBC 32x100", 0.9, "Festo"),
+    _opcao_do_catalogo("F-1", "Cilindro de fechadura 30 mm", 0.85),        # outro tipo
+    _opcao_do_catalogo("T-1", "Tampa TCPERC 100", 0.8, "Basor"),           # não diz o tipo
+    _opcao_do_catalogo("C-1", "Contactor 9A 4kW", 0.7, "Siemens"),         # outro tipo
+    _opcao_do_catalogo("A-1", "Cilindro de alumínio para transformador", 0.6),  # o nome diz que é outra coisa
+    _opcao_do_catalogo("D-2", "Atuador linear pneumático 32x100", 0.5),    # sinónimo: do tipo
+]
+
+
+def _com_catalogo(store, project, monkeypatch, hits):
+    """Um Searcher com um só site, cujo catálogo guardado dá estes produtos como opções."""
+    cfg = make_cfg()
+    cfg.sites = cfg.sites[:1]
+    lig = replace(ligacoes(), catalogos=SimpleNamespace(abrir=lambda fonte, progress, avisos: CatalogoFalso(hits)),
+                  fonte_para=lambda site, web: SimpleNamespace(catalogo_de_codigos=False, semelhanca_minima=0.0,
+                                                               dominio=site.domain))
+    return Searcher(cfg, store, project.id, lig, web=WebSearcher(cfg, transport=fake_site_transport()))
+
+
+def test_opcoes__outro_tipo_escondido_e_sem_tipo_no_fim(store, project, monkeypatch):
+    s = _com_catalogo(store, project, monkeypatch, OPCOES_CILINDRO)
+    alternativa = {**not_found(CILINDRO), "referencia": "X-9", "confianca": "alternativa", "descricao": "Cilindro X"}
+    res = ItemResult(pedido=CILINDRO, quantidade=None, resultados=[alternativa])
+    s._juntar_opcoes(res)
+    assert [r["referencia"] for r in res.resultados] == ["X-9", "DSBC-1", "D-2", "T-1"]  # sem tipo: no fim de tudo
+    assert "O nome não diz se é um cilindro pneumático" in res.resultados[-1]["porque"]
+    assert sorted(r["referencia"] for r in res.escondidas) == ["A-1", "C-1", "F-1"]
+    assert all(r["confianca"] == OPCAO and "Escondida" in r["porque"] for r in res.escondidas)
+    assert res.n_opcoes == 3  # as escondidas não contam
+    assert res.processo["opcoes_escondidas"][0].startswith("3 opções de outro tipo escondidas")
+
+
+def test_opcoes__so_de_outro_tipo_fica_tudo_escondido(store, project, monkeypatch):
+    s = _com_catalogo(store, project, monkeypatch, OPCOES_CILINDRO[1:2])
+    res = ItemResult(pedido=CILINDRO, quantidade=None, resultados=[not_found(CILINDRO)])
+    s._juntar_opcoes(res)
+    assert res.resultados[0]["referencia"] == NAO_ENCONTRADO and [r["referencia"] for r in res.escondidas] == ["F-1"]
+
+
+def test_opcoes__pedido_sem_tipo_conhecido_mostra_todas(store, project, monkeypatch):
+    s = _com_catalogo(store, project, monkeypatch, OPCOES_CILINDRO)
+    res = ItemResult(pedido="material de obra 100", quantidade=None, resultados=[not_found("material de obra 100")])
+    s._juntar_opcoes(res)
+    assert len(res.resultados) == len(OPCOES_CILINDRO) and res.escondidas == []
+
+
+def test_opcoes__janela_mostra_quantas_escondidas_e_mostra_a_pedido(janela_niveis):
+    v = janela_niveis.vista()
+    escondida = {**not_found(CILINDRO), "referencia": "F-1", "confianca": OPCAO, "descricao": "Cilindro de fechadura",
+                 "link": "https://www.fornecedor1.pt/p/F-1"}
+    res = ItemResult(pedido=CILINDRO, quantidade=None, resultados=[not_found(CILINDRO)], escondidas=[escondida])
+    v._show_item([res])
+    assert not v.barra_escondidas.isHidden() and v.texto_escondidas.text() == "1 opção de outro tipo escondida."
+    assert "F-1" not in [r.get("referencia") for r in v.t_main.rows]
+    v.b_escondidas.click()
+    assert "F-1" in [r.get("referencia") for r in v.t_main.rows] and v.barra_escondidas.isHidden()
 
 if __name__ == "__main__":
     sys.exit(pytest.main(["-q", __file__, *sys.argv[1:]]))

@@ -15,6 +15,11 @@ class LLMError(Exception):
     """Falha do motor (rede, chave, quota, resposta inválida...)."""
 
 
+class MotorSobrecarregado(LLMError):
+    """O serviço do motor está sobrecarregado ou não responde a tempo (dois erros 503 seguidos, ou passou o tempo
+    máximo do pedido): a pesquisa continua sem motor e não se volta a tentar durante uns minutos."""
+
+
 @dataclass
 class Image:
     data: bytes

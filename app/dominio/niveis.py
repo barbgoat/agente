@@ -35,8 +35,8 @@ NIVEIS: dict[str, Nivel] = {n.id: n for n in (
           catalogo_antes=False),
     Nivel("high", "HIGH", "completa",
           "HIGH: a mais completa, a mais lenta e a que gasta mais. Lê o dobro das páginas, completa o catálogo da "
-          "loja antes de responder e dá mais tempo ao modelo principal (até 90 s).",
-          esforco="high", modelo_rapido=False, limite_s=90, termos_do_motor=True, vezes_paginas=2,
+          "loja antes de responder e dá mais tempo ao modelo principal (até 45 s).",
+          esforco="high", modelo_rapido=False, limite_s=45, termos_do_motor=True, vezes_paginas=2,
           catalogo_antes=True),
 )}
 NIVEL_PADRAO = "medium"

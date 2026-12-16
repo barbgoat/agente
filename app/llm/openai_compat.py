@@ -13,7 +13,8 @@ import httpx
 
 from ..infra.config import OpenAIConfig
 from ..dominio.dominios_web import domain_allowed, host_of
-from ..dominio.portas import Image, LLMError, LLMResult, MetricaPedido, Metricas, MotorLLM, SEM_METRICAS
+from ..dominio.portas import (Image, LLMError, LLMResult, MetricaPedido, Metricas, MotorLLM, MotorSobrecarregado,
+                              SEM_METRICAS)
 from .base import parse_json_text
 
 log = logging.getLogger("articlab.llm")
@@ -25,8 +26,10 @@ KEY_HOSTS = ["openrouter.ai", "together.xyz", "together.ai", "groq.com", "openai
 # serviço sobrecarregado ou falha passageira: tenta de novo sozinho, com estas pausas (segundos)
 SOBRECARGA = (500, 502, 503, 504, 529)
 ESPERAS_S = (2.0, 6.0)
-ESPERAS_COM_RESERVA_S = (2.0,)   # com modelo de reserva, não vale a pena esperar muito pelo principal
-LIMITE_S = 180.0                 # espera máxima por uma resposta
+ESPERAS_COM_RESERVA_S = ()       # com modelo de reserva, um erro de sobrecarga passa logo para ela
+SOBRECARGAS_SEGUIDAS = 2         # dois erros de sobrecarga seguidos (em qualquer modelo): desiste e segue sem motor
+LIMITE_POR_MODELO_S = 45.0       # espera máxima por um modelo, com as repetições
+LIMITE_TOTAL_S = 60.0            # espera máxima pelo pedido inteiro: todos os modelos e todas as tentativas
 LIMITE_COM_RESERVA_S = 30.0      # havendo outro modelo a seguir: ao fim deste tempo (com repetições) passa para ele
 CHEIO_DURANTE_S = 120.0          # depois de uma sobrecarga ou demora, salta esse modelo durante este tempo
 LIMITE_DIARIO_DURANTE_S = 3600.0  # idem, quando se gastaram os pedidos do dia (Gemini gratuito: 20 no 3.8-flash)
@@ -102,25 +105,36 @@ class OpenAICompatProvider(MotorLLM):
                     m.erro = "RespostaIlegivel"
         self.metricas.pedido_motor(m)
 
-    def _post(self, payload: dict, esperas: tuple = (), fim: float | None = None) -> dict:
-        """fim: hora (time.monotonic) a partir da qual já não se espera, e o modelo conta como sobrecarregado."""
+    def _post(self, payload: dict, esperas: tuple | None = None, fim: float | None = None,
+              seguidas: list[int] | None = None) -> dict:
+        """fim: hora (time.monotonic) a partir da qual já não se espera, e o modelo conta como sobrecarregado.
+        seguidas: [quantos erros de sobrecarga seguidos houve neste pedido], partilhado por todos os modelos."""
         headers = {"Content-Type": "application/json"}
         if self.api_key:
             headers["Authorization"] = f"Bearer {self.api_key}"
         url = self.cfg.base_url.rstrip("/") + "/chat/completions"
-        esperas = esperas or ESPERAS_S
+        esperas = ESPERAS_S if esperas is None else esperas
+        seguidas = [0] if seguidas is None else seguidas
+        if fim is None:
+            fim = time.monotonic() + LIMITE_POR_MODELO_S
         for tentativa in range(len(esperas) + 1):
-            timeout = LIMITE_S if fim is None else max(0.1, fim - time.monotonic())
+            timeout = max(0.1, fim - time.monotonic())
             t0 = time.perf_counter()
             try:
                 with httpx.Client(timeout=timeout, transport=self._transport) as c:
                     r = c.post(url, json=payload, headers=headers)
             except httpx.HTTPError as e:
                 self._registar(payload.get("model", ""), t0, None, type(e).__name__)
-                if fim is not None and isinstance(e, httpx.ReadTimeout):  # há ligação, mas o modelo não responde
+                if isinstance(e, httpx.ReadTimeout):  # há ligação, mas o modelo não responde a tempo
                     raise _Demora(504, payload.get("model", "")) from e
                 raise LLMError(f"{self.nome}: sem ligação ao endpoint ({type(e).__name__}).") from e
             self._registar(payload.get("model", ""), t0, r)
+            if r.status_code in SOBRECARGA:
+                seguidas[0] += 1
+                if seguidas[0] >= SOBRECARGAS_SEGUIDAS:
+                    raise _Desiste(r.status_code, payload.get("model", ""))
+            else:
+                seguidas[0] = 0
             if r.status_code not in SOBRECARGA or tentativa == len(esperas):
                 break
             if fim is not None and time.monotonic() + esperas[tentativa] >= fim:
@@ -170,24 +184,36 @@ class OpenAICompatProvider(MotorLLM):
                 ordem = [(reserva, "low"), (model, "low")]
         elif simples:
             ordem = [(model, "low")]
-        limite = LIMITE_COM_RESERVA_S if self.limite_s is None else self.limite_s
+        limite = min(LIMITE_COM_RESERVA_S if self.limite_s is None else self.limite_s, LIMITE_POR_MODELO_S)
         t0 = time.perf_counter()
+        fim_total = time.monotonic() + LIMITE_TOTAL_S
+        seguidas = [0]       # erros de sobrecarga seguidos, em todos os modelos deste pedido
+        tentados: list[str] = []
         for i, (m, esforco) in enumerate(ordem):
             ultimo = i == len(ordem) - 1
             chave = (self.cfg.base_url, m)
             ate, esperou = _CHEIO.get(chave, (0.0, 0.0))
             if not ultimo and ate > time.monotonic() and limite <= esperou:
                 continue  # falhou há pouco: vai direto ao seguinte
+            agora = time.monotonic()
+            if fim_total - agora < 0.5:
+                raise MotorSobrecarregado(self._msg_demora(tentados or [m]))
+            tentados.append(m)
+            fim = min(agora + (LIMITE_POR_MODELO_S if ultimo else limite), fim_total)
             try:
                 resp = self._pedir(m, system, user_content, schema, max_tokens,
-                                   ESPERAS_S if ultimo else ESPERAS_COM_RESERVA_S,
-                                   fim=None if ultimo else time.monotonic() + limite, esforco=esforco)
+                                   ESPERAS_S if ultimo else ESPERAS_COM_RESERVA_S, fim=fim, esforco=esforco,
+                                   seguidas=seguidas)
                 _CHEIO.pop(chave, None)
                 break
             except _Sobrecarga as e:  # cheio, lento ou sem pedidos (cada modelo tem o seu limite): tenta o seguinte
                 diario = isinstance(e, _Limite) and e.diario
                 _CHEIO[chave] = (time.monotonic() + (LIMITE_DIARIO_DURANTE_S if diario else CHEIO_DURANTE_S),
-                                 limite if isinstance(e, _Demora) else float("inf"))
+                                 (fim - agora) if isinstance(e, _Demora) else float("inf"))
+                if isinstance(e, _Desiste):  # dois erros seguidos: não se tenta mais nenhum modelo
+                    raise MotorSobrecarregado(self._msg_sobrecarga(e.status, tentados)) from e
+                if ultimo and isinstance(e, _Demora):
+                    raise MotorSobrecarregado(self._msg_demora(tentados)) from e
                 if ultimo and diario:
                     raise LLMError(f"{self.nome}: gastou os pedidos de hoje do modelo {m} (limite do plano gratuito). "
                                    "Tente amanhã ou escolha outro modelo nas Definições.") from e
@@ -195,12 +221,18 @@ class OpenAICompatProvider(MotorLLM):
                     raise LLMError(f"{self.nome}: limite de pedidos atingido (nos planos gratuitos, espere um minuto "
                                    "e tente de novo).") from e
                 if ultimo:
-                    raise LLMError(self._msg_sobrecarga(e.status, [x for x, _ in ordem])) from e
+                    raise MotorSobrecarregado(self._msg_sobrecarga(e.status, tentados)) from e
         try:
             return self._resultado(resp, m, time.perf_counter() - t0)
         except LLMError:
             log.warning("motor modelo=%s: a resposta chegou mas não traz o JSON pedido", m)
             raise
+
+    def _msg_demora(self, modelos: list[str]) -> str:
+        quais = " e ".join(modelos)
+        return (f"{self.nome}: {'os modelos' if len(modelos) > 1 else 'o modelo'} {quais} não "
+                f"{'responderam' if len(modelos) > 1 else 'respondeu'} a tempo (no máximo {LIMITE_POR_MODELO_S:g} s "
+                f"por modelo e {LIMITE_TOTAL_S:g} s por pedido).")
 
     def _msg_sobrecarga(self, status: int, modelos: list[str]) -> str:
         quais = " e ".join(modelos)
@@ -211,7 +243,8 @@ class OpenAICompatProvider(MotorLLM):
                 f"(erro {status}). A chave está certa; tente daqui a 1 ou 2 minutos{dica}.")
 
     def _pedir(self, model: str, system: str, user_content, schema: dict, max_tokens: int,
-               esperas: tuple = (), fim: float | None = None, esforco: str = "") -> dict:
+               esperas: tuple | None = None, fim: float | None = None, esforco: str = "",
+               seguidas: list[int] | None = None) -> dict:
         payload = {
             "model": model,
             "messages": [{"role": "system", "content": system}, {"role": "user", "content": user_content}],
@@ -235,7 +268,7 @@ class OpenAICompatProvider(MotorLLM):
             if fmt:
                 p["response_format"] = fmt
             try:
-                resp = self._post(p, esperas, fim)
+                resp = self._post(p, esperas, fim, seguidas)
                 break
             except _HTTPStatus as e:
                 last_err = e
@@ -275,6 +308,10 @@ class _Sobrecarga(LLMError):
 
 class _Demora(_Sobrecarga):
     """Não respondeu dentro do tempo combinado."""
+
+
+class _Desiste(_Sobrecarga):
+    """Erros de sobrecarga seguidos (SOBRECARGAS_SEGUIDAS): não vale a pena tentar mais nenhum modelo."""
 
 
 class _Limite(_Sobrecarga):

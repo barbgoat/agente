@@ -24,6 +24,7 @@ from ..dominio.niveis import NIVEIS
 from ..dominio.regras import codigo_trocado, not_found
 from ..servicos.pesquisa import ItemResult, Searcher
 from ..servicos.questionario import perguntar
+from ..servicos.pausa_motor import AVISO as AVISO_PAUSA, PAUSA
 from ..dominio.questionario import pesquisa_unica
 from ..dominio.texto import codigo_no_pedido, norm_ref
 from ..servicos.validacao import can_validate, reject, validate
@@ -193,6 +194,15 @@ class ProjectView(QWidget):
         self.barra_web.hide()
         self._pendentes_web: list[tuple[str, float | None, dict]] = []  # (pedido, quantidade, ItemResult.web)
         rl.addWidget(self.barra_web)
+        # o motor está sobrecarregado: os resultados vêm sem ele durante uns minutos, ou até "Tentar agora"
+        self.barra_motor, self.texto_motor, self.b_tentar = self._barra(AVISO_PAUSA, "Tentar agora", "reset",
+                                                                        self._tentar_motor)
+        rl.addWidget(self.barra_motor)
+        # opções do catálogo de outro tipo de material que o pedido: escondidas, mostram-se a pedido
+        self._escondidas: list[dict] = []
+        self.barra_escondidas, self.texto_escondidas, self.b_escondidas = self._barra(
+            "", "Mostrar", "eye", self._mostrar_escondidas)
+        rl.addWidget(self.barra_escondidas)
         # o andamento da pesquisa e o que se gravou ou exportou (uma linha; só aparece quando tem texto)
         self.status = QLabel("", objectName="Hint")
         self.status.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)  # um texto comprido não alarga a janela
@@ -510,7 +520,45 @@ class ProjectView(QWidget):
 
         self._pendentes_web = []
         self._atualizar_barra_web()
+        if not PAUSA.ativa():
+            self.barra_motor.hide()
         self._run(job, self._search_done, self._show_item)
+
+    @staticmethod
+    def _barra(texto: str, botao: str, icone: str, acao) -> tuple[QWidget, QLabel, QPushButton]:
+        """Uma linha por cima dos resultados, com um texto e um botão; começa escondida."""
+        barra = QWidget()
+        lay = QHBoxLayout(barra)
+        lay.setContentsMargins(0, 0, 0, 0)
+        label = QLabel(texto, objectName="Hint", wordWrap=True)
+        label.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        b = QPushButton(f" {botao}")
+        b.setIcon(icon(icone))
+        b.clicked.connect(acao)
+        lay.addWidget(label, 1)
+        lay.addWidget(b)
+        barra.hide()
+        return barra, label, b
+
+    # ------------------------------------------------------------------ motor sobrecarregado e opções escondidas
+    def _tentar_motor(self) -> None:
+        """Acaba a pausa: a próxima pesquisa volta a usar o motor."""
+        PAUSA.retomar()
+        self.barra_motor.hide()
+        self._status("O motor volta a ser usado na próxima pesquisa.")
+
+    def _atualizar_barra_escondidas(self) -> None:
+        n = len(self._escondidas)
+        self.texto_escondidas.setText(f"{n} {'opção' if n == 1 else 'opções'} de outro tipo "
+                                      f"{'escondida' if n == 1 else 'escondidas'}.")
+        self.b_escondidas.setText(f" Mostrar ({n})")
+        self.barra_escondidas.setVisible(bool(n))
+
+    def _mostrar_escondidas(self) -> None:
+        rows, self._escondidas = self._escondidas, []
+        if rows:
+            self.t_main.add_results(rows)
+        self._atualizar_barra_escondidas()
 
     # ------------------------------------------------------------------ pesquisa na Web (Exa), a pedido
     def _atualizar_barra_web(self) -> None:
@@ -577,6 +625,11 @@ class ProjectView(QWidget):
 
     def _show_item(self, results: list[ItemResult]) -> None:
         tables = [self.t_main, self.t_cmp] if len(results) > 1 else [self.t_main]
+        if any(r.motor_pausado for r in results) and PAUSA.ativa():
+            self.barra_motor.show()
+        if len(results) == 1 and results[0].escondidas:
+            self._escondidas += results[0].escondidas
+            self._atualizar_barra_escondidas()
         for t, r in zip(tables, results):
             for x in r.resultados:  # o processo liga-se às linhas da resposta (as opções vão buscá-lo a estas)
                 if r.processo and x["confianca"] != OPCAO and x["referencia"] != NAO_ENCONTRADO:
@@ -800,6 +853,8 @@ class ProjectView(QWidget):
         self.t_cmp.clear()
         self._pendentes_web = []
         self._atualizar_barra_web()
+        self._escondidas = []
+        self._atualizar_barra_escondidas()
 
     # ------------------------------------------------------------------ ações dos menus da janela
     def ocupado(self) -> bool:

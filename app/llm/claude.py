@@ -10,7 +10,8 @@ import time
 from typing import TYPE_CHECKING
 
 from ..infra.config import ClaudeConfig
-from ..dominio.portas import Image, LLMError, LLMResult, MetricaPedido, Metricas, MotorLLM, SEM_METRICAS
+from ..dominio.portas import (Image, LLMError, LLMResult, MetricaPedido, Metricas, MotorLLM, MotorSobrecarregado,
+                              SEM_METRICAS)
 from .base import parse_json_text
 
 if TYPE_CHECKING:
@@ -19,6 +20,11 @@ if TYPE_CHECKING:
 # Opus 5.5 / Sonnet 5.5 / Fable aceitam "fallbacks": se o modelo recusar por política,
 # a API repete o pedido noutro modelo dentro da mesma chamada.
 _FALLBACK_MODELS = ("claude-opus-5-5", "claude-sonnet-5-5", "claude-opus-5", "claude-fable-5-2", "claude-fable-5-1")
+# como no motor compatível com OpenAI: no máximo 60 s por pedido (2 tentativas de 30 s), e uma sobrecarga repetida
+# (o SDK tenta uma vez de novo sozinho) desiste e segue sem motor
+LIMITE_TENTATIVA_S = 30.0
+TENTATIVAS_A_MAIS = 1
+SOBRECARGA = (500, 502, 503, 504, 529)
 
 
 class ClaudeProvider(MotorLLM):
@@ -49,7 +55,8 @@ class ClaudeProvider(MotorLLM):
             if not self.api_key:
                 raise LLMError("Claude: falta a chave da API (abra as Definições).")
             import anthropic
-            self._client = anthropic.Anthropic(api_key=self.api_key, timeout=180.0, max_retries=2)
+            self._client = anthropic.Anthropic(api_key=self.api_key, timeout=LIMITE_TENTATIVA_S,
+                                               max_retries=TENTATIVAS_A_MAIS)
         return self._client
 
     def complete_json(self, system: str, user: str, schema: dict, image: Image | None = None,
@@ -108,7 +115,12 @@ class ClaudeProvider(MotorLLM):
                 raise LLMError("Claude: a conta da API não tem créditos (Claude Console, Billing).") from e
             raise LLMError(f"Claude: pedido inválido: {e.message}") from e
         except anthropic.APIStatusError as e:
+            if e.status_code in SOBRECARGA:
+                raise MotorSobrecarregado(f"Claude: o serviço está sobrecarregado (erro {e.status_code}).") from e
             raise LLMError(f"Claude: erro do servidor ({e.status_code}).") from e
+        except anthropic.APITimeoutError as e:
+            raise MotorSobrecarregado(f"Claude: não respondeu a tempo (no máximo "
+                                      f"{LIMITE_TENTATIVA_S * (1 + TENTATIVAS_A_MAIS):g} s).") from e
         except anthropic.APIConnectionError as e:
             raise LLMError("Claude: sem ligação à API (verifique a internet).") from e
         dt = time.perf_counter() - t0

@@ -62,7 +62,7 @@ projetos, fica guardado e não muda a meio de uma pesquisa. Também está em **P
 | Termos de pesquisa | as palavras do pedido | propostos pelo motor | propostos pelo motor |
 | Modelo que analisa os resultados | o de reserva (rápido) | o principal | o principal |
 | Raciocínio pedido ao modelo | baixo | médio | alto |
-| Espera pelo modelo principal | não espera | 30 s | 90 s |
+| Espera pelo modelo principal | não espera | 30 s | 45 s |
 | Páginas lidas por site | normal | normal | o dobro |
 | Completa o catálogo da loja | depois de responder | depois de responder | antes de responder |
 
@@ -70,6 +70,11 @@ LOW serve para códigos e materiais bem descritos; se a referência não convenc
 de pesquisa e a reserva usam sempre raciocínio baixo. Sem modelo de reserva, os três níveis usam o modelo principal. O
 raciocínio só é pedido ao Claude e ao Gemini. Por cima dos resultados aparecem o nível e o tempo que a pesquisa
 demorou; com o rato em cima, o modelo usado e o tempo à espera do motor.
+
+Motor sobrecarregado: cada modelo espera no máximo 45 s e o pedido inteiro 60 s (todos os modelos e tentativas). Com
+modelo de reserva, um erro 503 no principal passa logo para ela; dois 503 seguidos e o programa desiste e continua sem
+motor, com o aviso "Motor sobrecarregado; resultados sem motor". Durante 5 minutos as pesquisas e as perguntas não tentam
+o motor (não esperam por ele); **Tentar agora** acaba a pausa. As perguntas guiadas esperam pelo motor no máximo 10 s.
 
 ## Como funciona uma pesquisa
 
@@ -244,7 +249,7 @@ Custos e falhas:
 | Projetos | Cada projeto fica na sua pasta. Os projetos ficam em `Documentos\ArticLab\Projetos`, que o programa cria ao abrir. **Novo projeto** abre o explorador de ficheiros nessa pasta: escolha a pasta da obra, ou crie uma com **Nova pasta**. Escolher a própria pasta dos projetos (ou uma acima dela, como Documentos) pede o nome e cria lá dentro a pasta do projeto. Um projeto também pode ficar noutro sítio (ex: numa pasta de rede): basta escolher essa pasta. A base de dados do programa fica em `<pasta do projeto>\ArticLab\projeto.db`; os orçamentos, as fotos e as exportações abrem nessa pasta. O projeto aberto aparece no botão ao lado dos menus (clicar mostra os outros, por ordem alfabética) e no título da janela; também em **Ficheiro > Projetos**. **Abrir projeto** (`Ctrl+Shift+O`) abre o de uma pasta: uma pasta mudada de nome ou de sítio no explorador volta a abrir-se assim, e uma cópia da pasta passa a ser um projeto à parte. Só o projeto aberto prende a pasta: as dos outros podem mudar de nome com o programa aberto. **Apagar projeto** tira só a base de dados do programa: a pasta e os seus outros ficheiros ficam. Os projetos de antes (em `data\projetos\<id>`) continuam a abrir; **Ficheiro > Mudar o projeto de pasta** passa-os para uma pasta sua. Numa pasta de rede, não abra o mesmo projeto em dois PCs ao mesmo tempo (para isso há a rede local) |
 | Pesquisa | Na barra à esquerda, como num chat: em cima o nível (LOW, MEDIUM, HIGH), **Orçamento**, **Foto** e **Opções**; ao meio a conversa; em baixo a caixa de texto e **Enviar**. Os resultados ficam à direita, com a altura toda; pesquisar com outro separador à frente traz os resultados para a frente. `Ctrl+B` esconde a barra, para os resultados ficarem com a largura toda; arrastar a beira alarga-a |
 | Conversa | O programa pergunta um passo de cada vez e responde-se com um clique. Primeiro o tipo de material (Automação, Elétrico, Mecânico, Pneumático); depois, **com motor**, é ele que decide o que falta perguntar para aquele material (até 6 perguntas num só pedido: medidas, tensão, polos, rosca, norma, marca...), com as opções escritas como as lojas escrevem; o que o pedido já diz não se pergunta. Escrever o que procura (ex: `10 x cilindro Festo`) também começa as perguntas; um código (ex: `5SY4116-7`) pesquisa logo. Todas as perguntas têm **Não sei** e **Outro** (escreve-se a resposta na caixa por baixo); um **Não sei** numa pergunta que decide o resto (ex: que material é) faz o motor perguntar de outra maneira, no máximo 2 pedidos por material. Enganou-se? Clique na resposta já dada (ex: `Elétrico`) para voltar a essa pergunta, ou em **Voltar**; **Recomeçar** (`Ctrl+G`) volta ao início. Nas características e na marca pode escolher várias (cada uma dá uma pesquisa, até 12 de uma vez). No fim mostra o que vai pesquisar, com o nome de cada medida (`cilindro pneumático Festo diâmetro 32 mm curso 100 mm`), para a verificação saber o que é cada número, e só pesquisa ao carregar em **Pesquisar**. **Ver no Google** abre no navegador uma pesquisa normal do Google já com essas especificações (as várias opções juntas com `OR`, com as páginas de Portugal primeiro). O programa não lê esses resultados, e é a pessoa que confirma se a loja entrega em Portugal continental. **Sem motor** (ou se ele falhar: sem quota, sem rede) seguem as perguntas fixas dos materiais habituais, e o que se escreve pesquisa logo. As respostas e os resultados ficam na conversa; o histórico completo fica no separador Histórico. Com uma marca pedida, os produtos de outras marcas descem para alternativa |
-| Todas as opções | Cada pesquisa procura no catálogo completo de todos os sites (feito com o mapa de cada site e mantido em dia em segundo plano) e mostra, a seguir à resposta, **todos os produtos que correspondem ao pedido**, com a confiança **opção** (as alternativas, diferentes do pedido, ficam no fim). Ex: "cabo" dá todos os cabos da Sonepar e da kaiserkraft; "disjuntor 16A" dá todos os disjuntores de 16 A. Um produto cuja referência a loja ainda não mostrou aparece com n/d: clique duas vezes na linha (ou botão direito > **Ler a referência na loja**) e o programa lê-a na página. Um pedido com código não leva opções; a comparação de motores também não. **Filtrar** ajuda a escolher numa lista grande |
+| Todas as opções | Cada pesquisa procura no catálogo completo de todos os sites (feito com o mapa de cada site e mantido em dia em segundo plano) e mostra, a seguir à resposta, **todos os produtos que correspondem ao pedido**, com a confiança **opção** (as alternativas, diferentes do pedido, ficam no fim). Ex: "cabo" dá todos os cabos da Sonepar e da kaiserkraft; "disjuntor 16A" dá todos os disjuntores de 16 A. Um produto cuja referência a loja ainda não mostrou aparece com n/d: clique duas vezes na linha (ou botão direito > **Ler a referência na loja**) e o programa lê-a na página. Um pedido com código não leva opções; a comparação de motores também não. Com um tipo de material conhecido no pedido (ex: cilindro pneumático), as opções de outro tipo escondem-se ("12 opções de outro tipo escondidas", com **Mostrar**), e as que não dizem o tipo vão para o fim. **Filtrar** ajuda a escolher numa lista grande |
 | Menus e atalhos | Barra no topo, à esquerda, como no VS Code: **Ficheiro** (novo, abrir, projetos, pasta do projeto, importar orçamento, exportar), **Pesquisa** (nova pesquisa, foto, opções), **Resultados** (guardar, rejeitar, pedidos de preço), **Ver** (separadores, barra da pesquisa, ecrã inteiro), **Definições** (motores, sites, rede local, motor a usar) e **Ajuda**. Atalhos: `Ctrl+N` novo projeto, `Ctrl+Shift+O` abrir projeto, `Ctrl+O` importar orçamento, `Ctrl+E` exportar, `Ctrl+F` nova pesquisa, `Ctrl+G` recomeçar as perguntas, `Ctrl+S` guardar marcadas, `Ctrl+1` a `Ctrl+5` separadores, `Ctrl+Shift+1` a `Ctrl+Shift+3` nível de pesquisa, `Ctrl+B` barra da pesquisa, `F11` ecrã inteiro, `Ctrl+,` Definições, `F1` lista de atalhos. `Alt` abre os menus pelo teclado |
 | Ecrã | Abre maximizada; `F11` ecrã inteiro. Cabe em 1278 x 661 (portátil Full HD a 150%), com a primeira pergunta inteira à vista; quando a conversa não cabe, desliza (fica sempre à vista a última mensagem) em vez de esmagar as linhas |
 | Mensagens | Os avisos e a resposta da última pesquisa aparecem por cima dos resultados; tudo o que foi dito fica no separador **Histórico** |
@@ -368,7 +373,7 @@ scripts\correr_testes.bat ui         # só os que têm "ui" no nome (ver as áre
 scripts\correr_testes.bat -x         # para no primeiro erro (aceita opções do pytest)
 ```
 
-700 testes, todos em `scripts\testes\test_articlab.py`, com os sites e motores falsos que usam. O ficheiro está dividido
+715 testes, todos em `scripts\testes\test_articlab.py`, com os sites e motores falsos que usam. O ficheiro está dividido
 por áreas, e o nome de cada teste começa pela área (`test_<área>__…`), por isso `correr_testes.bat niveis` corre só essa:
 
 | Área | Testa |
@@ -380,11 +385,14 @@ por áreas, e o nome de cada teste começa pela área (`test_<área>__…`), por
 | `confirmacao`, `local_confirmado` | Preço, marca e descrição confirmados na página; referências guardadas confirmadas na loja |
 | `paginas`, `fichas`, `fontes_pode_servir` | Medidas só no que é do produto na página da loja (excertos da página real da Sonepar) e na ficha técnica (excertos de fichas reais); fontes com mais corrente que podem servir |
 | `ui`, `janela`, `pesquisa_guiada`, `conversa`, `instancia_unica`, `teste_ligacao` | Interface, ecrãs de portátil, menus, uma só janela, testes de ligação e arranque rápido |
+| `motor_pausa`, `opcoes` | Motor sobrecarregado: limites de tempo, dois 503 seguidos, pausa de 5 minutos e "Tentar agora"; opções do catálogo por tipo de material |
 | `codigos`, `tipos`, `questionario` | Códigos-modelo, código diferente do pedido e variantes; o tipo de material sem motor; o que o pedido já diz não se pergunta |
 | `exa` | Pesquisa na Web com uma Exa e sites de fabricantes falsos: quando se chama, pedido vago, línguas, páginas, séries, cache, limite do mês e falhas (nunca chamam a Exa) |
 | `arquitetura`, `dependencias`, `servicos`, `logs` | Camadas e as suas dependências, serviços, registo de erros e métricas |
 
-Usam sites e motores simulados, por isso não gastam créditos nem precisam de rede.
+Usam sites e motores simulados, por isso não gastam créditos nem precisam de rede. Um teste é instável:
+`test_avisos_motor__time_limit_covers_the_retries` mede tempos reais num servidor local, e cada pedido ao motor abre
+uma ligação nova (cerca de 0,35 s), o que às vezes passa o limite do teste.
 
 ## Sites testados
 
