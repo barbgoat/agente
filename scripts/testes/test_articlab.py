@@ -54,17 +54,18 @@ from app.dados.catalogo_db import Catalogo, EXISTE, INEXISTENTE
 from app.dados.copias import Copias, em_bom_estado
 from app.dados.projeto_db import PASTA_DADOS, ProjectDB, ProjectStore
 from app.dominio import portas
-from app.dominio.caracteristicas import caracteristicas, comparar
+from app.dominio.caracteristicas import caracteristicas, comparar, CONFERE, nome_da_medida, NAO_CONFERE, POR_CONFIRMAR
+from app.dominio.fichas import _linhas, aplicar_ficha, confirmar_na_ficha
 from app.dominio.confirmacao import comparar_preco, confirmar_descricao, confirmar_marca, confirmar_preco
 from app.dominio.dominios_web import domain_allowed, normalize_domain, url_allowed
 from app.dominio.medidas import pontuar, simplify_query, tokens
-from app.dominio.modelos import EntradaCatalogo, NAO_ENCONTRADO, Site, today
+from app.dominio.modelos import A_CONFIRMAR, EntradaCatalogo, Ficha, NAO_ENCONTRADO, OPCAO, Site, today
 from app.dominio.niveis import NIVEIS
 from app.dominio.portas import Image, LLMError, LLMResult, MetricaPesquisa, MotorLLM
-from app.dominio.regras import candidate, code_in_text, EXTRACTION_SCHEMA, postprocess, rank_candidates
+from app.dominio.regras import candidate, code_in_text, decidir, EXTRACTION_SCHEMA, postprocess, rank_candidates
 from app.dominio.texto import codigos_em, norm_ref, relevance
 from app.extracao.html import find_search_link, item_matches, Page, parse_html
-from app.extracao.pdf import texto_pdf
+from app.extracao.pdf import paginas_pdf, texto_pdf
 from app.extracao.referencias import _last_brand, extract_without_engine, ref_from_datasheet
 from app.fontes.base import Fonte
 from app.fontes.leitor import clean_query, WebSearcher
@@ -73,7 +74,7 @@ from app.fontes.navegador import Google
 from app.fontes.registo import fonte_para, Leitor, MODULOS
 from app.fontes.sonepar import Sonepar
 from app.fontes.unis import Unis
-from app.infra import config, logs, segredos
+from app.infra import cache_fichas, config, logs, segredos
 from app.infra.config import ClaudeConfig, Config, OpenAIConfig, SyncConfig
 from app.infra.http import BlockedURL, PROGRAMA
 from app.infra.robots import Robots
@@ -111,8 +112,10 @@ ALLOWED = ["fornecedor1.pt", "fabricante2.com"]
 
 @pytest.fixture(autouse=True)
 def config_verdadeira_intocada(tmp_path, monkeypatch):
-    """Nenhum teste grava no config.json do programa (ex: ao mudar de nível na janela), nem lê ou grava as chaves."""
+    """Nenhum teste grava no config.json do programa (ex: ao mudar de nível na janela), nem lê ou grava as chaves ou as
+    fichas técnicas guardadas."""
     monkeypatch.setattr(segredos, "DATA_DIR", tmp_path / "chaves")
+    monkeypatch.setattr(cache_fichas, "PASTA", tmp_path / "fichas")
     gravar = Config.save
     monkeypatch.setattr(Config, "save", lambda self, path=tmp_path / "config.json": gravar(self, path))
 
@@ -2321,6 +2324,619 @@ def test_dependencias__o_que_e_de_um_site_fica_em_fontes():
 ])
 def test_dependencias__a_verificacao_apanha_todas_as_formas_de_importar(codigo, esperado):
     assert camadas(codigo, "ui") == esperado
+
+
+# ====================================================================================================================
+# FICHAS
+# Confirmar na ficha técnica (PDF) as medidas por confirmar. Excertos de texto de fichas reais (Siemens 3RT2023-1AB00 e
+# 5SY6516-6, Hager CDC140F, MM506N e TGA200, Schneider A9L08600), sem rede.
+# ====================================================================================================================
+FICHA_3RT = [  # Siemens 3RT2023-1AB00 (contactor), as linhas que contam de cada página
+    "Página 1/10 21/01/2025 Reservado o direito a alterações © Copyright Siemens\n"
+    "Ficha técnica 3RT2023-1AB00\n"
+    "contator de potência, CA-3e/CA-3, 9 A, 4 kW / 400 V, de 3 polos, CA 24 V, 50 Hz, \n"
+    "contatos auxiliares: 1 NA + 1 NF, conexão parafusada, tamanho da estrutura: S0",
+    "tensão de serviço\n"
+    "● em AC-3 valor nominal máximo 690 V\n"
+    "● com CA-3e valor nominal máximo 690 V\n"
+    "● em AC-3\n"
+    "— em 690 V valor nominal 9 A",
+    "potência operacional\n"
+    "● em AC-3\n"
+    "— com 500 V valor nominal 4 kW\n"
+    "— em 690 V valor nominal 7,5 kW",
+    "Circuito de corrente de comando/ ativação\n"
+    "tipo de tensão da tensão de alimentação de comando CA\n"
+    "tensão de alimentação de comando em CA\n"
+    "● em 50 Hz valor nominal 24 V\n"
+    "número de NA para contatos auxiliares comutável sem atraso 1\n"
+    "tensão de serviço dos contatos auxiliares\n"
+    "● em AC valor nominal 230 V\n"
+    "corrente de serviço em DC-12\n"
+    "● em 24 V valor nominal 10 A",
+]
+LINHA_24V = "tensão de alimentação de comando em CA ● em 50 Hz valor nominal 24 V"
+
+FICHA_MM506N = ["Ficha técnica\nMM506N\n"
+                "Intensidade nominal 1,6 A\n"
+                "Poder de corte de serviço conforme EC 947.2 50Hz 100 %\n"
+                "Pdc limite em c.a. 690V ( EN 60947-2) 150 kA\n"
+                "Pdc limite em c.a. 230V ( EN 60947-2) 150 kA\n"
+                "Pdc último em c.a. 240V (NF EN 60947-2) 150 kA\n"
+                "Pdc limite em c.a. 400V ( EN 60947-2) 150 kA\n"
+                "Pdc último em c.a. 415V (NF EN 60947-2) 100 kA\n"
+                "0,55 kW"]
+
+FICHA_5SY = ["© Copyright Siemens\nFicha técnica 5SY6516-6\n"
+             "disjuntor da linha 230V 6kA, 1+N polos B, 16A, P=70mm\n"
+             "capacidade de interrupção corrente\n"
+             "● em CC de acordo com IEC 60947-2 valor nominal 15 kA\n"
+             "● de acordo com EN 60898 valor nominal 6 kA\n"
+             "● de acordo com IEC 60947-2 valor nominal 15 kA"]
+
+FICHA_CDC140F = ["Ficha técnica do produto \nCDC140F\nhager.com/pt\nCDC140F\n"
+                 "Int. dif. 1P+N 40A 30mA AC c/bornes des.\n"
+                 "Corrente elétrica\n"
+                 "Corrente nominal 40 A\n"
+                 "Corrente de funcionamento residual nominal ldn 30 mA\n"
+                 "Capacidade de rutura e de abertura Idm 1,50 kA\n"
+                 "Corrente nominal de curto-circuito condicional Inc de acordo com a EN61008-1 6 kA\n"
+                 "Corrente nominal a -25 °C 40 A"]
+
+FICHA_A9L = ["Características\nA9L08600\n"
+             "[Ue] tensão estipulada de funcionamento nominal 230/400 V CA +/- 10 %) a 50/60 Hz\n"
+             "[In] nominal discharge current Modo comum 2,5 kA L/PE)\n"
+             "Modo comum 2,5 kA N/PE)\n"
+             "[Imax] maximum discharge current Modo comum 8 kA L/PE\n"
+             "Modo comum 8 kA N/PE\n"
+             "Tipo de dispositivo do seccionador Disjuntor associado iC60L 10 A C - Icu 25 kA\n"
+             "Disjuntor associado iC60N 10 A C - Icu 10 kA\n"
+             "[Isccr] short-circuit current rating 50 kA"]
+
+FICHA_TGA200 = ["Ficha técnica\nTGA200\n"
+                "Características técnicas sujeitas a modificação sem aviso prévio\n"
+                "Fonte alimentação 24V DC 1A\n"
+                "Voltagem\n"
+                "Tensão de saída 24 V DC\n"
+                "Tensão de saída 24 V\n"
+                "Tensão contínua de saída filtrada 24V +/- 5%\n"
+                "Corrente eléctrica\n"
+                "Corrente de saída 1 A\n"
+                "Corrente de saída de alimentação 1 A"]
+
+CONTACTOR = "3RT2023-1AB00 CONTACTOR 9A 4KW"
+
+
+def _achado(nf, medida: str):
+    """O achado da medida com este nome (seja qual for a forma como o pedido se mostra)."""
+    achados = [a for (nome, _), a in nf.achados.items() if nome == medida]
+    assert len(achados) <= 1
+    return achados[0] if achados else None
+
+
+def _pdf(paginas: list[str]) -> bytes:
+    """Um PDF a sério (reportlab) com uma linha de texto em cada página; uma página "" fica sem texto (como uma imagem)."""
+    import io
+
+    from reportlab.pdfgen import canvas
+    buf = io.BytesIO()
+    c = canvas.Canvas(buf)
+    for texto in paginas:
+        for i, linha in enumerate(texto.splitlines()):
+            c.drawString(72, 750 - 14 * i, linha)
+        c.showPage()
+    c.save()
+    return buf.getvalue()
+
+
+def test_fichas__contactor_24v_vem_da_linha_da_tensao_de_comando():
+    nf = confirmar_na_ficha("contactor 9A 4kW 24V", CONTACTOR, "3RT2023-1AB00", FICHA_3RT)
+    assert nf.aviso == ""
+    a = nf.achados[("tensão", "24 V")]
+    assert a.estado == CONFERE
+    assert "tensão de comando" in a.encontrado and "pág. 4" in a.encontrado and LINHA_24V in a.encontrado
+
+
+def test_fichas__contactor_nunca_confirma_a_tensao_na_linha_de_servico_nem_nos_auxiliares():
+    # a ficha tem 230 V nos contactos auxiliares e 690 V na tensão de serviço (AC-3): nenhuma serve; só a de comando
+    nf = confirmar_na_ficha("contactor 9A 4kW 230V", CONTACTOR, "3RT2023-1AB00", FICHA_3RT)
+    a = nf.achados[("tensão", "230 V")]
+    assert a.estado == POR_CONFIRMAR
+    assert a.indica == "24 V AC, tensão de comando"
+    assert "690" not in a.encontrado and "230" not in a.indica
+    # sem a página da bobina, nada se confirma (nem com as linhas de serviço e dos auxiliares)
+    sem_comando = confirmar_na_ficha("contactor 9A 4kW 690V", CONTACTOR, "3RT2023-1AB00", FICHA_3RT[:3])
+    assert ("tensão", "690 V") not in sem_comando.achados
+
+
+def test_fichas__contactor_compara_ac_dc_quando_o_pedido_o_diz():
+    dc = confirmar_na_ficha("contactor 9A 4kW 24V DC", CONTACTOR, "3RT2023-1AB00", FICHA_3RT)
+    assert dc.achados[("tensão", "24 V")].estado == POR_CONFIRMAR
+    assert "24 V AC" in dc.achados[("tensão", "24 V")].indica
+    assert dc.achados[(nome_da_medida("corrente"), "DC")].estado == POR_CONFIRMAR
+    ac = confirmar_na_ficha("contactor 9A 4kW 24V AC", CONTACTOR, "3RT2023-1AB00", FICHA_3RT)
+    assert ac.achados[("tensão", "24 V")].estado == CONFERE
+    assert ac.achados[(nome_da_medida("corrente"), "AC")].estado == CONFERE
+
+
+def test_fichas__so_aceita_a_ficha_com_a_referencia_exata_escrita():
+    nf = confirmar_na_ficha("fonte 24V 1A", "Fonte alimentação", "TGA201", FICHA_TGA200)
+    assert nf.achados == {}
+    assert "não tem escrita a referência TGA201" in nf.aviso
+    sem_ref = confirmar_na_ficha("fonte 24V 1A", "Fonte alimentação", None, FICHA_TGA200)
+    assert sem_ref.achados == {} and "não se usou" in sem_ref.aviso
+
+
+def test_fichas__ficha_de_varios_modelos_nao_se_usa():
+    tabela = ["Ficha técnica\nDisjuntores motor\nReferência MM506N MM507N MM508N\n"
+              "Intensidade nominal 1,6 A 2,5 A 4 A\nPdc último em c.a. 415V (NF EN 60947-2) 100 kA"]
+    nf = confirmar_na_ficha("disjuntor motor 1,6A 100kA 415V", "Disjuntor motor 1-1,6A", "MM506N", tabela)
+    assert nf.achados == {}
+    assert "vários modelos" in nf.aviso and "MM507N" in nf.aviso
+
+
+def test_fichas__ficha_so_imagem_nao_se_le():
+    nf = confirmar_na_ficha("fonte 24V 1A", "Fonte alimentação", "TGA200", ["", "  \n "])
+    assert nf.achados == {} and nf.aviso.startswith("A ficha técnica é só imagem")
+
+
+def test_fichas__fonte_confirma_tensao_e_corrente_com_rotulo():
+    nf = confirmar_na_ficha("fonte 24V 1A", "Fonte alimentação", "TGA200", FICHA_TGA200)
+    assert nf.achados[("tensão", "24 V")].estado == CONFERE
+    assert "Tensão de saída 24 V" in nf.achados[("tensão", "24 V")].encontrado
+    assert _achado(nf, "corrente").estado == CONFERE
+
+
+def test_fichas__valor_sem_rotulo_nunca_confirma():
+    # "disjuntor da linha 230V 6kA, ... 16A": vários valores e nenhum rótulo
+    assert _linhas(["disjuntor da linha 230V 6kA, 1+N polos B, 16A, P=70mm"], False) == []
+    nf = confirmar_na_ficha("disjuntor 16A", "5SY6516-6 DISJ 1P+N B 16A", "5SY6516-6", FICHA_5SY)
+    assert _achado(nf, "corrente") is None
+
+
+def test_fichas__rotulo_noutro_ponto_da_linha_so_com_um_rotulo_e_um_valor():
+    inc = _linhas(["Corrente nominal de curto-circuito condicional Inc de acordo com a EN61008-1 6 kA"], False)
+    assert [(ln.chave, ln.valor) for ln in inc] == [("Inc", (6.0, 6.0))]
+    pdc = _linhas(["Pdc último em c.a. 415V (NF EN 60947-2) 100 kA"], False)
+    assert [(ln.chave, ln.valor, ln.tensao, ln.corrente) for ln in pdc] == [("kA", (100.0, 100.0), (415.0, 415.0), "AC")]
+    # dois rótulos (Ui e Ue) para um valor: não se sabe de qual é
+    assert _linhas(["Tensão nominal de isolamento Ui / tensão de serviço Ue 690 V"], False) == []
+    # dois valores da mesma grandeza (10 A e 25 kA) na linha: o Icu não se aceita
+    assert _linhas(["Tipo de dispositivo do seccionador Disjuntor associado iC60L 10 A C - Icu 25 kA"], True) == []
+    # contactos auxiliares: nenhuma medida se confirma nessas linhas
+    assert _linhas(["capacidade de carga dos contatos auxiliares\n● em 24 V valor nominal 10 A"], False) == []
+
+
+def test_fichas__linhas_siemens_herdam_o_rotulo_da_linha_de_cima():
+    linhas = _linhas(FICHA_3RT, False)
+    comando = [ln for ln in linhas if ln.chave == "Vcomando"]
+    assert [(ln.pagina, ln.valor, ln.corrente, ln.excerto) for ln in comando] == [(4, (24.0, 24.0), "AC", LINHA_24V)]
+
+
+def test_fichas__poder_de_corte_mostra_a_tensao_e_com_varios_valores_fica_por_confirmar():
+    sem_tensao = confirmar_na_ficha("disjuntor motor 1,6A 100kA", "Disjuntor motor 1-1,6A", "MM506N", FICHA_MM506N)
+    a = sem_tensao.achados[("poder de corte", "100 kA")]
+    assert a.estado == POR_CONFIRMAR
+    assert "100 kA a 415 V" in a.indica and "150 kA a 400 V" in a.indica
+    com_tensao = confirmar_na_ficha("disjuntor motor 1,6A 100kA 415V", "Disjuntor motor 1-1,6A", "MM506N", FICHA_MM506N)
+    b = com_tensao.achados[("poder de corte", "100 kA")]
+    assert b.estado == CONFERE and b.encontrado.startswith("100 kA a 415 V")
+    # Siemens: 15 kA (IEC 60947-2) e 6 kA (EN 60898), sem tensão no pedido: por confirmar, mesmo havendo 6 kA
+    siemens = confirmar_na_ficha("disjuntor 16A 6kA", "5SY6516-6 DISJ 1P+N B 16A", "5SY6516-6", FICHA_5SY)
+    c = siemens.achados[("poder de corte", "6 kA")]
+    assert c.estado == POR_CONFIRMAR and "15 kA" in c.indica and "6 kA" in c.indica
+
+
+def test_fichas__inc_confirma_o_kA_de_um_diferencial_e_mostra_inc():
+    nf = confirmar_na_ficha("diferencial 40A 30mA 6kA", "Interruptor diferencial 1P+N 40A 30mA AC com bornes desalinhados",
+                            "CDC140F", FICHA_CDC140F)
+    pdc = nf.achados[("poder de corte", "6 kA")]
+    assert pdc.estado == CONFERE and "(Inc)" in pdc.encontrado
+    assert nf.achados[("sensibilidade", "30 mA")].estado == CONFERE
+    assert _achado(nf, "corrente").estado == CONFERE
+    # o Idm (capacidade de rutura e de abertura) nunca é o poder de corte
+    assert "1,5" not in pdc.encontrado
+
+
+def test_fichas__inc_nao_e_poder_de_corte_fora_de_um_diferencial():
+    nf = confirmar_na_ficha("disjuntor 40A 6kA", "Disjuntor 1P+N 40A", "CDC140F", FICHA_CDC140F)
+    assert ("poder de corte", "6 kA") not in nf.achados
+
+
+def test_fichas__descarregador_so_com_o_mesmo_rotulo():
+    nf = confirmar_na_ficha("descarregador Imax 8kA", "Descarregador de sobretensões iPRD8 - 3P + N", "A9L08600", FICHA_A9L)
+    a = _achado(nf, nome_da_medida("Imax"))
+    assert a.estado == CONFERE and "maximum discharge current" in a.encontrado
+    assert all("Icu" not in x.encontrado for x in nf.achados.values())
+
+
+def _linha_contactor(tensao: str, confianca: str = A_CONFIRMAR) -> dict:
+    return {"referencia": "3RT2023-1AB00", "descricao": "Contactor 3RT2023-1AB00 9A 4kW", "confianca": confianca,
+            "medidas": [["corrente", "9 A", "9 A", CONFERE], ["tensão", tensao, "", POR_CONFIRMAR],
+                        ["potência", "4 kW", "4 kW", CONFERE]],
+            "duvida": f"Por confirmar: {tensao}. Confirme no link se é o material pedido.",
+            "porque": f"A confirmar: nenhuma medida contradiz o pedido, mas falta confirmar {tensao}."}
+
+
+def test_fichas__aplicar_passa_a_confirmar_a_provavel_quando_tudo_confere():
+    r = _linha_contactor("24 V")
+    aplicar_ficha(r, confirmar_na_ficha("contactor 9A 4kW 24V", CONTACTOR, "3RT2023-1AB00", FICHA_3RT))
+    assert r["confianca"] == "provável"
+    assert r["medidas"][1][3] == CONFERE and LINHA_24V in r["medidas"][1][2]
+    assert "Por confirmar" not in r["duvida"] and "Confirme no link" in r["duvida"]
+    assert "ficha técnica" in r["porque"]
+
+
+def test_fichas__a_ficha_so_confirma_outro_valor_fica_por_confirmar_e_nunca_provavel():
+    nf = confirmar_na_ficha("contactor 9A 4kW 230V", CONTACTOR, "3RT2023-1AB00", FICHA_3RT)
+    for antes in (A_CONFIRMAR, "provável"):
+        r = _linha_contactor("230 V", antes)
+        aplicar_ficha(r, nf)
+        assert r["confianca"] == A_CONFIRMAR
+        assert r["medidas"][1][3] == POR_CONFIRMAR  # nunca "Não confere" por causa da ficha
+        assert r["medidas"][1][2].startswith("a ficha indica 24 V AC, tensão de comando")
+        assert r["duvida"].startswith("Atenção: tensão 230 V, a ficha técnica indica 24 V AC, tensão de comando.")
+        assert "outro valor" in r["porque"]
+
+
+def test_fichas__aplicar_nao_promove_alternativas_nem_com_nao_confere():
+    nf = confirmar_na_ficha("contactor 9A 4kW 24V", CONTACTOR, "3RT2023-1AB00", FICHA_3RT)
+    alt = _linha_contactor("24 V", "alternativa")
+    aplicar_ficha(alt, nf)
+    assert alt["confianca"] == "alternativa"
+    outra = _linha_contactor("24 V")
+    outra["medidas"][2] = ["potência", "4 kW", "5,5 kW", NAO_CONFERE]
+    aplicar_ficha(outra, nf)
+    assert outra["confianca"] == A_CONFIRMAR
+
+
+def test_fichas__aviso_da_ficha_fica_na_duvida_e_a_linha_por_confirmar():
+    tabela = ["Ficha técnica\nReferência MM506N MM507N MM508N\nIntensidade nominal 1,6 A 2,5 A 4 A"]
+    nf = confirmar_na_ficha("disjuntor motor 1,6A", "Disjuntor motor", "MM506N", tabela)
+    r = {"confianca": A_CONFIRMAR, "medidas": [["corrente", "1,6 A", "", POR_CONFIRMAR]],
+         "duvida": "Por confirmar: 1,6 A.", "porque": "A confirmar: falta confirmar 1,6 A."}
+    aplicar_ficha(r, nf)
+    assert r["confianca"] == A_CONFIRMAR and r["medidas"][0][3] == POR_CONFIRMAR
+    assert "Por confirmar: 1,6 A." in r["duvida"] and "vários modelos" in r["duvida"]
+
+
+def test_fichas__pdf_lido_so_com_pypdf_ate_12_paginas():
+    dados = _pdf(["Ficha tecnica TGA200", "Tensao de saida 24 V"])
+    paginas = paginas_pdf(dados)
+    assert len(paginas) == 2 and "TGA200" in paginas[0] and "24 V" in paginas[1]
+    assert len(paginas_pdf(_pdf([f"Pagina {i}" for i in range(15)]))) == 12
+    assert paginas_pdf(b"<html>nada</html>") is None
+    assert paginas_pdf(b"%PDF-1.4\nisto nao e um PDF") is None
+
+
+def test_fichas__pdf_sem_texto_da_aviso_de_imagem():
+    paginas = paginas_pdf(_pdf(["", ""]))
+    assert paginas is not None and not "".join(paginas).strip()
+    assert confirmar_na_ficha("fonte 24V", "Fonte", "TGA200", paginas).aviso.startswith("A ficha técnica é só imagem")
+
+
+def test_fichas__cache_guarda_as_paginas_por_endereco(tmp_path, monkeypatch):
+    url = "https://www.fornecedor1.pt/fichas/tga200.pdf"
+    assert cache_fichas.ler_ficha(url, tmp_path) is None
+    cache_fichas.guardar_ficha(url, ["pág. 1", "pág. 2"], tmp_path)
+    assert cache_fichas.ler_ficha(url, tmp_path) == ["pág. 1", "pág. 2"]
+    assert cache_fichas.ler_ficha(url + "?v=2", tmp_path) is None
+    monkeypatch.setattr(cache_fichas, "VALIDADE_DIAS", -1)  # antiga: volta a ler-se
+    assert cache_fichas.ler_ficha(url, tmp_path) is None
+
+
+def test_fichas__as_fichas_dos_testes_nao_vao_para_a_cache_verdadeira():
+    assert cache_fichas.PASTA != cache_fichas.DATA_DIR / "fichas"
+
+
+def _transporte_fichas(log: list) -> httpx.MockTransport:
+    pdf = _pdf(["Ficha tecnica TGA200", "Tensao de saida 24 V"])
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        log.append(str(request.url))
+        if request.url.host not in ("www.fornecedor1.pt", "fornecedor1.pt"):
+            return httpx.Response(500, text="não devia ter sido chamado")
+        caminho = request.url.path
+        if caminho == "/robots.txt":
+            return httpx.Response(200, text="User-agent: *\nDisallow: /privado\n")
+        if caminho in ("/fichas/tga200.pdf", "/privado/tga200.pdf"):
+            return httpx.Response(200, content=pdf, headers={"content-type": "application/pdf"})
+        if caminho == "/fichas/pagina.pdf":
+            return httpx.Response(200, text="<html>afinal é uma página</html>", headers={"content-type": "text/html"})
+        return httpx.Response(404, text="nada")
+    return httpx.MockTransport(handler)
+
+
+def test_fichas__fonte_le_a_ficha_com_o_leitor_de_sempre_e_guarda_a():
+    log: list[str] = []
+    fonte = Fonte(make_cfg().sites[0], WebSearcher(make_cfg(), transport=_transporte_fichas(log)))
+    url = "https://www.fornecedor1.pt/fichas/tga200.pdf"
+    ficha = fonte.ler_ficha(url)
+    assert ficha.erro == "" and len(ficha.paginas) == 2 and "TGA200" in ficha.paginas[0]
+    assert fonte.ler_ficha(url).paginas == ficha.paginas
+    assert log.count(url) == 1  # a segunda vez veio da cache
+    assert fonte.ler_ficha("https://www.fornecedor1.pt/fichas/falta.pdf").erro == "HTTP 404"
+    assert fonte.ler_ficha("https://www.fornecedor1.pt/fichas/pagina.pdf").erro == "não é um PDF que se consiga ler"
+    assert fonte.ler_ficha("https://www.fornecedor1.pt/privado/tga200.pdf").erro  # robots.txt
+    assert fonte.ler_ficha("https://evil.com/tga200.pdf").erro
+    assert not any("evil.com" in u or "/privado/" in u for u in log)
+
+
+def test_fichas__pesquisa_confirma_na_ficha_e_uma_que_falha_nao_estraga_as_outras(store, project, monkeypatch):
+    lidas: list[str] = []
+
+    def ler(self, url):
+        lidas.append(url)
+        if "rebenta" in url:
+            raise RuntimeError("sem rede")
+        if "falta" in url:
+            return Ficha(url, erro="HTTP 404")
+        return Ficha(url, FICHA_3RT)
+    monkeypatch.setattr(Fonte, "ler_ficha", ler)
+    s = _searcher(store, project)
+    linhas = [_linha_contactor("24 V") for _ in range(5)]
+    for r, nome in zip(linhas, ("boa", "rebenta", "falta")):
+        r["datasheet"] = f"https://www.fornecedor1.pt/fichas/{nome}.pdf"
+    linhas[3]["datasheet"] = "https://evil.com/ficha.pdf"
+    linhas[4]["datasheet"], linhas[4]["confianca"] = "https://www.fornecedor1.pt/fichas/opcao.pdf", OPCAO
+    res = ItemResult("contactor 9A 4kW 24V", 1, resultados=linhas)
+    s._confirmar_nas_fichas(res)
+    assert linhas[0]["confianca"] == "provável" and linhas[0]["medidas"][1][3] == CONFERE
+    for r in linhas[1:4]:  # as que falharam ficam como estavam
+        assert r["confianca"] == A_CONFIRMAR and r["medidas"][1][3] == POR_CONFIRMAR
+    assert not any("opcao" in u or "evil.com" in u for u in lidas)
+    notas = res.processo["fichas"]
+    assert len(notas) == 4
+    assert "ficha técnica lida (4 pág.). 1 medida(s) confirmada(s), 0 com outro valor na ficha." in notas[0]
+    assert "não lida" in notas[1] and "(HTTP 404)" in notas[2] and "fora dos sites permitidos" in notas[3]
+
+
+def _linha_mm506n(*medidas: list) -> dict:
+    """Uma linha "exato" do MM506N com as medidas por confirmar, como sai da pesquisa."""
+    falta = ", ".join(m[1] for m in medidas)
+    return {"referencia": "MM506N", "descricao": "Disjuntor motor 1-1,6A 2,5M", "confianca": "exato",
+            "medidas": [list(m) for m in medidas] + [["marca", "Hager", "Hager", CONFERE]],
+            "duvida": "Confirme no link se é o material pedido.",
+            "porque": f"Exato: o código pedido é o deste produto. Por confirmar: {falta}."}
+
+
+def test_fichas__varios_valores_com_o_pedido_entre_eles_pede_a_tensao_sem_atencao():
+    nf = confirmar_na_ficha("disjuntor motor Hager MM506N 100kA", "Disjuntor motor 1-1,6A 2,5M", "MM506N", FICHA_MM506N)
+    a = nf.achados[("poder de corte", "100 kA")]
+    assert a.varios and a.estado == POR_CONFIRMAR
+    assert a.encontrado.startswith("a ficha tem vários valores conforme a tensão: ") and "100 kA a 415 V" in a.encontrado
+    r = _linha_mm506n(["poder de corte", "100 kA", "", POR_CONFIRMAR])
+    aplicar_ficha(r, nf)
+    assert "Atenção" not in r["duvida"]
+    assert ("Poder de corte 100 kA: a ficha técnica tem vários valores conforme a tensão (150 kA a 690 V; " in r["duvida"]
+            and "100 kA a 415 V); indique a tensão." in r["duvida"])
+    assert r["confianca"] == "exato" and r["medidas"][0][3] == POR_CONFIRMAR
+
+
+def test_fichas__outro_valor_a_tensao_pedida_continua_com_atencao():
+    nf = confirmar_na_ficha("disjuntor motor Hager MM506N 150kA 415V", "Disjuntor motor 1-1,6A 2,5M", "MM506N",
+                            FICHA_MM506N)
+    a = nf.achados[("poder de corte", "150 kA")]
+    assert not a.varios and a.indica == "100 kA a 415 V"
+    r = _linha_mm506n(["poder de corte", "150 kA", "", POR_CONFIRMAR], ["tensão", "415 V", "", POR_CONFIRMAR])
+    aplicar_ficha(r, nf)
+    assert r["duvida"].startswith("Atenção: poder de corte 150 kA, a ficha técnica indica 100 kA a 415 V.")
+
+
+def test_fichas__motivo_do_exato_fica_so_com_o_que_falta():
+    nf = confirmar_na_ficha("disjuntor motor Hager MM506N 100kA 415V", "Disjuntor motor 1-1,6A 2,5M", "MM506N",
+                            FICHA_MM506N)
+    r = _linha_mm506n(["poder de corte", "100 kA", "", POR_CONFIRMAR], ["tensão", "415 V", "", POR_CONFIRMAR])
+    aplicar_ficha(r, nf)
+    assert r["medidas"][0][3] == CONFERE and r["confianca"] == "exato"
+    assert r["porque"] == "Exato: o código pedido é o deste produto. Por confirmar: 415 V."
+    tudo = _linha_mm506n(["poder de corte", "100 kA", "", POR_CONFIRMAR])
+    aplicar_ficha(tudo, nf)
+    assert tudo["porque"] == "Exato: o código pedido é o deste produto."
+
+
+# ====================================================================================================================
+# FONTES_PODE_SERVIR
+# Uma fonte com a tensão pedida e mais corrente (ou potência) continua alternativa, mas diz que pode servir e vem antes
+# das outras alternativas. Só nas fontes.
+# ====================================================================================================================
+@pytest.mark.parametrize("pedido, produto, nota", [
+    ("fonte 24V 500mA", "Fonte de alimentação 24V 2,5A", "corrente superior ao pedido, pode servir"),
+    ("fonte 24V 60W", "Fonte de alimentação 24V 120W", "potência superior ao pedido, pode servir"),
+    ("fonte 24V 500mA", "Fonte de alimentação 24V 0,3A", ""),   # menos corrente: sem nota
+    ("fonte 24V 500mA", "Fonte de alimentação 12V 2,5A", ""),   # outra tensão: sem nota
+    ("disjuntor 16A", "Disjuntor 1P+N 25A curva C", ""),         # só nas fontes
+    ("diferencial 40A 30mA", "Interruptor diferencial 63A 30mA", ""),
+    ("fusível 10A", "Fusível cilíndrico 10x38 16A gG", ""),
+    ("relé térmico 4A", "Relé térmico 6A", ""),
+])
+def test_fontes_pode_servir__so_nas_fontes_com_a_tensao_certa_e_mais_corrente(pedido, produto, nota):
+    c = comparar(pedido, produto)
+    assert c.pode_servir == nota
+    assert c.diferentes  # continua diferente do pedido
+
+
+def test_fontes_pode_servir__continua_alternativa_mas_vem_primeiro():
+    pedido = "fonte 24V 500mA"
+    out = rank_candidates([
+        candidate(pedido, 1, "BAIXA-03", None, "f", "Fonte de alimentação 24V 0,3A", "https://www.fornecedor1.pt/p/a", score=0.9),
+        candidate(pedido, 1, "ALTA-25", None, "f", "Fonte de alimentação 24V 2,5A", "https://www.fornecedor1.pt/p/b", score=0.5),
+    ], pedido)
+    assert [r["referencia"] for r in out] == ["ALTA-25", "BAIXA-03"]
+    assert all(r["confianca"] == "alternativa" for r in out)
+    assert "Corrente superior ao pedido, pode servir." in out[0]["duvida"]
+    assert "pode servir" not in out[1]["duvida"]
+    assert [m[3] for m in out[0]["medidas"] if m[0] == "corrente"] == [NAO_CONFERE]
+
+
+# ====================================================================================================================
+# PAGINAS
+# Na página da loja, as medidas só se confirmam no que é do próprio produto (nome, descrição, características): nunca
+# nos produtos relacionados, acessórios, sugestões e menus. Num contactor, a tensão só na linha de comando (bobina).
+# Excertos do HTML real da página do 3RT2023-1AB00 na Sonepar.
+# ====================================================================================================================
+def _sonepar_3rt(comando: str = "<li>Tensão de controle: CA 24 V</li>") -> str:
+    """A página do 3RT2023-1AB00 na loja.sonepar.pt, com as zonas que contam e as que não contam."""
+    return f"""<html><head><title>Siemens - 3RT2023-1AB00 CONTACTOR 9A 4KW | Sonepar Portugal</title></head><body>
+<div id="sonepar" class="main">
+<div class="drawerRoot products"><div class="drawer left"><div class="navigationDrawer"><div class="optionsBox">
+<div class="options sub"><div>Produtos industriais Controlo &amp; Proteção Motores Contatores &amp; Reles Proteção
+Fontes de alimentação 24V DC</div></div></div></div></div></div>
+<div class="drawerRoot shoppingCart"><div class="drawer cart"><div class="navigationDrawer">
+<div class="optionsBox emptyCart"><h3>Carrinho de compras</h3><ul><li>O seu carrinho encontra-se vazio</li></ul></div>
+</div></div></div>
+<div class="drawerRoot detail" v-if="product.ui.specs"><div class="drawer medium right"><div class="navigationDrawer">
+<div class="optionsBox"><div class="options info"><h3>Especificações técnicas</h3><ul>
+<li class="d-flex"><div class="tit">Corrente nominal de operação Ie em AC-3, 400 V</div><div>9</div></li>
+<li class="d-flex"><div class="tit">Potência de operação nominal em AC-3, 400 V</div><div>4</div></li>
+<li class="d-flex"><div class="tit">Tensão de alimentação de corrente nominal de 50 Hz AC</div><div>24</div></li>
+<li class="d-flex"><div class="tit">Tensão de operação de 50 Hz CA</div><div>690</div></li>
+<li class="d-flex"><div class="tit">Tipo de tensão para atuação</div><div>AC</div></li>
+</ul></div></div></div></div></div>
+<div class="drawerRoot detail" v-if="product.ui.description"><div class="drawer medium right"><div class="navigationDrawer">
+<div class="optionsBox"><div class="options info"><h3>Descrição</h3><ul><li class="text">
+<h3>Contator de potência SIRIUS 3RT2</h3><p>Contator de potência para ligar motores com alta fiabilidade e desempenho.</p>
+<h4>Detalhes técnicos:</h4><ul><li>Modelo: CA-3e/CA-3</li><li>Corrente: 9 A</li><li>Potência: 4 kW / 400 V</li>
+<li>Número de polos: 3</li>{comando}<li>Frequência: 50 Hz</li><li>Contatos auxiliares: 1 NA + 1 NF</li></ul>
+</li></ul></div></div></div></div></div>
+<div class="container marginTop">
+<div class="row breadcrums"><div class="col-auto">Produtos industriais</div><div class="col-auto">Siemens - 3RT2023-1AB00 CONTACTOR 9A 4KW</div></div>
+<div class="row"><div class="col-md-8"><div class="row marginBottom56">
+<div class="productHeader marginBottom20"><h1>Siemens - 3RT2023-1AB00 CONTACTOR 9A 4KW</h1>
+<div class="chips"><div>Ref. fabricante 3RT20231AB00</div><div>Ref. Sonepar 204064</div><div>GTIN 4011209831247</div></div></div>
+<div class="col-md-5"><div class="productInfo"><h2>Especificações essenciais</h2><ul class="ul">
+<li>Corrente nominal de operação Ie em AC-3, 400 V: 9</li><li>Potência de operação nominal em AC-3, 400 V: 4</li>
+<li class="view-more d-none">Tensão de alimentação de corrente nominal de 50 Hz AC: 24</li>
+<li class="view-more d-none">Tipo de tensão para atuação: AC</li></ul></div></div></div>
+<div class="accessoriesBuy marginBottom56"><div class="accessoriesHeader"><h2>Complete a sua compra</h2>
+<p>1 acessório compatível com este produto</p></div><ul class="accessoriesRows"><li class="accessoryRow">
+<div class="content"><strong>Siemens</strong> 3RT2916-1CD00 SUPRESSOR VARIST 24V DC</div></li></ul></div>
+</div></div>
+<div class="row alsoNeeded marginBottom56"><h5>Produtos que também podem responder às suas necessidades</h5>
+<ul class="slickProducts productsList">
+<li><div class="item"><div class="content"><a href="https://loja.sonepar.pt/produtos/w01/01/01/5sm26220-bl-dif-2p-40a-300ma_001520"><h2><strong>Siemens</strong>5SM26220 BL DIF 2P 40A 300MA</h2></a></div>
+<div class="chips"><div>Ref. fabricante 5SM26220</div><div>Ref. Sonepar 001520</div></div></div></li>
+<li><div class="item"><div class="content"><a href="https://loja.sonepar.pt/produtos/w01/01/01/3rt20161bb42-cont4kw3p1nf24vdc_100079"><h2><strong>Siemens</strong>3RT20161BB42 CONT4KW3P1NF24VDC</h2></a></div>
+<div class="chips"><div>Ref. fabricante 3RT20161BB42</div><div>Ref. Sonepar 100079</div></div></div></li>
+<li><div class="item"><div class="content"><a href="https://loja.sonepar.pt/produtos/w01/01/01/3rt2016-1bb41-contactor-24dc_113914"><h2><strong>Siemens</strong>3RT2016-1BB41 CONTACTOR 24DC</h2></a></div>
+<div class="chips"><div>Ref. fabricante 3RT20161BB41</div><div>Ref. Sonepar 113914</div></div></div></li>
+</ul></div></div></div>
+<footer class="container-fluid"><p>© Sonepar Portugal 2026</p></footer></body></html>"""
+
+
+URL_3RT = "https://loja.sonepar.pt/produtos/w01/01/01/3rt2023-1ab00-contactor-9a-4kw_204064"
+
+
+def _pagina_3rt(comando: str = "<li>Tensão de controle: CA 24 V</li>") -> Page:
+    return parse_html(URL_3RT, _sonepar_3rt(comando), ["loja.sonepar.pt"])
+
+
+def _medida(r: dict, nome: str) -> list:
+    return next(m for m in r["medidas"] if m[0] == nome)
+
+
+def test_paginas__texto_do_produto_sem_relacionados_acessorios_nem_menus():
+    p = _pagina_3rt()
+    produto = p.texto_produto.splitlines()
+    assert "Siemens - 3RT2023-1AB00 CONTACTOR 9A 4KW" in produto
+    assert "Tensão de controle: CA 24 V" in produto
+    assert "Tensão de alimentação de corrente nominal de 50 Hz AC 24" in produto  # tabela: rótulo e valor na mesma linha
+    for de_fora in ("3RT20161BB42", "CONT4KW3P1NF24VDC", "CONTACTOR 24DC", "5SM26220", "SUPRESSOR", "Complete a sua compra",
+                    "Carrinho", "Fontes de alimentação", "Produtos que também", "Sonepar Portugal 2026"):
+        assert de_fora not in p.texto_produto
+    # o texto da página continua todo (para ler a referência e o código da loja)
+    assert "CONT4KW3P1NF24VDC" in p.texto and "Ref. fabricante 3RT20231AB00" in p.texto
+
+
+def test_paginas__medida_so_no_nome_de_outro_produto_fica_por_confirmar():
+    # sem a linha da tensão de comando, a página só diz "24 V DC" no nome do 3RT20161BB42 e do 3RT2016-1BB41
+    p = _pagina_3rt(comando="")
+    assert "24DC" in p.texto and "24DC" not in p.texto_produto and "24VDC" not in p.texto_produto
+    r = next(x for x in extract_without_engine([p], "contactor 9A 4kW 24V DC") if x["referencia"] == "3RT2023-1AB00")
+    assert _medida(r, "tensão")[3] == POR_CONFIRMAR
+    assert _medida(r, "AC/DC")[3] == POR_CONFIRMAR
+    assert r["confianca"] != "provável"
+
+
+def test_paginas__relacionados_de_outra_loja_tambem_nao_contam():
+    html = ("<html><body><main><div class='product-info'><h1>Fonte de alimentação 24V DC ref FA-24</h1>"
+            "<table><tr><td>Tensão de saída</td><td>24 V</td></tr></table></div>"
+            "<section class='related-products'><h2>Também lhe pode interessar</h2>"
+            "<div class='card'>Fonte de alimentação 24V 5A ref FA-245</div></section></main></body></html>")
+    p = parse_html("https://www.fornecedor1.pt/p/fa-24", html, ALLOWED)
+    assert "5A" not in p.texto_produto and "Tensão de saída 24 V" in p.texto_produto
+    c = comparar("fonte 24V 5A", "Fonte de alimentação 24V DC ref FA-24", p.texto_produto)
+    assert [m[3] for m in c.medidas if m[0] == "corrente"] == [POR_CONFIRMAR]
+    assert [m[3] for m in c.medidas if m[0] == "tensão"] == [CONFERE]
+
+
+def test_paginas__sem_zonas_do_produto_a_pagina_nao_confirma_medidas():
+    p = parse_html("https://www.fornecedor1.pt/p/x", "<html><body><main><p>Fonte 24V 5A FA-245</p></main></body></html>", ALLOWED)
+    assert p.texto_produto is None and "5A" in p.texto
+    r = rank_candidates([candidate("fonte 24V 5A", 1, "FA-245", None, "f", "Fonte de alimentação", p.url, score=0.9,
+                                   texto=p.texto_produto or "")], "fonte 24V 5A")[0]
+    assert {m[0]: m[3] for m in r["medidas"]} == {"corrente": POR_CONFIRMAR, "tensão": POR_CONFIRMAR}
+
+
+PAGINA_3RT = "\n".join([  # o texto do produto, como sai da página real
+    "Siemens - 3RT2023-1AB00 CONTACTOR 9A 4KW",
+    "Corrente nominal de operação Ie em AC-3, 400 V 9",
+    "Potência: 4 kW / 400 V",
+    "Tensão de controle: CA 24 V",
+    "Tensão de serviço dos contatos auxiliares 230 V",
+    "Tipo de tensão para atuação: AC",
+])
+
+
+@pytest.mark.parametrize("pedido, tensao, ac_dc", [
+    ("contactor 9A 4kW 24V", CONFERE, None),
+    ("contactor 9A 4kW 400V", POR_CONFIRMAR, None),          # 400 V é o da potência
+    ("contactor 9A 4kW 230V", POR_CONFIRMAR, None),          # 230 V é o dos contactos auxiliares
+    ("contactor 9A 4kW 24V AC", CONFERE, CONFERE),
+    ("contactor 9A 4kW 24V DC", POR_CONFIRMAR, POR_CONFIRMAR),  # a bobina é AC
+])
+def test_paginas__contactor_tensao_so_na_linha_de_comando(pedido, tensao, ac_dc):
+    c = comparar(pedido, CONTACTOR, PAGINA_3RT)
+    estados = {m[0]: m[3] for m in c.medidas}
+    assert estados["tensão"] == tensao
+    assert estados.get("AC/DC") == ac_dc
+    assert NAO_CONFERE not in estados.values()  # a página nunca contradiz
+
+
+def test_paginas__bobina_ac_ou_dc_sem_o_pedido_dizer_so_avisa():
+    c = comparar("contactor 9A 4kW 24V", CONTACTOR, PAGINA_3RT)
+    assert c.nota == "Bobina 24 V AC; o pedido não indica AC ou DC"
+    d = decidir(None, False, False, 0, False, c, "provável")
+    assert d["confianca"] == "provável" and "Bobina 24 V AC; o pedido não indica AC ou DC." in d["duvida"]
+    assert comparar("contactor 9A 24V", "Contactor 3P +1 NA 9A 24 VDC").nota == "Bobina 24 V DC; o pedido não indica AC ou DC"
+    assert comparar("contactor 9A 4kW 24V AC", CONTACTOR, PAGINA_3RT).nota == ""   # o pedido já diz
+    assert comparar("disjuntor motor 1,6A 24V", "Disjuntor motor 1-1,6A", PAGINA_3RT).nota == ""  # não tem bobina
+    assert comparar("fonte 24V", "Fonte de alimentação 24V DC").nota == ""
+
+
+def test_paginas__na_pagina_real_a_bobina_confirma_e_avisa():
+    p = _pagina_3rt()
+    r = next(x for x in extract_without_engine([p], "contactor 9A 4kW 24V") if x["referencia"] == "3RT2023-1AB00")
+    assert _medida(r, "tensão")[2:] == ["24 V (na página)", CONFERE]
+    assert "Bobina 24 V AC; o pedido não indica AC ou DC." in r["duvida"]
+
+
+def test_fichas__tensao_de_controle_e_a_tensao_de_comando():
+    linhas = _linhas(["tensão de controle\n● em 50 Hz valor nominal 24 V CA"], False)
+    assert [(ln.chave, ln.valor, ln.corrente) for ln in linhas] == [("Vcomando", (24.0, 24.0), "AC")]
+
+
+def test_fichas__bobina_ac_sem_o_pedido_dizer_vai_para_a_duvida_uma_vez():
+    nf = confirmar_na_ficha("contactor 9A 4kW 24V", CONTACTOR, "3RT2023-1AB00", FICHA_3RT)
+    assert nf.nota == "Bobina 24 V AC; o pedido não indica AC ou DC"
+    assert confirmar_na_ficha("contactor 9A 4kW 24V AC", CONTACTOR, "3RT2023-1AB00", FICHA_3RT).nota == ""
+    r = _linha_contactor("24 V")
+    aplicar_ficha(r, nf)
+    assert r["confianca"] == "provável" and r["duvida"].count("Bobina 24 V AC") == 1
+    ja_dito = _linha_contactor("24 V")
+    ja_dito["duvida"] += " Bobina 24 V AC; o pedido não indica AC ou DC."
+    aplicar_ficha(ja_dito, nf)
+    assert ja_dito["duvida"].count("Bobina 24 V AC") == 1
 
 
 # ====================================================================================================================

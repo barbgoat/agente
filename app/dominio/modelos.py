@@ -6,7 +6,7 @@ TypedDict só dizem que campos têm, não mudam o que são ao correr.
 from __future__ import annotations
 
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal, TypedDict
 
@@ -107,9 +107,19 @@ class Produto:
     datasheet: str | None = None
     preco: str | None = None
     texto: str = ""                # texto da página (para confirmar códigos)
+    # só o do próprio produto (nome, descrição, características): onde se confirmam as medidas. None: não se separou
+    texto_produto: str | None = None
     inexistente: bool = False      # a página do produto já não existe (HTTP 404/410)
     ref_da_ficha: bool = False     # a referência foi lida na ficha técnica (PDF)
     estado: str = ""               # o que o utilizador tem de saber se não for um produto novo (ex: recondicionado)
+
+
+@dataclass
+class Ficha:
+    """O texto de uma ficha técnica (PDF), uma página por elemento. erro: porque não se leu (vazio se se leu)."""
+    url: str
+    paginas: list[str] = field(default_factory=list)
+    erro: str = ""
 
 
 # tabelas de um projeto partilhadas entre PCs (o chat não sai deste)

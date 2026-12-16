@@ -132,6 +132,8 @@ Cada grandeza compara-se só consigo mesma, mesmo com a mesma unidade:
   rótulo, em qualquer unidade (`Icu 6000 A` é poder de corte de 6 kA). Sem rótulo: mA é sensibilidade só se o pedido ou
   o produto for um diferencial (fora disso, `fonte 500mA` confere com `0,5 A`); kA é poder de corte; A é corrente.
   Um `0,03 A` sem rótulo num diferencial fica "Por confirmar" como sensibilidade.
+- **Inc** (corrente condicional de curto-circuito) é uma grandeza própria, nem Icu nem Icn. Num diferencial, um pedido
+  em kA sem rótulo pode confirmar-se com o Inc, e a coluna mostra "(Inc)".
 - **Icu e Icn**: um pedido sem rótulo confere com qualquer um e diz qual; um pedido com Icu e um produto só com Icn (ou
   o contrário) fica "Por confirmar". Ics e Icw não se comparam.
 - **Descarregadores de sobretensão**: kA não é poder de corte. Imax, Iimp e In comparam-se só com o mesmo rótulo; sem
@@ -146,6 +148,46 @@ Cada grandeza compara-se só consigo mesma, mesmo com a mesma unidade:
   "Não confere" e o resultado continua "alternativa", mas a dúvida diz "Corrente superior ao pedido, pode servir" e
   aparece antes das outras alternativas. Uma corrente abaixo da pedida não leva a nota. Só nas fontes: num disjuntor,
   diferencial, fusível ou relé térmico, mais corrente continua a ser só diferente.
+
+### Página da loja
+
+Na página do produto, as medidas só se confirmam no que é do próprio produto: o nome, a descrição e a tabela de
+características (`texto_do_produto` em `app/extracao/html.py`). Os produtos relacionados, os acessórios, as sugestões, o
+carrinho e os menus não contam (ex: na Sonepar, "3RT2016-1BB41 CONTACTOR 24DC" em "Produtos que também podem responder
+às suas necessidades" não confirma 24 V DC). Se a página não tiver zonas que se separem, nenhuma medida se confirma
+nela: fica "Por confirmar". O texto todo continua a servir para ler a referência e o código da loja.
+
+Num **contactor**, a tensão só se confirma no nome do produto ou na linha da tensão de comando (bobina: "Tensão de
+controle: CA 24 V"), nunca na da potência (`4 kW / 400 V`) nem nas dos contactos auxiliares. Se o pedido disser AC ou DC,
+essa linha também o tem de dizer. Se o pedido não disser e o produto disser, a dúvida avisa ("Bobina 24 V AC; o pedido
+não indica AC ou DC"), sem mudar a confiança. Um disjuntor-motor não tem bobina: a regra não se lhe aplica.
+
+### Fichas técnicas
+
+Depois de comparar, as medidas que ficaram "Por confirmar" procuram-se na ficha técnica (PDF) do produto
+(`app/dominio/fichas.py`). Só nos resultados com ficha técnica de um site permitido (não nas opções), com o leitor de
+sempre (robots.txt incluído), até 12 páginas e 8 MB, só com o `pypdf`. Cada ficha lida fica guardada 30 dias em
+`data\fichas\` (o texto, não o PDF). À espera das fichas, no máximo 8 s; uma ficha que falha não estraga as outras nem
+o resultado, e o processo da pesquisa diz porquê.
+
+A ficha só confirma:
+- só se usa se tiver escrita a referência exata do produto; uma ficha de vários modelos, ou só imagem, não se usa, e a
+  dúvida diz porquê;
+- cada valor vem de uma linha com um único rótulo e um único valor dessa grandeza (`Tensão de saída 24 V`). Nas fichas
+  Siemens o rótulo está na linha de cima e o valor na linha com "●". Um valor sem rótulo nunca confirma nada;
+- se a ficha indicar outro valor, a medida fica "Por confirmar" (nunca "Não confere"), a dúvida começa por
+  "Atenção: ..., a ficha técnica indica X" e o resultado não pode ser "provável";
+- se tudo o que faltava confere, "a confirmar" passa a "provável". As alternativas continuam alternativas;
+- **contactores**: a tensão pedida só se confirma na linha da tensão de comando (bobina), nunca nas da tensão de serviço
+  (AC-3) nem nas dos contactos auxiliares. Se o pedido disser AC ou DC, a linha também tem de o dizer; se não disser,
+  a dúvida avisa como na página ("Bobina 24 V AC; o pedido não indica AC ou DC");
+- **poder de corte**: mostra a tensão a que se aplica (`100 kA a 415 V`). Com vários valores e sem a tensão no pedido,
+  fica "Por confirmar": se o valor pedido for um deles, a dúvida diz "a ficha técnica tem vários valores conforme a
+  tensão (...); indique a tensão", sem "Atenção";
+- num resultado "exato", o motivo passa a dizer só o que ainda falta confirmar.
+
+A coluna "encontrado" diz a página e a linha de onde veio: `24 V AC, tensão de comando (ficha técnica, pág. 4: «tensão
+de alimentação de comando em CA ● em 50 Hz valor nominal 24 V»)`.
 
 ## Funcionalidades
 
@@ -184,9 +226,11 @@ Cada parte é um módulo independente; a pesquisa só os coordena. Dependências
 | `app/infra/http.py` | Acesso à internet: só domínios permitidos, robots.txt, pausas, repetições. |
 | `app/fontes/leitor.py` | Pesquisa nos sites e memória de páginas. |
 | `main.py` | Arranque, e o único sítio que liga os serviços às implementações (`ligacoes`, `definicoes`), indica as pastas à interface e começa o registo. |
-| `app/extracao/html.py` | Lê o HTML: lista de resultados, dados schema.org, texto e PDFs. |
+| `app/extracao/html.py` | Lê o HTML: lista de resultados, dados schema.org, texto e PDFs, e à parte o texto só do produto (nome, descrição, características), onde se confirmam as medidas. |
 | `app/extracao/referencias.py` | Lê referência de fabricante, marca e datasheet das páginas, sem IA, e ordena os candidatos. Se a página não mostrar a referência, procura-a na ficha técnica (só com rótulo, ou se for o mesmo código do nome/endereço). |
-| `app/extracao/pdf.py` | Texto das fichas técnicas em PDF, só com o Python base (usa o `pypdf` se estiver instalado). |
+| `app/extracao/pdf.py` | Texto das fichas técnicas em PDF: para a referência, até 3 páginas; para confirmar as medidas, até 12 páginas, só com o `pypdf`. |
+| `app/dominio/fichas.py` | O que a ficha técnica confirma das medidas por confirmar (rótulos, linhas, tensão de comando, poder de corte). |
+| `app/infra/cache_fichas.py` | Fichas técnicas já lidas, guardadas 30 dias em `data\fichas\`. |
 | `app/llm/` | Motores (Claude, compatível OpenAI). |
 | `app/dominio/niveis.py` | O que muda em LOW, MEDIUM e HIGH (só dados: para afinar um nível basta mexer aqui). |
 | `app/servicos/pesquisa.py` | Coordena: base local → catálogo/site → (motor) → resultados. |
@@ -272,7 +316,7 @@ scripts\correr_testes.bat ui         # só os que têm "ui" no nome (ver as áre
 scripts\correr_testes.bat -x         # para no primeiro erro (aceita opções do pytest)
 ```
 
-481 testes, todos em `scripts\testes\test_articlab.py`, com os sites e motores falsos que usam. O ficheiro está dividido
+530 testes, todos em `scripts\testes\test_articlab.py`, com os sites e motores falsos que usam. O ficheiro está dividido
 por áreas, e o nome de cada teste começa pela área (`test_<área>__…`), por isso `correr_testes.bat niveis` corre só essa:
 
 | Área | Testa |
@@ -282,6 +326,7 @@ por áreas, e o nome de cada teste começa pela área (`test_<área>__…`), por
 | `avisos_motor`, `motor_falha`, `niveis` | Mensagens e limites dos motores; falha a meio da pesquisa; LOW, MEDIUM e HIGH |
 | `copias` | Definições e projetos estragados, cópias de segurança e reposição |
 | `confirmacao`, `local_confirmado` | Preço, marca e descrição confirmados na página; referências guardadas confirmadas na loja |
+| `paginas`, `fichas`, `fontes_pode_servir` | Medidas só no que é do produto na página da loja (excertos da página real da Sonepar) e na ficha técnica (excertos de fichas reais); fontes com mais corrente que podem servir |
 | `ui`, `janela`, `pesquisa_guiada`, `conversa`, `instancia_unica`, `teste_ligacao` | Interface, ecrãs de portátil, menus, uma só janela, testes de ligação e arranque rápido |
 | `arquitetura`, `dependencias`, `servicos`, `logs` | Camadas e as suas dependências, serviços, registo de erros e métricas |
 

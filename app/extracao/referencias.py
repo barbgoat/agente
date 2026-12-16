@@ -99,7 +99,7 @@ def page_candidates(pages: list[Page], pedido: str, quantidade=None) -> list[dic
         preco = p.produto.get("preco")
         out.append(candidate(pedido, quantidade, ref, marca, p.domain, nome, p.url, _datasheet(p),
                              f"{preco} {p.produto.get('moeda') or ''}".strip() if preco else None, score, e_este=este,
-                             texto=p.texto or ""))
+                             texto=p.texto_produto or ""))  # as medidas só no que é do produto
     return out
 
 

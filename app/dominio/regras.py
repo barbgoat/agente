@@ -168,6 +168,8 @@ def decidir(codigo: str | None, e_este: bool, variante: bool, n_variantes: int, 
         motivo += f" Por confirmar: {', '.join(c.em_falta)}."
     if alerta:
         motivo += " " + alerta
+    if c.nota:  # bobina AC ou DC sem o pedido o dizer: só se avisa, a confiança fica
+        partes.append(c.nota + ".")
     return {"confianca": conf, "duvida": " ".join(partes) or None, "alerta": alerta, "motivo": motivo}
 
 
@@ -308,6 +310,8 @@ def postprocess(raw: list[dict], *, pedido: str, quantidade, sources: list[dict]
         c = _confirmar(r, ref, nref, src, sources)
         provas, nome = ((src.get("texto", ""), local.get("descricao") or "") if local else _provas(nref, src, sources))
         e_este = bool(codigo) and (nref == ncod or (src.get("url") and any(sources[i] is src for i in da_loja)))
+        if not local and not src.get("lista") and "medidas" in src:  # numa página, as medidas só no que é do produto
+            provas = _provas(nref, {**src, "texto": src["medidas"]}, sources)[0]
         comp = comparar(pedido, nome or c["descricao"] or "", provas, c["marca"])
         decisao = decidir(codigo, e_este, nref in variantes, len(variantes), bool(da_loja) or looks_like_code(pedido),
                           comp, conf)

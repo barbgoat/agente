@@ -71,6 +71,9 @@ class ProcessoDialog(QDialog):
             for site, feito in (processo.get("sites") or {}).items():
                 linhas.append(f"{site}:")
                 linhas += [f"    {x}" for x in feito]
+            if processo.get("fichas"):
+                linhas.append("Fichas técnicas:")
+                linhas += [f"    {x}" for x in processo["fichas"]]
             lay.addWidget(_texto("\n".join(linhas)))
         else:
             lay.addWidget(_texto("Não registado: esta linha vem de uma pesquisa anterior a esta versão, ou de uma "

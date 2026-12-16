@@ -47,6 +47,9 @@ class Page:
     erro: str | None = None
     estado: str = ""                                  # preenchido pelo módulo do site (ex: "recondicionado")
     sem_resultados: bool = False                      # a loja respondeu "não foram encontrados produtos"
+    # só o que é do próprio produto (nome, descrição, tabela de características), uma linha por item; sem produtos
+    # relacionados, acessórios, sugestões nem menus. None: não se conseguiu separar (as medidas não se confirmam aqui)
+    texto_produto: str | None = None
 
     def as_source(self, terms: list[str] | None = None, limit: int = TEXT_LIMIT) -> str:
         parts = [f"URL: {self.url}", f"Fornecedor: {self.domain}"]
@@ -112,6 +115,61 @@ def _sig(el: Tag) -> tuple:
 
 def _clean(text: str) -> str:
     return " ".join(text.split())
+
+
+# zonas que não são do produto (pela classe ou id): produtos relacionados, acessórios, sugestões, carrinho, menus
+_FORA_DO_PRODUTO = re.compile(
+    r"related|similar|accessor|acessori|alsoneeded|also-|cross-?sell|up-?sell|recommend|suggest|sugest|carousel|slick"
+    r"|viewed|vistos|relacionad|semelhant|complement|cart|basket|carrinho|breadcrum|menu|banner|cookie|newsletter"
+    r"|review|avalia|opini", re.I)
+# zonas do produto: cabeçalho, descrição, especificações, características
+_ZONA_DO_PRODUTO = re.compile(
+    r"product-?_?(?:info|header|detail|description|data)|descri|spec|caracter|tecnic|technical|atribut|attribute"
+    r"|feature|propert|detail", re.I)
+_LINHA = ["li", "tr", "p", "h1", "h2", "h3", "h4", "h5", "h6", "dt", "dd"]
+
+
+def _marca(el: Tag) -> str:
+    return " ".join([*(el.get("class") or []), el.get("id") or ""])
+
+
+def _fora(el: Tag) -> bool:
+    """O elemento está numa zona que não é do produto (ele ou um dos de cima)?"""
+    return any(isinstance(x, Tag) and _FORA_DO_PRODUTO.search(_marca(x)) for x in (el, *el.parents))
+
+
+def _linhas_da_zona(el: Tag) -> list[str]:
+    """Uma linha por item (li, linha de tabela, parágrafo, título; dt com o dd a seguir), sem as partes de fora."""
+    folhas = [x for x in el.find_all(_LINHA) if not x.find(_LINHA) and not _fora(x)]
+    if not folhas:
+        return [] if _fora(el) else [_clean(el.get_text(" ", strip=True))]
+    out = []
+    for x in folhas:
+        if x.name == "dd" and out and getattr(x.find_previous_sibling(), "name", None) == "dt":
+            out[-1] += " " + _clean(x.get_text(" ", strip=True))
+        else:
+            out.append(_clean(x.get_text(" ", strip=True)))
+    return out
+
+
+def texto_do_produto(raiz: Tag, produto: dict) -> str | None:
+    """O texto do próprio produto: o nome (h1 e schema.org), a descrição (schema.org) e as zonas de descrição e de
+    características, e as tabelas, fora das zonas de produtos relacionados, acessórios, sugestões e menus. None se a
+    página não tiver nenhuma dessas zonas: aí não se sabe separar o produto do resto."""
+    zonas: list[Tag] = []
+    escolhidas: set[int] = set()  # por identidade: no BeautifulSoup, "==" compara o conteúdo
+    for el in raiz.find_all(True):
+        if any(id(x) in escolhidas for x in el.parents):
+            continue
+        if ((el.name == "h1" or el.name in ("table", "dl") or _ZONA_DO_PRODUTO.search(_marca(el)))
+                and not _fora(el)):
+            zonas.append(el)
+            escolhidas.add(id(el))
+    linhas = [str(produto[k]) for k in ("nome", "descricao") if produto.get(k)]
+    for z in zonas:
+        linhas += _linhas_da_zona(z)
+    linhas = [x for x in dict.fromkeys(linhas) if x]
+    return "\n".join(linhas) if zonas or produto.get("descricao") else None
 
 
 def _is_product_href(href: str, allowed: list[str]) -> bool:
@@ -285,14 +343,16 @@ def parse_html(url: str, html: str, allowed: list[str], known_sig: tuple | None 
     for tag in soup(["header", "footer", "nav", "form"]):
         tag.decompose()
     main = soup.find("main") or soup.body or soup
+    produto = _product_from_jsonld(jsonld)
+    texto_produto = texto_do_produto(soup.body or soup, produto) if query is None else None
     _prune_menus(main)
     texto = _clean(main.get_text(" ", strip=True))
     meta = soup.find("meta", attrs={"name": "description"})
     if meta and meta.get("content"):
         texto = meta["content"].strip() + " " + texto
     return Page(url=url, domain=host_of(url), titulo=_clean(titulo)[:200], texto=texto,
-                produto=_product_from_jsonld(jsonld), pdfs=pdfs, pdf_nomes=pdf_nomes, links=links, items=items,
-                item_sig=sig, sem_resultados=vazio)
+                produto=produto, pdfs=pdfs, pdf_nomes=pdf_nomes, links=links, items=items,
+                item_sig=sig, sem_resultados=vazio, texto_produto=texto_produto)
 
 
 def focus_text(texto: str, query_terms: list[str], limit: int = TEXT_LIMIT) -> str:

@@ -17,7 +17,7 @@ from __future__ import annotations
 
 from typing import Iterator
 
-from ..dominio.modelos import EntradaCatalogo, Produto, Site
+from ..dominio.modelos import EntradaCatalogo, Ficha, Produto, Site
 from ..extracao.html import Page
 from .leitor import WebSearcher
 
@@ -81,12 +81,32 @@ class Fonte:
         nome, marca = name_and_brand(p)
         preco = p.produto.get("preco")
         prod = Produto(url=p.url, fonte=self.dominio, nome=nome, marca=marca, referencia=manufacturer_ref(p),
-                       datasheet=datasheet_of(p), texto=p.texto, estado=p.estado,
+                       datasheet=datasheet_of(p), texto=p.texto, texto_produto=p.texto_produto, estado=p.estado,
                        preco=f"{preco} {p.produto.get('moeda') or ''}".strip() if preco else None)
         if not prod.referencia and prod.datasheet:
             prod.referencia = self.ref_da_ficha(prod.datasheet, nome, p.url)
             prod.ref_da_ficha = bool(prod.referencia)
         return prod
+
+    def ler_ficha(self, url: str) -> Ficha:
+        """O texto da ficha técnica (PDF) até 12 páginas e 8 MB, só com o pypdf, com o leitor de sempre (só os sites
+        permitidos, com o robots.txt). Fica guardada 30 dias: a mesma ficha não se volta a descarregar."""
+        from ..extracao.pdf import MAX_PDF_BYTES, paginas_pdf
+        from ..infra import cache_fichas
+        guardada = cache_fichas.ler_ficha(url)
+        if guardada is not None:
+            return Ficha(url, guardada)
+        try:
+            r = self.web.get(url, max_bytes=MAX_PDF_BYTES)
+        except Exception as e:  # sem rede, domínio ou robots.txt, ficha grande demais
+            return Ficha(url, erro=str(e) or type(e).__name__)
+        if r.status_code >= 400:
+            return Ficha(url, erro=f"HTTP {r.status_code}")
+        paginas = paginas_pdf(r.content)
+        if paginas is None:
+            return Ficha(url, erro="não é um PDF que se consiga ler")
+        cache_fichas.guardar_ficha(url, paginas)
+        return Ficha(url, paginas)
 
     def ref_da_ficha(self, pdf_url: str, nome: str, url: str) -> str | None:
         """Referência do fabricante lida na ficha técnica (PDF), só quando é inequívoca."""

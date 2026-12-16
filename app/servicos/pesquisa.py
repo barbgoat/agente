@@ -26,7 +26,8 @@ from typing import Callable
 from ..dominio.confirmacao import comparar_preco
 from ..dominio.dominios_web import matching_domain
 from ..dominio.modelos import NAO_ENCONTRADO, OPCAO, Site, today
-from ..dominio.caracteristicas import comparar, CONFERE, entender, palavras_em_falta
+from ..dominio.caracteristicas import comparar, CONFERE, entender, palavras_em_falta, POR_CONFIRMAR
+from ..dominio.fichas import aplicar_ficha, confirmar_na_ficha
 from ..dominio.texto import as_written, code_norm, codigo_no_pedido, codigos_em, looks_like_code, norm_ref, terms
 from ..dominio.medidas import chave_marca, PENAL_OUTRA_MARCA, simplify_query
 from ..dominio.regras import (candidate, code_in_text, com_processo, decidir, EXTRACTION_SCHEMA, not_found, PHOTO_SCHEMA,
@@ -41,6 +42,7 @@ Progress = Callable[[str], None]
 MAX_CONSULTAS = 5  # pedido original + até 4 termos gerados (incl. códigos prováveis, a confirmar no site)
 CATEGORIAS_POR_PESQUISA = 3
 LIMITE_CONFIRMAR_S = 8.0  # espera máxima pela loja para confirmar o que está guardado; depois responde-se na mesma
+LIMITE_FICHAS_S = 8.0  # espera máxima pelas fichas técnicas (todas ao mesmo tempo); depois responde-se sem elas
 MAX_OPCOES = 10000  # opções por pedido, de todos os sites juntos (a tabela aguenta bem; filtra-se lá)
 LER_DE_UMA_VEZ = 30  # páginas de opções lidas de uma vez, a pedido (Ler a referência na loja)
 
@@ -336,6 +338,7 @@ class Searcher:
             try:
                 res = fazer(m)
                 self._rejeitadas_noutros(res)
+                self._confirmar_nas_fichas(res)
                 if opcoes:
                     self._juntar_opcoes(res)
                 self._processo(res)
@@ -372,6 +375,43 @@ class Searcher:
                 r["confianca"] = "alternativa"
                 r["porque"] = f"Alternativa: rejeitada noutro projeto. {r.get('porque') or ''}".strip()
         res.resultados = antes + depois
+
+    # ------------------------------------------------------------------ fichas técnicas
+    def _confirmar_nas_fichas(self, res: ItemResult) -> None:
+        """Nos resultados (não nas opções) com medidas por confirmar e ficha técnica: lê a ficha e confirma nela o que
+        puder (dominio/fichas.py). Uma ficha que falha não estraga as outras nem a resposta: fica a nota no processo."""
+        linhas = [r for r in res.resultados if r.get("confianca") not in (OPCAO, NAO_ENCONTRADO) and r.get("datasheet")
+                  and any(m[3] == POR_CONFIRMAR for m in r.get("medidas") or [])]
+        if not linhas:
+            return
+
+        def ler(r: dict):
+            dominio = matching_domain(r["datasheet"], self.cfg.allowed_domains)
+            site = next((s for s in self.cfg.sites if s.domain == dominio), None) if dominio else None
+            return self.lig.fonte_para(site, self.web).ler_ficha(r["datasheet"]) if site else None
+
+        self.progress("A ler as fichas técnicas…")
+        ex = ThreadPoolExecutor(PAGINAS_EM_PARALELO)
+        futuros = [ex.submit(_seguro, ler, r) for r in linhas]
+        wait(futuros, timeout=LIMITE_FICHAS_S)
+        ex.shutdown(wait=False, cancel_futures=True)
+        notas = res.processo.setdefault("fichas", [])
+        for r, f in zip(linhas, futuros):
+            ficha = f.result() if f.done() and not f.cancelled() else None
+            ref = r.get("referencia") or ""
+            if ficha is None or ficha.erro:
+                motivo = ficha.erro if ficha is not None else (f"fora dos sites permitidos, ou mais de "
+                                                               f"{LIMITE_FICHAS_S:g} s à espera")
+                notas.append(f"{ref}: ficha técnica não lida ({motivo}).")
+                continue
+            na_ficha = confirmar_na_ficha(res.pedido, r.get("descricao") or "", ref, ficha.paginas)
+            aplicar_ficha(r, na_ficha)
+            confirmadas = sum(a.estado == CONFERE for a in na_ficha.achados.values())
+            varios = sum(a.varios for a in na_ficha.achados.values())
+            outro = len(na_ficha.achados) - confirmadas - varios
+            notas.append(f"{ref}: ficha técnica lida ({len(ficha.paginas)} pág.). " + (
+                na_ficha.aviso or f"{confirmadas} medida(s) confirmada(s), {outro} com outro valor na ficha"
+                + (f", {varios} com vários valores conforme a tensão." if varios else ".")))
 
     # ------------------------------------------------------------------ todas as opções
     def _juntar_opcoes(self, res: ItemResult) -> None:
@@ -575,7 +615,7 @@ class Searcher:
                 cands.append(candidate(termos, quantidade, as_written(ref, nome), marca or None, site.domain,
                                        nome, link, datasheet, preco, score, nota=nota,
                                        estado=prod.estado if prod else "", e_este=este,
-                                       texto=prod.texto if prod else ""))
+                                       texto=(prod.texto_produto or "") if prod else ""))
         if sites_web:
             pages = self._na_loja(res, [codigo or termos], sites_web, pedido=codigo or termos)
             n_pag += len(pages)
@@ -768,6 +808,7 @@ class Searcher:
             bloco = p.as_source(qt)
             sources.append({"tipo": "web", "url": p.url, "fornecedor": p.domain, "pdfs": p.pdfs,
                             "texto": bloco, "ref": None, "bloco": bloco, "lista": p.is_search,
+                            "medidas": p.texto_produto or "",  # as medidas só no que é do produto
                             "nome": (p.titulo or "").split("|")[0], "estado": p.estado})
         return sources
 

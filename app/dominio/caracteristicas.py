@@ -90,10 +90,10 @@ _F = {"mA": 1e-3, "A": 1.0, "kA": 1e3, "V": 1.0, "kV": 1e3, "W": 1.0, "kW": 1e3,
       "bar": 1.0, "MPa": 10.0, "kPa": 0.01, "psi": 0.0689476}
 _FAMILIA = {"mA": "I", "A": "I", "kA": "I", "V": "U", "kV": "U", "W": "P", "kW": "P", "VA": "S", "kVA": "S",
             "bar": "p", "MPa": "p", "kPa": "p", "psi": "p"}
-_UN_CHAVE = {"A": "A", "mA": "mA", "kA": "kA", "Icu": "kA", "Icn": "kA", "Imax": "kA", "Iimp": "kA",
+_UN_CHAVE = {"A": "A", "mA": "mA", "kA": "kA", "Icu": "kA", "Icn": "kA", "Inc": "kA", "Imax": "kA", "Iimp": "kA",
              "In descarga": "kA", "descarga": "kA", "V": "V", "_V": "V", "Ui": "V", "Uimp": "kV", "W": "W",
              "VA": "VA", "bar": "bar"}
-_ROTULO_CHAVE = {"Icu": "Icu", "Icn": "Icn", "Imax": "Imax", "Iimp": "Iimp", "In descarga": "In", "Ui": "Ui",
+_ROTULO_CHAVE = {"Icu": "Icu", "Icn": "Icn", "Inc": "Inc", "Imax": "Imax", "Iimp": "Iimp", "In descarga": "In", "Ui": "Ui",
                  "Uimp": "Uimp"}
 # fonte de alimentação (não um driver, um carregador nem um transformador)
 _FONTE = re.compile(r"\bfontes?\b|\bfont\.?\s?alim|\bpower supply\b|\bpsu\b")
@@ -104,14 +104,18 @@ _TOL_PSI = 0.02   # psi e bar não têm conversão redonda: "10 bar (145 psi)" n
 _DIF_PALAVRA = re.compile(r"\bdif(?!us)|\brccb\b|\brcbo\b|\bvigi|\bi(?:d|\?)n\b")  # sem o "30 mA": a fonte de 500 mA
 _DESCARREGADOR = re.compile(r"\bdescarreg|\bsobretens|\bspd\b|\bdps\b|\bpara-?raios")
 _CONTACTOR = re.compile(r"\bconta(?:c)?tor|\bguarda[\s-]?motor|\bdisj\w*[\s-]+(?:de\s)?motor|\barrancador|\bgv[23]")
+_SO_CONTACTOR = re.compile(r"\bconta(?:c)?tor")  # só os contactores têm bobina (um disjuntor-motor não tem)
+# a linha da tensão de comando (bobina) de um contactor, numa página ou numa ficha (sem acentos, em minúsculas)
+COMANDO = re.compile(r"tensao (?:de alimentacao )?(?:do circuito )?de comando|circuito de comando|tensao (?:nominal )?da bobina"
+                     r"|tensao de control[oe]|\bbobina\b|\bcoil\b|control (?:supply )?voltage|tensao para atuacao")
 _SINAL = re.compile(r"(?<![\d.,])([04])\s?(?:-|\.\.+|a|ate|/)\s?20\s?ma\b")  # "4-20 mA": um sinal, não uma corrente
 # valor com rótulo: o rótulo diz a grandeza, qualquer que seja a unidade ("Icu 6000 A" é poder de corte)
 _ROTULOS = {"in": "In", "ie": "In", "idn": "IΔn", "i?n": "IΔn", "sensibilidade": "IΔn", "poder de corte": "kA",
-            "icu": "Icu", "icn": "Icn", "imax": "Imax", "iimp": "Iimp", "ui": "Ui", "uimp": "Uimp",
-            "ics": None, "icw": None, "up": None, "uc": None}  # None: reconhecidos e postos de parte
+            "icu": "Icu", "icn": "Icn", "inc": "Inc", "imax": "Imax", "iimp": "Iimp", "ui": "Ui", "uimp": "Uimp",
+            "ics": None, "icw": None, "idm": None, "up": None, "uc": None}  # None: reconhecidos e postos de parte
 _FAM_ROTULO = {"in": "I", "ie": "I", "idn": "I", "i?n": "I", "sensibilidade": "I", "poder de corte": "I", "icu": "I",
-               "icn": "I", "imax": "I", "iimp": "I", "ics": "I", "icw": "I", "ui": "U", "uimp": "U", "up": "U", "uc": "U"}
-_ROTULADO = re.compile(r"(?<![\w?])(i\?n|idn|icu|icn|ics|icw|imax|iimp|in|ie|uimp|ui|up|uc|sensibilidade|poder de corte)"
+               "icn": "I", "inc": "I", "imax": "I", "iimp": "I", "ics": "I", "icw": "I", "idm": "I", "ui": "U", "uimp": "U", "up": "U", "uc": "U"}
+_ROTULADO = re.compile(r"(?<![\w?])(i\?n|idn|icu|icn|ics|icw|inc|idm|imax|iimp|in|ie|uimp|ui|up|uc|sensibilidade|poder de corte)"
                        rf"\s*(?:[=:]\s*)?({_N})\s*(?:(-|\.\.+|/|a|ate)\s*({_N})\s*)?(ma|ka|a|kv|v)\b")
 _ITEM_UE = rf"(?:{_N})(?:\s*(?:kv|v)\b|(?=\s*/))"  # "Ue 230/400V", "Ue 400V 690V"
 _UE = re.compile(rf"(?<![\w?])(?:ue|un)\s*(?:[=:]\s*)?({_ITEM_UE}(?:\s*[/,;]?\s*{_ITEM_UE})*)")
@@ -177,6 +181,9 @@ class Comparacao:
     # numa fonte de alimentação com a tensão certa, a corrente ou a potência acima da pedida: continua diferente, mas
     # pode servir ("corrente superior ao pedido, pode servir"). Vazio nos outros casos e em qualquer outro material.
     pode_servir: str = ""
+    # num contactor, o pedido não diz AC nem DC e o produto diz ("Bobina 24 V AC; o pedido não indica AC ou DC"). Só
+    # informa: não muda a confiança
+    nota: str = ""
 
     @property
     def cumpre(self) -> bool:
@@ -424,11 +431,11 @@ _NOMES = {"A": "corrente", "V": "tensão", "mA": "sensibilidade", "kA": "poder d
           "vias": "vias", "contactos": "contactos", "montagem": "montagem", "Hz": "frequência", "lm": "fluxo luminoso",
           "casquilho": "casquilho", "saída": "saída", "fases": "fases", "conector": "conector", "categoria": "categoria",
           "PG": "bucim", "rosca": "rosca", "diâmetro": "diâmetro", "curso": "curso", "comprimento": "comprimento",
-          "Icu": "poder de corte (Icu)", "Icn": "poder de corte (Icn)", "Ui": "tensão de isolamento",
+          "Icu": "poder de corte (Icu)", "Icn": "poder de corte (Icn)", "Inc": "corrente condicional de curto-circuito (Inc)", "Ui": "tensão de isolamento",
           "Uimp": "tensão de impulso", "Imax": "corrente máxima de descarga", "Iimp": "corrente de impulso",
           "In descarga": "corrente nominal de descarga", "descarga": "corrente de descarga", "sinal": "sinal"}
 # Por confirmar: o que o produto diz de parecido, para se ver porque não se compara (só Icn quando se pede Icu...)
-_RELACIONADOS = {"Icu": ("Icn", "kA"), "Icn": ("Icu", "kA"), "descarga": ("Imax", "Iimp", "In descarga", "descarga"),
+_RELACIONADOS = {"kA": ("Inc",), "Icu": ("Icn", "kA"), "Icn": ("Icu", "kA"), "descarga": ("Imax", "Iimp", "In descarga", "descarga"),
                  "Imax": ("Iimp", "In descarga", "descarga"), "Iimp": ("Imax", "In descarga", "descarga"),
                  "In descarga": ("Imax", "Iimp", "descarga"), "V": ("_V",)}
 
@@ -441,15 +448,18 @@ def _dentro(quer: tuple, v: tuple, tol: float = _TOL) -> bool:
     return v[0] - tol * abs(v[0]) - 1e-9 <= quer[0] and quer[1] <= v[1] + tol * abs(v[1]) + 1e-9
 
 
-def _chaves(tipo: str) -> tuple[str, ...]:
-    """Onde se procura no produto o que o pedido diz deste tipo: o poder de corte sem rótulo aceita o Icu e o Icn."""
-    return (tipo, "Icu", "Icn") if tipo == "kA" else (tipo,)
+def _chaves(tipo: str, dif: bool = False) -> tuple[str, ...]:
+    """Onde se procura no produto o que o pedido diz deste tipo: o poder de corte sem rótulo aceita o Icu e o Icn, e num
+    diferencial também o Inc (que é outra grandeza: mostra-se "Inc")."""
+    if tipo == "kA":
+        return ("kA", "Icu", "Icn", "Inc") if dif else ("kA", "Icu", "Icn")
+    return (tipo,)
 
 
-def _cumpre(tipo: str, quer, tem: dict[str, set], tol: float = _TOL) -> bool:
+def _cumpre(tipo: str, quer, tem: dict[str, set], tol: float = _TOL, dif: bool = False) -> bool:
     if tipo == "descarga":
         return False  # kA sem rótulo num descarregador: Imax, Iimp ou In, não se sabe
-    valores = tem.get("_" + tipo, set()).union(*(tem.get(k, set()) for k in _chaves(tipo)))
+    valores = tem.get("_" + tipo, set()).union(*(tem.get(k, set()) for k in _chaves(tipo, dif)))
     if tipo in _EM_MM:
         valores = valores | tem.get("mm", set())
     if tipo == "rosca" and isinstance(quer, str) and quer.endswith('"'):  # "rosca 1/4" também é G1/4
@@ -539,11 +549,11 @@ def _do_produto(tipo: str, v, un: str | None, tem: dict, chave: str | None = Non
     return f"{txt} ({', '.join(extra)})" if extra else txt
 
 
-def _encontrado(tipo: str, q, un: str | None, tem: dict, tol: float) -> str | None:
+def _encontrado(tipo: str, q, un: str | None, tem: dict, tol: float, dif: bool = False) -> str | None:
     """O valor do produto que cumpre q, escrito como _do_produto (só nas grandezas com unidade)."""
     if tipo not in _UN_CHAVE or not isinstance(q, tuple):
         return None
-    for k in (*_chaves(tipo), "_" + tipo):
+    for k in (*_chaves(tipo, dif), "_" + tipo):
         for v in sorted(tem.get(k, ())):
             if _dentro(q, v, tol):
                 return _do_produto(tipo, v, un, tem, k)
@@ -615,8 +625,12 @@ def comparar(pedido: str, produto: str, pagina: str = "", marca: str | None = No
     """produto: o nome e a descrição dele. pagina: mais texto onde se pode confirmar o que o nome não diz (a ficha do
     produto, o pedido com que foi guardado). marca: a do produto, se se souber. marcas: as que se reconhecem no pedido."""
     ctx = _contexto(pedido) | _contexto(produto)  # um diferencial, um descarregador, um contactor
+    dif = "dif" in ctx
     quer, tem = caracteristicas(pedido, ctx), _ler(produto, ctx)
     mais = _ler(pagina, ctx) if pagina else {}
+    contactor = e_contactor(pedido, produto)
+    if contactor and pagina:  # a tensão e o AC/DC da página só na linha da tensão de comando (bobina)
+        mais = _so_da_bobina(pagina, ctx, mais, quer.get("corrente") or set())
     diferentes, em_falta, medidas = [], [], []
     acima: list[bool] = []  # por medida diferente: é uma corrente ou potência acima da pedida?
     tipos_acima: list[str] = []
@@ -634,18 +648,18 @@ def comparar(pedido: str, produto: str, pagina: str = "", marca: str | None = No
             continue
         tol = _TOL_PSI if tipo == "bar" and (com_psi(quer) or com_psi(tem) or com_psi(mais)) else _TOL
         un = next((u for u in (_escrito(quer, tipo, v)[0] for v in valores) if u), None)  # a unidade do pedido
-        faltam = {v for v in valores if not _cumpre(tipo, v, tem, tol)}
+        faltam = {v for v in valores if not _cumpre(tipo, v, tem, tol, dif)}
         for v in sorted(valores - faltam, key=str):
-            linha(tipo, v, _encontrado(tipo, v, un, tem, tol) or _mostrar(tipo, v, quer), CONFERE)
+            linha(tipo, v, _encontrado(tipo, v, un, tem, tol, dif) or _mostrar(tipo, v, quer), CONFERE)
         if not faltam:
             continue
         outros = list(dict.fromkeys(  # (uma caixa "100x100" não contradiz "100x100x50": só não diz a altura)
-            (k, v) for k in _chaves(tipo) for v in sorted(tem.get(k, ()), key=str)
+            (k, v) for k in _chaves(tipo, dif) for v in sorted(tem.get(k, ()), key=str)
             if tipo != "descarga" and not any(_cumpre(tipo, q, {tipo: {v}}, tol) or (tipo == "lados" and not _sobra(v, q))
                                               for q in valores)))
         txt_outros = " e ".join(_do_produto(tipo, v, un, tem, k) if tipo in _UN_CHAVE else _escrever(tipo, v)
                                 for k, v in outros)
-        na_pagina = {v for v in faltam if _cumpre(tipo, v, mais, tol)}
+        na_pagina = {v for v in faltam if _cumpre(tipo, v, mais, tol, dif)}
         ue = tem.get("_Ue")
         if tipo == "V" and outros and ue and not (len(ue) == 1 or any(q[1] > max(x[1] for x in ue) + 1e-9
                                                                         for q in faltam)):
@@ -704,7 +718,39 @@ def comparar(pedido: str, produto: str, pagina: str = "", marca: str | None = No
     if (acima and all(acima) and len(acima) == len(diferentes) and v_confere
             and _FONTE.search(sem_acentos(pedido)) and _FONTE.search(sem_acentos(produto))):
         pode_servir = ("corrente" if "A" in tipos_acima else "potência") + " superior ao pedido, pode servir"
-    return Comparacao(tuple(diferentes), tuple(em_falta), tuple(medidas), pode_servir)
+    nota = ""
+    if contactor and not quer.get("corrente"):
+        bobina = (tem.get("corrente") or set()) | (mais.get("corrente") or set())
+        if len(bobina) == 1:
+            nota = nota_bobina([m[1] for m in medidas if m[0] == nome_da_medida("V") and m[3] == CONFERE],
+                               next(iter(bobina)))
+    return Comparacao(tuple(diferentes), tuple(em_falta), tuple(medidas), pode_servir, nota)
+
+
+def e_contactor(pedido: str, produto: str = "") -> bool:
+    """É um contactor (tem bobina)? Um disjuntor-motor ou um arrancador não."""
+    return bool(_SO_CONTACTOR.search(sem_acentos(f"{pedido} {produto}")))
+
+
+def nota_bobina(tensoes: list[str], corrente: str) -> str:
+    """"Bobina 24 V AC; o pedido não indica AC ou DC"."""
+    bobina = f"Bobina {' e '.join(tensoes)} {corrente}" if tensoes else f"Bobina em {corrente}"
+    return f"{bobina}; o pedido não indica AC ou DC"
+
+
+def _so_da_bobina(pagina: str, ctx: frozenset, mais: dict, pedida: set) -> dict:
+    """Num contactor, a tensão e o AC/DC da página só contam na linha da tensão de comando (bobina), nunca nas da
+    potência nem nas dos contactos auxiliares. Se o pedido disser AC ou DC, essa linha também o tem de dizer."""
+    v, corrente = set(), set()
+    for ln in pagina.splitlines():
+        if not COMANDO.search(sem_acentos(ln)) or "auxiliar" in sem_acentos(ln):
+            continue
+        c = _ler(ln, ctx)
+        corrente |= c.get("corrente") or set()
+        if c.get("V") and (not pedida or (c.get("corrente") or set()) & pedida):
+            v |= c["V"]
+    # "_V" (a tensão junto à potência) também confirmava: numa página de contactor deixa de contar
+    return {**mais, "V": v, "_V": set(), "corrente": corrente, "_corrente": set()}
 
 
 def _numeros(c: dict[str, set]) -> set[tuple[float, float]]:

@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, ContextManager, Iterator, Protocol
 
-from .modelos import EntradaCatalogo, Produto, Projeto, Referencia, Resultado, Site
+from .modelos import EntradaCatalogo, Ficha, Produto, Projeto, Referencia, Resultado, Site
 
 
 class LLMError(Exception):
@@ -132,6 +132,8 @@ class Fonte(Protocol):
     def afinar(self, pagina): ...
 
     def ler_produto(self, url: str) -> Produto | None: ...
+
+    def ler_ficha(self, url: str) -> Ficha: ...
 
     def catalogo(self, progress=None) -> Iterator[EntradaCatalogo]: ...
 
@@ -291,6 +293,7 @@ class Pagina(Protocol):
     pdfs: list[str]
     estado: str          # vazio, ou o que o produto tem de diferente de um novo (ex: recondicionado)
     erro: str | None
+    texto_produto: str | None  # só o do próprio produto: onde se confirmam as medidas (None: não se separou)
 
     def as_source(self, terms: list[str] | None = None) -> str: ...
 

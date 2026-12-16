@@ -10,7 +10,8 @@ import re
 import zlib
 
 MAX_PDF_BYTES = 8_000_000
-MAX_PAGINAS = 3
+MAX_PAGINAS = 3         # para a referência: está sempre no início
+MAX_PAGINAS_FICHA = 12  # para as medidas: há fichas (Siemens) com dados técnicos até à 6.ª página de 10
 
 _STREAM = re.compile(rb"<<(.*?)>>\s*stream\r?\n(.*?)\r?\n?endstream", re.S)
 _OPS = re.compile(rb"\((?:\\.|[^\\)])*\)\s*(?:Tj|'|\")|\[(?:\\.|[^\]])*\]\s*TJ|<[0-9A-Fa-f\s]+>\s*Tj")
@@ -73,6 +74,21 @@ def _texto_simples(dados: bytes) -> str:
         partes.append("\n")
     texto = "".join(partes)
     return re.sub(r"[^\S\n]+", " ", "".join(ch for ch in texto if ch.isprintable() or ch == "\n"))
+
+
+def paginas_pdf(dados: bytes, max_paginas: int = MAX_PAGINAS_FICHA) -> list[str] | None:
+    """O texto de cada página (até max_paginas), só com o pypdf. None se não for um PDF que ele consiga abrir. Uma
+    ficha que é só imagem dá páginas vazias: não se faz OCR."""
+    if not dados.startswith(b"%PDF"):
+        return None
+    try:
+        import io
+
+        import pypdf
+        leitor = pypdf.PdfReader(io.BytesIO(dados))
+        return [(p.extract_text() or "") for p in leitor.pages[:max_paginas]]
+    except Exception:  # PDF estragado ou encriptado
+        return None
 
 
 def texto_pdf(dados: bytes) -> str:
