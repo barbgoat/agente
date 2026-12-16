@@ -71,6 +71,9 @@ class ProcessoDialog(QDialog):
             for site, feito in (processo.get("sites") or {}).items():
                 linhas.append(f"{site}:")
                 linhas += [f"    {x}" for x in feito]
+            if processo.get("sem_motor"):
+                linhas.append("Sem motor, de outro material:")
+                linhas += [f"    {x}" for x in processo["sem_motor"]]
             if processo.get("fichas"):
                 linhas.append("Fichas técnicas:")
                 linhas += [f"    {x}" for x in processo["fichas"]]

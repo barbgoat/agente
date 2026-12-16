@@ -21,6 +21,7 @@ from .caracteristicas import comparar, Comparacao
 from .confirmacao import confirmar_descricao, confirmar_marca, confirmar_preco, sem_precos
 from .modelos import A_CONFIRMAR, NAO_ENCONTRADO, ORDEM_CONFIANCAS, today
 from .texto import codigo_modelo, codigo_no_pedido, looks_like_code, norm_ref, terms
+from .tipos import mesmo_material
 from .dominios_web import url_allowed
 
 CONFIANCAS = ("exato", "provável", "alternativa", NAO_ENCONTRADO)  # as que o motor pode propor
@@ -155,11 +156,13 @@ def decidir(codigo: str | None, e_este: bool, variante: bool, n_variantes: int, 
     if e_este:
         conf = "exato"
         motivo = "Exato: o código pedido é o deste produto."
-    elif variante:
-        conf = "alternativa" if n_variantes > 1 or c.diferentes else "provável"
-        partes.insert(0, f"O código {codigo} não está completo" + (": há mais do que um que começa assim." if n_variantes > 1 else "."))
+    elif variante:  # completa o código pedido: o sufixo tem de ser confirmado, nunca passa de "a confirmar"
+        conf = "alternativa" if n_variantes > 1 or c.diferentes else A_CONFIRMAR
+        partes.insert(0, f"Pediu {codigo}, encontrei {ref or 'um código que começa assim'}; confirme o sufixo."
+                      + (" Há mais do que um código que começa assim." if n_variantes > 1 else ""))
         motivo = (f"O código {codigo} do pedido não está completo"
-                  + ("; há mais do que um que começa assim." if n_variantes > 1 else "; este é o único que começa assim."))
+                  + ("; há mais do que um que começa assim." if n_variantes > 1 else
+                     "; este é o único que começa assim, mas o sufixo tem de ser confirmado."))
     elif so_codigo:
         conf = "alternativa"
         partes.insert(0, f"Não é o código pedido ({codigo}).")
@@ -170,6 +173,8 @@ def decidir(codigo: str | None, e_este: bool, variante: bool, n_variantes: int, 
                   else "Provável: corresponde à descrição do pedido.")
     if c.diferentes and not e_este:
         motivo = f"Alternativa: pelo menos uma medida é diferente ({'; '.join(c.diferentes)})."
+    elif conf == A_CONFIRMAR and variante and c.em_falta:
+        motivo += f" Por confirmar também: {', '.join(c.em_falta)}."
     elif conf == "provável" and c.em_falta:
         conf = A_CONFIRMAR
         motivo = (f"A confirmar: nenhuma medida contradiz o pedido, mas falta confirmar {', '.join(c.em_falta)} "
@@ -388,9 +393,10 @@ def candidate(pedido: str, quantidade, ref: str, marca, fornecedor: str, nome: s
 
 
 def rank_candidates(found: list[dict], pedido: str, max_alt: int = 3, rejected: set[str] | None = None,
-                    prefixo: str = "Sem motor") -> list[dict]:
+                    prefixo: str = "Sem motor", fora: list[str] | None = None) -> list[dict]:
     """Ordena (o código pedido, depois o que não contradiz o pedido, depois a semelhança), tira repetidos e rejeitadas, e dá
-    a confiança (nunca "exato" por descrição)."""
+    a confiança (nunca "exato" por descrição). Tira também o que não é do material pedido (tipos.mesmo_material: outro
+    tipo, ou só um número igual), menos o código pedido e os que o completam; fora: recebe as referências tiradas."""
     rejected = rejected or set()
     codigo = codigo_no_pedido(pedido)
     ncod = norm_ref(codigo or "")
@@ -401,11 +407,19 @@ def rank_candidates(found: list[dict], pedido: str, max_alt: int = 3, rejected: 
         r["_este"] = bool(codigo) and (r.get("_este", False) or norm_ref(r["referencia"]) == ncod)
         r["_comparacao"] = comparar(pedido, r["descricao"] or "", texto, marca=r["marca"])
         r["_no_produto"] = f"{r['descricao'] or ''} {texto}"
+        r["_pagina"] = texto
     def diferenca(c: Comparacao) -> int:  # 0 cumpre, 1 diferente mas pode servir (fonte com mais corrente), 2 diferente
         return 0 if not c.diferentes else 1 if c.pode_servir else 2
     for r in sorted(found, key=lambda r: (not r["_este"], diferenca(r["_comparacao"]), -r["_score"])):
         n = norm_ref(r["referencia"])
+        pagina = r.pop("_pagina", "")
         if n in rejected or codigo_modelo(r["referencia"]) and not r["_este"]:  # um modelo nunca é uma referência
+            continue
+        completa = bool(ncod) and n != ncod and n.startswith(ncod)
+        if not r["_este"] and not completa and not mesmo_material(pedido, r["descricao"] or "", pagina, r["marca"],
+                                                                  so_tipo=bool(codigo)):
+            if fora is not None:
+                fora.append(r["referencia"])
             continue
         if n in vistos:
             antes = unicos[vistos[n]]

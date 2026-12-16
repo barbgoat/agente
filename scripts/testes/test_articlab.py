@@ -109,6 +109,8 @@ from app.dominio.descoberta_web import (ARTIGO, BOTAO, CATEGORIA, CHAMAR, contad
 from app.dominio.essenciais import o_que_falta
 from app.dominio.modelos import LinkWeb
 from app.dominio.regras import codigo_trocado, not_found
+from app.dominio.tipos import mesmo_material, tipo_do_pedido
+from app.dominio.questionario import ja_no_pedido
 from app.dominio.texto import codigo_modelo, codigo_no_pedido
 from app.fontes.exa import Exa
 from app.fontes.fabricantes import marca_do_site, tipo_de_pagina
@@ -6523,6 +6525,192 @@ def test_codigos__guardar_codigo_diferente_pede_confirmacao(win, store, monkeypa
     assert "F1-778" not in perguntas[0] and "tubo" not in perguntas[0]
     assert sorted(r["referencia"] for r in store.db(v.project.id).references()) == guardadas
 
+
+
+# ====================================================================================================================
+# TIPOS
+# Sem motor, uma alternativa tem de ser do mesmo tipo de material que o pedido (com sinónimos). Partilhar a palavra
+# não chega ("cilindro de fechadura" não serve para "cilindro pneumático"), e um número igual ("100") nunca chega.
+# Se não sobrar nenhuma: "não encontrado", e segue para a pesquisa na Web, se estiver ligada.
+# ====================================================================================================================
+CILINDRO = "cilindro pneumático Festo, diâmetro 32, curso 100"
+
+
+@pytest.mark.parametrize("pedido, tipo", [
+    (CILINDRO, "cilindro pneumático"),
+    ("cilindro Festo 32x100", "cilindro pneumático"),
+    ("atuador linear pneumático 25 mm", "cilindro pneumático"),          # sinónimo
+    ("cilindro de fechadura 30x30", "cilindro de fechadura"),
+    ("cilindro de alumínio para transformador", None),                    # nem pneumático nem fechadura
+    ("electroválvula 5/2 G1/4 24V DC", "eletroválvula"),
+    ("válvula solenóide 24V", "eletroválvula"),
+    ("racor cotovelo 10mm", "racor"),
+    ("tubo pneumático PU 12 mm", "tubo pneumático"),
+    ("disjuntor 1P 16A curva C", "disjuntor"),
+    ("tomada schuko branca", None),                                       # não está na tabela: regra das palavras
+])
+def test_tipos__o_tipo_do_pedido(pedido, tipo):
+    t = tipo_do_pedido(pedido)
+    assert (t.nome if t else None) == tipo
+
+
+@pytest.mark.parametrize("nome, marca, pagina, serve", [
+    ("Tampa TCPERC 100 GS", "Basor", "", False),                          # o que apareceu: só o "100" era igual
+    ("637960 CANTO DERIV.T C.C.PVC ALT 100", "Legrand", "", False),
+    ("Cilindro de fechadura 30x30 latão", None, "", False),               # a mesma palavra, outro material
+    ("Cilindro de alumínio para transformador 100", None, "", False),
+    ("Cilindro de fechadura", None, "Cilindro pneumático de reserva", False),  # o nome diz que é outra coisa
+    ("Cilindro DSBC-32-100-PPVA-N3", "Festo", "", True),                  # a marca é de pneumática
+    ("Cilindro normalizado ISO 15552 32x100", None, "", True),
+    ("Atuador linear pneumático 32x100", None, "", True),                 # sinónimo
+    ("Cilindro 32x100", None, "Cilindro de duplo efeito para ar comprimido.", True),  # a página diz o que é
+    ("Cilindro 32x100", None, "", False),                                 # nada diz que é pneumático
+])
+def test_tipos__alternativa_tem_de_ser_do_mesmo_tipo(nome, marca, pagina, serve):
+    assert mesmo_material(CILINDRO, nome, pagina, marca) is serve
+
+
+@pytest.mark.parametrize("pedido, nome, serve", [
+    ("electroválvula 5/2 G1/4 24V DC", "Válvula solenoide 5/2 G1/4", True),  # sinónimos do mesmo tipo
+    ("disjuntor 1P 16A curva C", "Siemens 5SY4116-7 DISJ 10KA 1POL C16", True),  # abreviatura da loja
+    ("disjuntor 1P 16A curva C", "Tomada schuko 16A", False),
+    ("tampa de caixa 100", "Canto derivação PVC 100", False),            # só o número é igual: nunca chega
+    ("tampa de caixa 100", "Tampa cega 100x100", True),
+    ("tomada schuko branca", "Canto branco 100", False),                  # a cor também não chega
+    ("tomadas schuko", "Tomada schuko 16A", True),                        # plural
+    ("100", "Canto derivação PVC 100", True),                             # um pedido só com números não se filtra
+])
+def test_tipos__sinonimos_contam_e_um_numero_nunca_chega(pedido, nome, serve):
+    assert mesmo_material(pedido, nome) is serve
+
+
+def test_tipos__sem_motor_tira_os_de_outro_material():
+    cands = [candidate(CILINDRO, None, ref, marca, "loja.sonepar.pt", nome, f"https://loja.sonepar.pt/p/{ref}", score=s)
+             for ref, marca, nome, s in (("201430", "Basor", "Tampa TCPERC 100 GS", 0.6),
+                                         ("637960", "Legrand", "637960 CANTO DERIV.T C.C.PVC ALT 100", 0.6),
+                                         ("DSBC-32-100-PPVA-N3", "Festo", "Cilindro DSBC-32-100-PPVA-N3", 0.5))]
+    fora = []
+    out = rank_candidates(cands, CILINDRO, fora=fora)
+    assert [r["referencia"] for r in out] == ["DSBC-32-100-PPVA-N3"] and sorted(fora) == ["201430", "637960"]
+    # o código pedido (e o que o completa) aparece sempre: o código já diz o que é
+    [r] = rank_candidates([candidate("cilindro 1463254", None, "1463254", None, "f", "Tampa 1463254", "https://x/p",
+                                     score=2.0, e_este=True)], "cilindro 1463254")
+    assert r["referencia"] == "1463254"
+
+
+def _so_tampas(s, monkeypatch):
+    cands = [candidate(CILINDRO, None, ref, "Basor", "loja.sonepar.pt", f"Tampa TCPERC 100 {x}",
+                       f"https://loja.sonepar.pt/p/{ref}", score=0.6) for ref, x in (("201430", "GS"), ("201437", "GQ"))]
+    monkeypatch.setattr(s, "_procurar_sem_motor", lambda *a, **k: ([dict(c) for c in cands], 2))
+
+
+def test_tipos__nenhum_do_tipo_da_nao_encontrado(store, project, monkeypatch):
+    s = com_exa(store, project, ativo=False)
+    _so_tampas(s, monkeypatch)
+    res = s.search_without_engine(CILINDRO)
+    [r] = res.resultados
+    assert r["referencia"] == NAO_ENCONTRADO
+    assert r["duvida"] == "Os produtos encontrados não são do material pedido (cilindro pneumático)."
+    assert res.processo["sem_motor"] == ["Tirados por não serem um cilindro pneumático: 201430, 201437."]
+
+
+def test_tipos__nenhum_do_tipo_segue_para_a_web(store, project, monkeypatch, chave_exa):
+    pedidos = []
+    s = com_exa(store, project, [[DSBC]], pedidos)
+    _so_tampas(s, monkeypatch)
+    res = s.search_without_engine(CILINDRO)
+    assert len(pedidos) == 1
+    [r] = [x for x in res.resultados if x.get("origem") == "exa"]
+    assert (r["confianca"], r["referencia"], r["descricao"]) == (OPCAO, "", "Cilindro padronizado DSBC")
+    assert not any(x["referencia"] in ("201430", "201437") for x in res.resultados)
+
+
+def test_tipos__motor_falhou_e_a_web_continua(store, project, chave_exa):
+    """Se uma fonte falhar, a pesquisa continua com as outras: o motor ter falhado não impede a pesquisa na Web."""
+    pedidos = []
+    s = com_exa(store, project, [[DSBC]], pedidos)
+    res = sem_resposta("cilindro diâmetro 32 curso 100")
+    res.erro = "Google Gemini: sem ligação ao endpoint (ReadTimeout)."
+    s._na_web(res)
+    assert len(pedidos) == 1 and res.resultados[0]["confianca"] == OPCAO
+    assert res.erro is None and res.motor is None
+    assert [a for a in res.avisos if a.startswith("O motor falhou: Google Gemini: sem ligação ao endpoint "
+                                                  "(ReadTimeout). Os resultados")]
+
+
+# ------------------------------------------------------------------ variantes: no máximo "a confirmar"
+def test_codigos__variante_fica_no_maximo_a_confirmar():
+    pedido = "disjuntor 5SY4116"
+
+    def cand(ref):
+        return candidate(pedido, None, ref, "Siemens", "fornecedor1.pt", f"Disjuntor Siemens {ref} 1P C16",
+                         f"https://www.fornecedor1.pt/p/{ref}", score=1.0)
+    [r] = rank_candidates([cand("5SY4116-7")], pedido)
+    assert r["confianca"] == A_CONFIRMAR
+    assert r["duvida"].startswith("Pediu 5SY4116, encontrei 5SY4116-7; confirme o sufixo.")
+    assert "sufixo tem de ser confirmado" in r["porque"]
+    r = rank_candidates([cand("5SY4116-7"), cand("5SY4116-8")], pedido)[0]
+    assert r["confianca"] == "alternativa" and "Há mais do que um código que começa assim." in r["duvida"]
+    fontes = [{"tipo": "web", "url": "https://www.fornecedor1.pt/p/5sy", "fornecedor": "fornecedor1.pt",
+               "texto": "Disjuntor Siemens 5SY4116-7 1P C16", "pdfs": [], "ref": None, "lista": False,
+               "nome": "Disjuntor Siemens 5SY4116-7 1P C16"}]
+    [r] = postprocess([{"referencia": "5SY4116-7", "fonte": 1, "confianca": "provável"}], pedido=pedido,
+                      quantidade=None, sources=fontes, allowed=ALLOWED, rejected=set())
+    assert r["confianca"] == A_CONFIRMAR and "Pediu 5SY4116, encontrei 5SY4116-7; confirme o sufixo." in r["duvida"]
+
+
+# ------------------------------------------------------------------ perguntas: o que o pedido já diz não se pergunta
+@pytest.mark.parametrize("pergunta, texto, valor", [
+    (Pergunta("Marca", "Que marca?", ["Festo", "SMC"]), CILINDRO, "Festo"),
+    (Pergunta("Marca", "Que marca?", ["SMC", "Parker"]), CILINDRO, "Festo"),          # marca fora das opções
+    (Pergunta("Diâmetro", "Que diâmetro?", ["25 mm", "32 mm"], prefixo="diâmetro"), CILINDRO, "32"),
+    (Pergunta("Curso", "Que curso?", ["50 mm", "200 mm"], prefixo="curso"), CILINDRO, "100"),
+    (Pergunta("Curso", "Que curso?", ["50 mm"], prefixo="curso"), "cilindro curso de 80 mm", "80 mm"),
+    (Pergunta("Efeito", "Simples ou duplo?", ["simples efeito", "duplo efeito"]), "cilindro duplo efeito", "duplo efeito"),
+    (Pergunta("Diâmetro", "Que diâmetro?", ["32 mm"], prefixo="diâmetro"), "cilindro curso 32 mm", None),  # é o curso
+    (Pergunta("Norma", "Que norma?", ["ISO 15552", "ISO 6432"]), CILINDRO, None),
+    (Pergunta("Marca", "Que marca?", ["Festo", "SMC"]), "cilindro 32x100", None),
+])
+def test_questionario__o_que_o_pedido_ja_diz(pergunta, texto, valor):
+    assert ja_no_pedido(pergunta, texto) == valor
+
+
+def test_questionario__o_motor_pergunta_o_que_o_pedido_diz_e_nao_se_pergunta():
+    g = GuiaoMotor(CILINDRO)
+    g.receber(ler_questionario({"material": "cilindro pneumático", "sabido": [], "perguntas": [
+        {"nome": "Marca", "pergunta": "Que marca?", "opcoes": ["Festo", "SMC"]},
+        {"nome": "Diâmetro", "pergunta": "Que diâmetro?", "prefixo": "diâmetro", "opcoes": ["25 mm", "32 mm"]},
+        {"nome": "Curso", "pergunta": "Que curso?", "prefixo": "curso", "opcoes": ["50 mm", "200 mm"]},
+        {"nome": "Norma", "pergunta": "Que norma?", "opcoes": ["ISO 15552", "ISO 6432"]}]}))
+    assert [p.chave for p in g.perguntas] == ["Norma"]
+    g.responder(["ISO 15552"])
+    g.responder([], "1")
+    assert g.atual().pesquisas == ["cilindro pneumático Festo diâmetro 32 curso 100 ISO 15552"]
+    # o material do motor já com a marca: não se repete
+    g = GuiaoMotor("cilindro Festo")
+    g.receber(ler_questionario({"material": "cilindro pneumático Festo", "sabido": [{"nome": "Marca", "valor": "Festo"}],
+                                "perguntas": [{"nome": "Marca", "pergunta": "Que marca?", "opcoes": ["Festo", "SMC"]}]}))
+    g.responder([], "1")
+    assert g.atual().pesquisas == ["cilindro pneumático Festo"]
+
+
+def test_conversa__fixas_nao_perguntam_a_marca_que_o_pedido_diz():
+    """O que aconteceu: o motor não respondeu, seguiram as fixas, perguntaram a marca e o "Festo" entrou duas vezes."""
+    g = Guiao()
+    assert responder(g, outro=CILINDRO).chave == "quantidade"
+    assert responder(g, "1").pesquisas == [CILINDRO]
+    g = Guiao()
+    assert responder(g, outro="cilindro pneumático diâmetro 32").chave == "marca"  # sem marca: pergunta-se
+
+
+def test_conversa__motor_falhou_e_as_fixas_nao_perguntam_a_marca(qapp):
+    def avariado(contexto):
+        raise LLMError("Google Gemini: sem ligação ao endpoint (ReadTimeout).")
+    c = PainelConversa(motor=lambda: avariado)
+    c.perguntar_sobre(CILINDRO)
+    esperar_o_motor(c)
+    assert c.bolhas()[-1] == "Quantas unidades?"
+    c.deleteLater()
 
 if __name__ == "__main__":
     sys.exit(pytest.main(["-q", __file__, *sys.argv[1:]]))

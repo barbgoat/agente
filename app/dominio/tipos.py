@@ -1,0 +1,127 @@
+"""O tipo de material de um pedido e de um produto, com sinónimos: sem motor, uma alternativa só aparece se for do mesmo
+tipo que o pedido. Partilhar a palavra não chega ("cilindro de fechadura" não serve para "cilindro pneumático"), e um
+número igual ("100") também não.
+
+Cada tipo tem três padrões, sobre o texto sem acentos e em minúsculas:
+- pedido: como um pedido o nomeia (pode ser mais solto: "cilindro Festo 32x100" é um cilindro pneumático);
+- produto: o que o nome, a marca ou a página do produto têm de dizer para ser desse tipo;
+- nao: o que faz dele outra coisa; vale para o pedido e para o nome do produto (não para a página, que fala de tudo).
+Os materiais que não estão aqui seguem só a regra das palavras (mesmo_material).
+"""
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+
+from .medidas import MARCAS_COMUNS, SINONIMOS
+from .texto import _UNIDADE, sem_acentos, terms
+
+
+@dataclass(frozen=True)
+class Tipo:
+    nome: str
+    pedido: re.Pattern
+    produto: re.Pattern
+    nao: re.Pattern | None = None
+
+
+def _p(s: str) -> re.Pattern:
+    return re.compile(s)
+
+
+_PNEUMATICA = r"festo|smc|camozzi|norgren|aventics|airtac|metal\s*work|pneumax|univer|parker"
+_FECHADURA = r"\bcilindros?\b.{0,40}\b(?:fechadura|chave|porta|seguranca|europeu)|\bcanhao\b|\block\s*cylinder|\bbombin"
+_CILINDRO_PRODUTO = (
+    rf"\bcilindros?\b.{{0,60}}\b(?:pneumatic|neumatic|ar\s+comprimido|duplo\s+efeito|simples\s+efeito|dupla\s+acao|"
+    rf"simples\s+acao|iso\s*-?\s*(?:15552|6432|6431|21287)|vdma|compacto|normalizado|padronizado|guiado|embolo|amortec|"
+    rf"{_PNEUMATICA})|\b(?:{_PNEUMATICA})\b.{{0,60}}\bcilindros?\b|\b(?:micro|mini)cilindro|\bpist(?:ao|oes)\s+pneumatic|"
+    r"\ba(?:c)?tuador(?:es)?\s+(?:linear(?:es)?\s+)?pneumatic|\b(?:pneumatic|air|compact|iso)\s+cylinder|"
+    r"\bcylinders?\b.{0,30}\bpneumatic")
+_ELETROVALVULA = (r"\bel[ei]c?trovalvul|\bvalvulas?\s+(?:solenoide|eletromagnetic|electromagnetic|pneumatic|de\s+comando|"
+                  r"direcion|distribuidor)|\bsolenoid\s+valve|\belectrovanne|\bvalvulas?\b.{0,30}(?<![\d/])[2345]/[23](?![\d/])")
+_RACOR = (r"\bracor|\bfittings?\b|\braccord|\buniao\s+(?:rapida|instantanea|pneumatica)|\bconector(?:es)?\s+(?:rapido|"
+          r"instantaneo|pneumatico|roscado|de\s+encaixe|push)|\bpush[\s-]*in\b|\bligacao\s+rapida|\bengate\s+rapido|"
+          r"\bconexao\s+(?:rapida|instantanea)")
+_DISJUNTOR = r"\bdisj|\bmcb\b|\bcircuit\s+breaker|\bmagnetotermic|\binterruptor\s+automatico|\bdisyuntor|\bdisjoncteur"
+_CONTACTOR = r"\bcontact(?:or|eur)|\bcontator|\bcont(?=\d|\.|\s)"
+_SENSOR = (r"\bsensor|\bdetet|\bdetect|\bproximity|\bfotocelula|\bbarreira\s+(?:fotoeletric|optic)|\bfim\s+de\s+curso|"
+           r"\binterruptor\s+de\s+posicao")
+_FONTE = r"\bfontes?\s+(?:de\s+)?alimenta|\bpower\s+supply|\bfuente\s+de\s+alimenta|\balimentacao\s+(?:comutada|regulada)"
+
+TIPOS: tuple[Tipo, ...] = (  # pela ordem: "cilindro de fechadura" antes de "cilindro"
+    Tipo("cilindro de fechadura", _p(_FECHADURA), _p(_FECHADURA)),
+    Tipo("cilindro pneumático",
+         _p(r"\bcilindros?\b|\bpist(?:ao|oes)\s+pneumatic|\ba(?:c)?tuador(?:es)?\s+(?:linear|pneumatic)|"
+            r"\b(?:pneumatic|air)\s+cylinder"),
+         _p(_CILINDRO_PRODUTO),
+         _p(r"fechadura|\bchave|\bporta\b|transformador|bobinag|\bgas\b|garrafa|\brolos?\b|impressao|hidraulic|"
+            r"\bcanhao\b|\bmotor\s+de\s+combustao")),
+    Tipo("eletroválvula", _p(_ELETROVALVULA), _p(_ELETROVALVULA)),
+    Tipo("racor", _p(_RACOR), _p(_RACOR)),
+    Tipo("tubo pneumático",
+         _p(r"\b(?:tubo|tubagem|mangueira)s?\b.{0,20}\b(?:pneumatic|ar\s+comprimido|pu|pa|poliuretano|poliamida)\b"),
+         _p(r"\b(?:tubos?|tubagem|mangueiras?|tube|tubing|hose)\b"),
+         _p(r"\btubos?\s+(?:de\s+)?(?:led|fluorescente|isolante|anelado|corrugado|vd|escape)|termorretr|\bcalha")),
+    Tipo("disjuntor", _p(_DISJUNTOR), _p(_DISJUNTOR)),
+    Tipo("contactor", _p(_CONTACTOR), _p(_CONTACTOR)),
+    Tipo("sensor", _p(r"\bsensor|\bdetet|\bdetect"), _p(_SENSOR)),
+    Tipo("fonte de alimentação", _p(_FONTE + r"|\bfontes?\b.{0,30}\b\d+\s*v"), _p(_FONTE + r"|\bfontes?\b")),
+)
+
+
+def _t(texto: str | None) -> str:
+    return " ".join(sem_acentos(texto or "").split())
+
+
+def tipo_do_pedido(pedido: str) -> Tipo | None:
+    t = _t(pedido)
+    for tipo in TIPOS:
+        if tipo.pedido.search(t):
+            return None if tipo.nao and tipo.nao.search(t) else tipo
+    return None
+
+
+def e_do_tipo(tipo: Tipo, nome: str, pagina: str = "", marca: str | None = None) -> bool:
+    """O produto é deste tipo: o nome (com a marca) ou a página dizem-no, e o nome não diz que é outra coisa."""
+    n = _t(f"{marca or ''} {nome}")
+    if tipo.nao and tipo.nao.search(n):
+        return False
+    return bool(tipo.produto.search(n) or tipo.produto.search(_t(pagina)))
+
+
+# não dizem o que o material é: uma cor ou "conjunto" iguais não chegam
+_GENERICAS = frozenset((
+    "branco", "branca", "preto", "preta", "cinzento", "cinzenta", "cinza", "vermelho", "vermelha", "azul", "verde",
+    "amarelo", "amarela", "castanho", "castanha", "novo", "nova", "tipo", "pack", "conjunto", "unidade", "unidades",
+    "peca", "pecas", "metro", "metros", "alta", "baixa", "grande", "pequeno", "pequena", "standard", "normal"))
+
+
+def palavras_do_material(texto: str) -> list[str]:
+    """As palavras que dizem o que é: sem números, unidades ("mm"), marcas, cores nem palavras de duas letras."""
+    return [w for w in terms(texto) if not w[0].isdigit() and len(w) > 2 and not re.fullmatch(_UNIDADE, w)
+            and w not in MARCAS_COMUNS and w not in _GENERICAS]
+
+
+def _mesma_palavra(a: str, b: str) -> bool:
+    """ "tubos" e "tubo", "pneumatica" e "pneumatico", "disjuntor" e "disj" (medidas.SINONIMOS)."""
+    if a == b or (min(len(a), len(b)) >= 5 and a[:5] == b[:5]) or (len(a) >= 4 and b.startswith(a)) or (
+            len(b) >= 4 and a.startswith(b)):
+        return True
+    return b in SINONIMOS.get(a, ()) or a in SINONIMOS.get(b, ())
+
+
+def mesmo_material(pedido: str, nome: str, pagina: str = "", marca: str | None = None, so_tipo: bool = False) -> bool:
+    """Sem motor, o produto pode aparecer para este pedido? Se o tipo do pedido é conhecido (TIPOS), o produto tem de ser
+    desse tipo. Senão, tem de partilhar com o pedido pelo menos uma palavra do material (um número igual nunca chega).
+    Um pedido sem palavras (só números) não se filtra aqui. so_tipo: o pedido traz um código; aí só conta o tipo (o
+    código já diz o que é, e a regra dos códigos trata do resto)."""
+    tipo = tipo_do_pedido(pedido)
+    if tipo is not None:
+        return e_do_tipo(tipo, nome, pagina, marca)
+    if so_tipo:
+        return True
+    do_pedido = palavras_do_material(pedido)
+    if not do_pedido:
+        return True
+    do_produto = palavras_do_material(f"{nome} {pagina}")
+    return any(_mesma_palavra(a, b) for a in do_pedido for b in do_produto)

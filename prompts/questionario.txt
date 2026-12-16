@@ -10,7 +10,8 @@ Decide o que falta saber para encontrar a referência certa nas lojas e devolve 
   Se ainda não se sabe que material é, deixa "" e faz como primeira pergunta "Qual destes?" com os materiais
   mais comuns deste tipo, marcada "decisiva": true.
 - "sabido": o que o pedido já diz, para não voltar a perguntar (ex: {{"nome": "Diâmetro", "prefixo": "diâmetro",
-  "valor": "32 mm"}}).
+  "valor": "32 mm"}}). Nunca perguntes o que o pedido já diz: a marca, uma medida ou um tipo já escritos vão para
+  "sabido", não para "perguntas".
 - "perguntas": no máximo 6, da mais importante para a menos importante, e a marca no fim. Só o que muda a referência
   (medidas, tensão, corrente, polos, rosca, norma, tipo de montagem, marca). Não perguntes a quantidade nem o preço.
   Cada pergunta: "nome" curto (ex: "Diâmetro"), "pergunta" (ex: "Que diâmetro?"), "opcoes" com os valores mais comuns,

@@ -14,6 +14,9 @@ import re
 from dataclasses import dataclass, field
 from itertools import product
 
+from .caracteristicas import marcas_em
+from .texto import sem_acentos
+
 NAO_SEI, OUTRO = "Não sei", "Outro"
 TIPOS = ("Automação", "Elétrico", "Mecânico", "Pneumático")
 QUANTIDADES = ("1", "2", "5", "10")
@@ -152,6 +155,45 @@ def ler_questionario(data: dict) -> Questionario:
     return Questionario(material, sabido, perguntas)
 
 
+def _sem(s: str) -> str:
+    """Para comparar: minúsculas, sem acentos nem pontuação ("Festo," -> "festo"; "2,5 mm2" -> "2.5 mm2")."""
+    s = re.sub(r"(?<=\d),(?=\d)", ".", sem_acentos(s or ""))
+    return " ".join(re.sub(r"[^a-z0-9/.]+|(?<!\d)\.|\.(?!\d)", " ", s).split())
+
+
+_UNIDADES = r"(?:mm2|mm|cm|m|bar|kw|w|v\s*(?:dc|ac)?|vdc|vac|a|ma|hz|kg|n|nm|pol)"
+
+
+def ja_no_pedido(p: Pergunta, texto: str) -> str | None:
+    """O valor que o pedido já dá a esta pergunta (não se pergunta outra vez), ou None:
+    - uma das opções escrita no pedido ("Festo", "duplo efeito", "PNP"); uma opção com números só conta com o nome da
+      medida antes ("diâmetro 32 mm"), para o "32" do curso não responder ao diâmetro;
+    - o nome da medida seguido de um número ("diâmetro 32", "curso de 100 mm");
+    - numa pergunta sobre a marca, uma marca conhecida escrita no pedido."""
+    t = f" {_sem(texto)} "
+    if not t.strip():
+        return None
+    nomes = [n for n in dict.fromkeys((_sem(p.prefixo), _sem(p.chave))) if n]
+    for o in p.opcoes:
+        k = _sem(o)
+        if not k:
+            continue
+        if re.search(r"\d", k):
+            if any(re.search(rf"\b{re.escape(n)}\s*(?:de\s+)?{re.escape(k)}(?![\w.])", t) for n in nomes):
+                return o
+        elif f" {k} " in t:
+            return o
+    for n in nomes:
+        m = re.search(rf"\b{re.escape(n)}\s*(?:de\s+|:\s*|=\s*)?(\d+(?:\.\d+)?(?:\s*{_UNIDADES}(?![\w.]))?)", t)
+        if m:
+            return m.group(1).replace(".", ",") if "," in (texto or "") else m.group(1)
+    if re.search(r"\b(?:marca|fabricante)", _sem(p.chave) + " " + _sem(p.texto)):
+        for marca in marcas_em(texto):
+            escrita = re.search(rf"(?i)(?<![\w]){re.escape(marca)}\w*", texto or "")
+            return escrita.group(0) if escrita else marca
+    return None
+
+
 def _com_prefixo(prefixo: str, valor: str) -> str:
     """"diâmetro" + "32 mm" -> "diâmetro 32 mm" (sem repetir se o valor já o diz)."""
     if not prefixo or _chave(valor).startswith(_chave(prefixo)):
@@ -162,7 +204,9 @@ def _com_prefixo(prefixo: str, valor: str) -> str:
 def compor(material: str, partes: list[tuple[str, list[str]]]) -> list[str]:
     """Os textos a pesquisar: o material e, pela ordem, cada característica com o seu nome. Várias opções numa
     característica dão várias pesquisas. partes: [(prefixo, [valores])]."""
-    listas = [[_com_prefixo(pre, v) for v in vals] for pre, vals in partes if vals]
+    no_material = f" {_sem(material)} "
+    listas = [[_com_prefixo(pre, v) for v in vals] for pre, vals in partes
+              if vals and not all(f" {_sem(v)} " in no_material for v in vals)]  # o material já o diz: não se repete
     return [" ".join([material, *combo]).strip() for combo in product(*listas)] if material or listas else []
 
 
@@ -232,7 +276,16 @@ class GuiaoMotor:
         self.sabido += [s for s in q.sabido if _chave(s[0]) not in nomes]
         feitas = [p for p in self.perguntas if p.chave in self.respondidas]
         ja = {_chave(p.chave) for p in feitas} | {_chave(n) for n, _p, _v in self.sabido}
-        self.perguntas = feitas + [p for p in q.perguntas if _chave(p.chave) not in ja]
+        novas = []
+        for p in q.perguntas:
+            if _chave(p.chave) in ja:
+                continue
+            valor = ja_no_pedido(p, self.texto)
+            if valor:  # o pedido já o diz (o motor perguntou na mesma): não se pergunta, entra no que se sabe
+                self.sabido.append((p.chave, p.prefixo, valor))
+            else:
+                novas.append(p)
+        self.perguntas = feitas + novas
 
     # ------------------------------------------------------------------ perguntas
     def atual(self) -> Pergunta | AEspera | Resumo:

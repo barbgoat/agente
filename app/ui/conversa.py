@@ -28,6 +28,7 @@ from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QLayout, QPushButton,
 
 from ..dominio.questionario import (AEspera, GuiaoMotor, MAX_PESQUISAS, NAO_SEI, numero, OUTRO, Pergunta,
                                     pergunta_da_quantidade, pergunta_do_tipo, Questionario, Resumo)
+from ..dominio.caracteristicas import marcas_em
 from ..dominio.texto import sem_acentos
 from .familias import (AUTOMACAO, compor, compor_livre, ELETRICO, Familia, familia, FAMILIAS, MARCA, MARCAS_POR_TIPO,
                        PNEUMATICO)
@@ -96,7 +97,7 @@ class Guiao:
                 if g.nome not in self.respondidas:
                     return Pergunta(g.nome, f"{g.nome}?", list(g.opcoes) if g.secao != MARCA else alfabetica(g.opcoes),
                                     varias=True, dica=f"Escreva {g.nome.lower()}")
-        elif "marca" not in self.respondidas:
+        elif "marca" not in self.respondidas and not marcas_em(self.descricao):  # o pedido já diz a marca
             tipos = self.tipos or tuple(MARCAS_POR_TIPO)
             marcas = dict.fromkeys(m for t in tipos for m in MARCAS_POR_TIPO.get(t, ()))
             return Pergunta("marca", "Marca?", alfabetica(marcas), varias=True, dica="Escreva a marca")

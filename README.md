@@ -116,9 +116,18 @@ demorou; com o rato em cima, o modelo usado e o tempo à espera do motor.
 Resultados por material, em ordem fixa: referência · marca · fornecedor · descrição · preço (com data) ·
 datasheet · página de origem · confiança (exato / provável / a confirmar / opção / alternativa / não encontrado):
 - **exato**: o pedido traz um código e esta é a referência desse código. Uma descrição nunca dá "exato";
-- **provável**: cumpre o pedido tanto quanto a página mostra (a coluna da dúvida diz o que falta confirmar), ou é uma
-  variante do código pedido quando há só uma (`5SY4116` e `5SY4116-7`);
-- **alternativa**: alguma característica é diferente da pedida, ou não é o código pedido; a coluna da dúvida diz qual.
+- **provável**: cumpre o pedido tanto quanto a página mostra (a coluna da dúvida diz o que falta confirmar);
+- **a confirmar**: nenhuma medida contradiz o pedido, mas falta confirmar alguma; ou é a única variante do código
+  pedido (`5SY4116` e `5SY4116-7`), com "Pediu 5SY4116, encontrei 5SY4116-7; confirme o sufixo";
+- **alternativa**: alguma característica é diferente da pedida, ou não é o código pedido, mesmo que só numa letra
+  ("Pediu MNH1H-2-3/8-MS, encontrei MN1H-2-3/8-MS; confirme o código"); a coluna da dúvida diz qual. Guardar uma
+  referência com um código diferente do pedido pede confirmação, com os dois códigos.
+
+Um código com campos vazios (`DSBC-32- -PPVA-N3`, `...`, `xx`, `□`) é um modelo, nunca uma referência: na pesquisa
+na Web, a página conta como página da série. Sem motor, uma alternativa tem de ser do mesmo tipo de material que o
+pedido, com sinónimos (`app/dominio/tipos.py`): "cilindro de fechadura" não serve para "cilindro pneumático", e um
+número igual ("100") nunca chega. Se não sobrar nenhuma, fica "não encontrado" e segue para a pesquisa na Web, se
+estiver ligada (também quando o motor falhou).
 
 ### Unidades e grandezas
 
@@ -258,7 +267,7 @@ Cada parte é um módulo independente; a pesquisa só os coordena. Dependências
 
 | Módulo | Faz |
 |---|---|
-| `app/dominio/` | Regras e tipos, sem acesso a ficheiros nem à internet: `regras.py` (nunca inventar códigos, 1 resultado principal e até 3 alternativas), `confirmacao.py` (preço, marca e descrição têm de estar na página), `caracteristicas.py` (o que o pedido exige e o produto diz: corrente, tensão, polos, curva, cor, medidas, marca; o que contradiz e o que falta confirmar), `medidas.py` e `texto.py` (escrita dos pedidos, códigos no pedido, marca pelo código), `modelos.py` (tipos de dados), `portas.py` (o que uma fonte, um motor ou uma base têm de saber fazer). |
+| `app/dominio/` | Regras e tipos, sem acesso a ficheiros nem à internet: `regras.py` (nunca inventar códigos, 1 resultado principal e até 3 alternativas), `confirmacao.py` (preço, marca e descrição têm de estar na página), `caracteristicas.py` (o que o pedido exige e o produto diz: corrente, tensão, polos, curva, cor, medidas, marca; o que contradiz e o que falta confirmar), `medidas.py` e `texto.py` (escrita dos pedidos, códigos no pedido, marca pelo código), `tipos.py` (o tipo de material do pedido e do produto, com sinónimos), `modelos.py` (tipos de dados), `portas.py` (o que uma fonte, um motor ou uma base têm de saber fazer). |
 | `app/fontes/` | **Um módulo por site.** `base.py` define o contrato (pesquisar, ler produto, catálogo, listagens de categoria) e a `Fonte` genérica, que serve qualquer site; `sonepar.py`, `kaiserkraft.py` e `unis.py` só têm o que é de cada site. Novo site com regras próprias = novo ficheiro + 1 linha em `MODULOS` (`fontes/registo.py`). |
 | `app/dados/catalogo_db.py` | **Índice local do catálogo de cada site** (`data/catalogos/<domínio>.db`): encontra o artigo a partir de palavras, com medidas (16a, 30ma, 2p, 2,5 mm2), secções e tipos de cabo (3G2,5, H07V-K), curvas e abreviaturas das lojas. Mantém-se em dia sozinho, em segundo plano (ver abaixo). |
 | `app/infra/robots.py` | Regras do `robots.txt` (RFC 9309, com `*` e `$`): o que cada site pede aos programas que não leiam. |
@@ -359,7 +368,7 @@ scripts\correr_testes.bat ui         # só os que têm "ui" no nome (ver as áre
 scripts\correr_testes.bat -x         # para no primeiro erro (aceita opções do pytest)
 ```
 
-630 testes, todos em `scripts\testes\test_articlab.py`, com os sites e motores falsos que usam. O ficheiro está dividido
+700 testes, todos em `scripts\testes\test_articlab.py`, com os sites e motores falsos que usam. O ficheiro está dividido
 por áreas, e o nome de cada teste começa pela área (`test_<área>__…`), por isso `correr_testes.bat niveis` corre só essa:
 
 | Área | Testa |
@@ -371,6 +380,7 @@ por áreas, e o nome de cada teste começa pela área (`test_<área>__…`), por
 | `confirmacao`, `local_confirmado` | Preço, marca e descrição confirmados na página; referências guardadas confirmadas na loja |
 | `paginas`, `fichas`, `fontes_pode_servir` | Medidas só no que é do produto na página da loja (excertos da página real da Sonepar) e na ficha técnica (excertos de fichas reais); fontes com mais corrente que podem servir |
 | `ui`, `janela`, `pesquisa_guiada`, `conversa`, `instancia_unica`, `teste_ligacao` | Interface, ecrãs de portátil, menus, uma só janela, testes de ligação e arranque rápido |
+| `codigos`, `tipos`, `questionario` | Códigos-modelo, código diferente do pedido e variantes; o tipo de material sem motor; o que o pedido já diz não se pergunta |
 | `exa` | Pesquisa na Web com uma Exa e sites de fabricantes falsos: quando se chama, pedido vago, línguas, páginas, séries, cache, limite do mês e falhas (nunca chamam a Exa) |
 | `arquitetura`, `dependencias`, `servicos`, `logs` | Camadas e as suas dependências, serviços, registo de erros e métricas |
 

@@ -31,6 +31,7 @@ from ..dominio.dominios_web import matching_domain
 from ..dominio.modelos import NAO_ENCONTRADO, OPCAO, ORDEM_CONFIANCAS, Site, today
 from ..dominio.caracteristicas import comparar, CONFERE, entender, palavras_em_falta, POR_CONFIRMAR
 from ..dominio.fichas import aplicar_ficha, confirmar_na_ficha
+from ..dominio.tipos import tipo_do_pedido
 from ..dominio.texto import as_written, code_norm, codigo_no_pedido, codigos_em, looks_like_code, norm_ref, terms
 from ..dominio.medidas import chave_marca, PENAL_OUTRA_MARCA, simplify_query
 from ..dominio.regras import (candidate, code_in_text, com_processo, decidir, EXTRACTION_SCHEMA, not_found, PHOTO_SCHEMA,
@@ -505,8 +506,8 @@ class Searcher:
         confirmar. Só "a confirmar": não se gasta sozinha, fica o botão. Pedido vago: não se gasta, diz-se o que falta e
         fica o botão "Pesquisar na mesma"."""
         web = self.pesquisa_web()
-        if res.erro or not web.ligada():
-            return
+        if not web.ligada():
+            return  # o motor ter falhado não impede: a Web não depende dele (uma fonte que falha não para as outras)
         decisao = quando_chamar(res.resultados)
         if decisao == NAO:
             return
@@ -521,6 +522,10 @@ class Searcher:
         w = web.procurar(res.pedido, res.quantidade, self._ja(res.resultados), self.db.rejected_set(),
                          self.cfg.max_alternativas)
         self._juntar_da_web(res, w)
+        if res.erro and (w.linhas or w.opcoes):
+            res.avisos.append(f"O motor falhou: {res.erro.rstrip('. ')}. Os resultados de \"{res.pedido}\" vieram da "
+                              "pesquisa na Web, sem motor: confirme-os no link.")
+            res.erro, res.motor, res.modelo = None, None, ""
         self._confirmar_nas_fichas(res, so_da_web=True)
 
     @staticmethod
@@ -632,11 +637,18 @@ class Searcher:
             mais, n = self._procurar_sem_motor(pedido, termos, None, quantidade, res, completar)
             cands, n_pag = mais or cands, n_pag + n  # os do "código" só valiam por o terem no nome
         res.n_paginas = metrica.n_fontes = n_pag
-        res.resultados = rank_candidates(cands, pedido, self.cfg.max_alternativas, self.db.rejected_set())
+        fora: list[str] = []
+        res.resultados = rank_candidates(cands, pedido, self.cfg.max_alternativas, self.db.rejected_set(), fora=fora)
         for r in res.resultados:
             r["pedido"] = pedido
+        if fora:
+            tipo = tipo_do_pedido(pedido)
+            res.processo["sem_motor"] = [f"Tirados por não serem {f'um {tipo.nome}' if tipo else 'do material pedido'}: "
+                                         f"{', '.join(fora[:6])}{', ...' if len(fora) > 6 else ''}."]
         if not res.resultados:
-            motivo = ("As páginas encontradas não mostram a referência do fabricante." if n_pag else
+            tipo = tipo_do_pedido(pedido)
+            motivo = (f"Os produtos encontrados não são do material pedido{f' ({tipo.nome})' if tipo else ''}." if fora
+                      else "As páginas encontradas não mostram a referência do fabricante." if n_pag else
                       "Sem resultados nos sites permitidos.")
             res.resultados = [not_found(pedido, quantidade, motivo, None)]
         res.tempo_total_s = round(time.perf_counter() - t0, 2)
@@ -876,7 +888,13 @@ class Searcher:
             log.error("pesquisa sem motor, depois de ele falhar", exc_info=True)
             return
         res.avisos += [a for a in sem.avisos if a not in res.avisos]
+        if sem.processo.get("sem_motor"):
+            res.processo["sem_motor"] = sem.processo["sem_motor"]
         if not sem.encontrado:
+            motivo = (sem.resultados[0].get("duvida") or "") if sem.resultados else ""
+            if motivo.startswith("Os produtos encontrados não são"):  # diz-se porque não há resultados sem ele
+                r = res.resultados[0]
+                r["duvida"] = " ".join(x for x in (r.get("duvida"), f"Sem motor: {motivo}") if x)
             return
         res.avisos.append(f"O motor falhou: {(res.erro or '').rstrip('. ')}. Os resultados de \"{res.pedido}\" foram lidos "
                           "diretamente das páginas, sem motor: confirme-os no link.")
