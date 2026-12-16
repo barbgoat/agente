@@ -113,6 +113,14 @@ class MainWindow(QMainWindow):
         tl.addWidget(self.engine_box)
         self.engine_status = QLabel(objectName="Pill")
         tl.addWidget(self.engine_status, 0, Qt.AlignVCenter)
+        # pesquisa na Web (Exa): liga e desliga logo, para todos os projetos (fica no config.json)
+        self.b_exa = QPushButton(" Web (Exa)", objectName="Ghost", checkable=True)
+        self.b_exa.setIcon(icon("network", MUTED))
+        self.b_exa.setChecked(self.cfg.exa.ativo)
+        self.b_exa.setToolTip("Pesquisa na Web (Exa), nos sites de fabricantes. Marcado: ligada (gasta pesquisas do "
+                              "limite do mês). Desmarcado: desligada.")
+        self.b_exa.clicked.connect(self.mudar_exa)
+        tl.addWidget(self.b_exa, 0, Qt.AlignVCenter)
         self.sync_label = QLabel("", objectName="Pill")  # só aparece com a rede local ligada
         tl.addWidget(self.sync_label, 0, Qt.AlignVCenter)
         self._fill_engines()
@@ -233,6 +241,15 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage(NIVEIS[nivel].descricao, 8000)
         self._atualizar_menus()
 
+    def mudar_exa(self, ativo: bool) -> None:
+        """Pesquisa na Web (Exa) ligada ou desligada: vale para todos os projetos e fica guardado."""
+        self.definicoes.mudar_exa(ativo)
+        self.b_exa.setChecked(ativo)
+        self.statusBar().showMessage(
+            "Pesquisa na Web (Exa) ligada: gasta pesquisas do limite do mês." if ativo else
+            "Pesquisa na Web (Exa) desligada.", 8000)
+        self._atualizar_menus()
+
     def set_busy(self, on: bool) -> None:
         self._ocupado = on
         self.engine_box.setEnabled(not on)
@@ -316,6 +333,9 @@ class MainWindow(QMainWindow):
                                           lambda: na(lambda v: v.chk_compare.toggle(), 0), marcavel=True))
         self.a_web = proj(self._acao(m, "Procurar nos sites mesmo que já exista na base local",
                                      lambda: na(lambda v: v.chk_web.toggle(), 0), marcavel=True))
+        self.a_exa = self._acao(m, "Pesquisa na Web (Exa)", lambda: self.mudar_exa(not self.cfg.exa.ativo),
+                                dica="Liga ou desliga a pesquisa nos sites de fabricantes (gasta pesquisas do limite "
+                                     "do mês)", marcavel=True)
 
         m = menu("&Resultados")
         proj(self._acao(m, "Guardar marcadas", lambda: na(ProjectView.validate_checked, 0), "Ctrl+S",
@@ -380,6 +400,7 @@ class MainWindow(QMainWindow):
             a.setText(self.engine_name(mo))  # o nome muda se trocar de predefinição nas Definições
             a.setChecked(mo == atual)
         self.menu_motor.setEnabled(self.engine_box.isEnabled())
+        self.a_exa.setChecked(self.cfg.exa.ativo)
         for n, a in self.a_niveis.items():
             a.setChecked(n == self.cfg.nivel)
             a.setEnabled(self.engine_box.isEnabled())  # a meio de uma pesquisa não muda

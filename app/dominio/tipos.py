@@ -7,6 +7,9 @@ Cada tipo tem três padrões, sobre o texto sem acentos e em minúsculas:
 - produto: o que o nome, a marca ou a página do produto têm de dizer para ser desse tipo;
 - nao: o que faz dele outra coisa; vale para o pedido e para o nome do produto (não para a página, que fala de tudo).
 Os materiais que não estão aqui seguem só a regra das palavras (mesmo_material).
+
+Alguns tipos têm subtipos, que são tipos diferentes: um sensor indutivo não serve a quem pede um capacitivo, um
+ultrassónico, um fotoelétrico ou um magnético (SUBTIPOS). As lojas abreviam: "DET ULT", "SEN CAP", "DET IND".
 """
 from __future__ import annotations
 
@@ -23,6 +26,7 @@ class Tipo:
     pedido: re.Pattern
     produto: re.Pattern
     nao: re.Pattern | None = None
+    geral: "Tipo | None" = None  # num subtipo ("sensor indutivo"), o tipo de que é ("sensor")
 
 
 def _p(s: str) -> re.Pattern:
@@ -44,8 +48,9 @@ _RACOR = (r"\bracor|\bfittings?\b|\braccord|\buniao\s+(?:rapida|instantanea|pneu
           r"\bconexao\s+(?:rapida|instantanea)")
 _DISJUNTOR = r"\bdisj|\bmcb\b|\bcircuit\s+breaker|\bmagnetotermic|\binterruptor\s+automatico|\bdisyuntor|\bdisjoncteur"
 _CONTACTOR = r"\bcontact(?:or|eur)|\bcontator|\bcont(?=\d|\.|\s)"
+_ABREV_SENSOR = r"\b(?:det|sen|sens)\.?\s+(?:ind|cap|ult|fot|mag|prox)\b"  # "DET ULT", "SEN CAP" (lojas)
 _SENSOR = (r"\bsensor|\bdetet|\bdetect|\bproximity|\bfotocelula|\bbarreira\s+(?:fotoeletric|optic)|\bfim\s+de\s+curso|"
-           r"\binterruptor\s+de\s+posicao")
+           rf"\binterruptor\s+de\s+posicao|{_ABREV_SENSOR}")
 _FONTE = r"\bfontes?\s+(?:de\s+)?alimenta|\bpower\s+supply|\bfuente\s+de\s+alimenta|\balimentacao\s+(?:comutada|regulada)"
 
 TIPOS: tuple[Tipo, ...] = (  # pela ordem: "cilindro de fechadura" antes de "cilindro"
@@ -64,9 +69,25 @@ TIPOS: tuple[Tipo, ...] = (  # pela ordem: "cilindro de fechadura" antes de "cil
          _p(r"\btubos?\s+(?:de\s+)?(?:led|fluorescente|isolante|anelado|corrugado|vd|escape)|termorretr|\bcalha")),
     Tipo("disjuntor", _p(_DISJUNTOR), _p(_DISJUNTOR)),
     Tipo("contactor", _p(_CONTACTOR), _p(_CONTACTOR)),
-    Tipo("sensor", _p(r"\bsensor|\bdetet|\bdetect"), _p(_SENSOR)),
+    Tipo("sensor", _p(rf"\bsensor|\bdetet|\bdetect|{_ABREV_SENSOR}"), _p(_SENSOR)),
     Tipo("fonte de alimentação", _p(_FONTE + r"|\bfontes?\b.{0,30}\b\d+\s*v"), _p(_FONTE + r"|\bfontes?\b")),
 )
+
+
+# os subtipos de cada tipo: como os nomeiam o pedido, o fabricante e as lojas (em português e em inglês)
+_SUB_SENSOR = {
+    "sensor indutivo": rf"\bindu[ck]?tiv|\binduktiv|\b(?:det|sen|sens|detet)\.?\s+ind\b",
+    "sensor capacitivo": r"\bcapaci?tiv|\bkapazitiv|\b(?:det|sen|sens|detet)\.?\s+cap\b",
+    "sensor ultrassónico": r"\bultra-?s+on|\bultraschall|\b(?:det|sen|sens|detet)\.?\s+ult\b",
+    "sensor fotoelétrico": (r"\bfoto-?e?l[ei]c?tric|\bphoto-?e?l[ei]c?tric|\bfotoc[ei]lul|\boptic|\bbarreira\s+(?:fotoe|"
+                            r"optic|de\s+luz)|\b(?:det|sen|sens|detet)\.?\s+fot|\breflex|\bdifus|\blaser"),
+    "sensor magnético": r"\bmagnetic|\breed\b|\b(?:det|sen|sens|detet)\.?\s+mag\b",
+}
+_GERAL = {t.nome: t for t in TIPOS}
+SUBTIPOS: dict[str, tuple[Tipo, ...]] = {
+    "sensor": tuple(Tipo(nome, _p(p), _p(p), _p("|".join(q for n, q in _SUB_SENSOR.items() if n != nome)),
+                         _GERAL["sensor"]) for nome, p in _SUB_SENSOR.items()),
+}
 
 
 def _t(texto: str | None) -> str:
@@ -74,19 +95,33 @@ def _t(texto: str | None) -> str:
 
 
 def tipo_do_pedido(pedido: str) -> Tipo | None:
+    """O tipo do pedido: o que o pedido nomeia primeiro ("sensor magnético para cilindro" é um sensor; no mesmo sítio,
+    o primeiro da tabela) e, se o pedido o disser, o subtipo ("sensor indutivo"). Um pedido que nomeia dois subtipos
+    fica no tipo geral."""
     t = _t(pedido)
-    for tipo in TIPOS:
-        if tipo.pedido.search(t):
-            return None if tipo.nao and tipo.nao.search(t) else tipo
-    return None
+    achados = [(m.start(), i, tipo) for i, tipo in enumerate(TIPOS) if (m := tipo.pedido.search(t))]
+    if not achados:
+        return None
+    tipo = min(achados, key=lambda x: x[:2])[2]
+    if tipo.nao and tipo.nao.search(t):
+        return None
+    subs = [s for s in SUBTIPOS.get(tipo.nome, ()) if s.pedido.search(t)]
+    return subs[0] if len(subs) == 1 else tipo
 
 
 def e_do_tipo(tipo: Tipo, nome: str, pagina: str = "", marca: str | None = None) -> bool:
-    """O produto é deste tipo: o nome (com a marca) ou a página dizem-no, e o nome não diz que é outra coisa."""
+    """O produto é deste tipo: o nome (com a marca) ou a página dizem-no, e o nome não diz que é outra coisa.
+    Num subtipo: o nome não diz outro subtipo; e, se não disser nenhum, serve um produto do tipo geral cuja página não
+    fale de outro subtipo sem falar deste (o subtipo fica por saber)."""
     n = _t(f"{marca or ''} {nome}")
     if tipo.nao and tipo.nao.search(n):
         return False
-    return bool(tipo.produto.search(n) or tipo.produto.search(_t(pagina)))
+    p = _t(pagina)
+    if tipo.produto.search(n) or tipo.produto.search(p):
+        return True
+    if tipo.geral is not None and e_do_tipo(tipo.geral, nome, pagina, marca):
+        return not (tipo.nao and tipo.nao.search(p))
+    return False
 
 
 # não dizem o que o material é: uma cor ou "conjunto" iguais não chegam
@@ -105,12 +140,26 @@ def um(nome: str) -> str:
 
 
 def tipo_do_produto(nome: str, marca: str | None = None) -> Tipo | None:
-    """O tipo que o nome do produto (com a marca) diz, ou None se não disser nenhum dos da tabela."""
+    """O tipo que o nome do produto (com a marca) diz, e o subtipo se o disser ("DET ULT M18" é um sensor
+    ultrassónico), ou None se não disser nenhum dos da tabela."""
     n = _t(f"{marca or ''} {nome}")
     for tipo in TIPOS:
         if tipo.produto.search(n) and not (tipo.nao and tipo.nao.search(n)):
-            return tipo
+            subs = [s for s in SUBTIPOS.get(tipo.nome, ()) if s.produto.search(n)]
+            return subs[0] if len(subs) == 1 else tipo
     return None
+
+
+def do_mesmo_tipo(pedido: Tipo, produto: Tipo | None) -> str:
+    """Compara o tipo do pedido com o que o nome de um produto diz: "mesmo", "outro" ou "?" (o nome diz só o tipo
+    geral, sem o subtipo pedido)."""
+    if produto is None:
+        return "?"
+    if produto is pedido or produto.geral is pedido:
+        return "mesmo"
+    if pedido.geral is not None and produto is pedido.geral:
+        return "?"
+    return "outro"
 
 
 def palavras_do_material(texto: str) -> list[str]:

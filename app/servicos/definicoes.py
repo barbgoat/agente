@@ -35,6 +35,11 @@ class ServicoDefinicoes:
         self.cfg.nivel = nivel
         self.cfg.save()
 
+    def mudar_exa(self, ativo: bool) -> None:
+        """Liga ou desliga a pesquisa na Web (Exa): fica guardado no config.json ("exa": {"ativo": ...})."""
+        self.cfg.exa.ativo = bool(ativo)
+        self.cfg.save()
+
     # ------------------------------------------------------------------ chaves
     def tem_chave(self, motor: str) -> bool:
         return bool(self.lig.chaves.load_api_key(motor))

@@ -26,7 +26,8 @@ from typing import Iterable
 
 from ..infra.config import DATA_DIR
 from ..dominio.caracteristicas import comparar, falta_palavra, o_que_se_pede, palavras_em_falta
-from ..dominio.medidas import (_variantes, _variantes_sem_virgula, chave_marca, marca_do_codigo, MARCAS_COMUNS,
+from ..dominio.medidas import (_variantes, _variantes_sem_virgula, chave_marca, marca_do_codigo, marca_reconhecida,
+                               MARCAS_COMUNS,
                                partes, PENAL_OUTRA_MARCA, PESO_MARCA_DESCONHECIDA, pontuar, ref_norm, termos_de,
                                tokens)
 from ..dominio.regras import code_in_text
@@ -240,8 +241,9 @@ class Catalogo:
         self._marcas = None
 
     def marcas_em(self, texto: str) -> list[str]:
-        """Marcas nomeadas no texto ("contactor 9A Schneider" -> ["schneider"])."""
-        return [t for t in tokens(texto) if t in self.marcas()]
+        """Marcas nomeadas no texto ("contactor 9A Schneider" -> ["schneider"]), também com um pequeno erro."""
+        marcas = self.marcas()
+        return [m for t in tokens(texto) if (m := marca_reconhecida(t, marcas))]
 
     def marcar_inexistente(self, url: str) -> None:
         """A página do produto já não existe (ex: HTTP 404): deixa de aparecer nas pesquisas."""

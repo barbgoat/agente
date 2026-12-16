@@ -20,14 +20,17 @@ class Nivel:
     termos_do_motor: bool    # o motor propõe termos de pesquisa (mais um pedido); senão usa as palavras do pedido
     vezes_paginas: int       # páginas lidas por site = este número x web.paginas_por_site
     catalogo_antes: bool     # completa o catálogo da loja antes de responder (senão, depois)
+    # mostra logo os resultados sem motor e dá ao motor, no total, este tempo para os melhorar (None: espera por ele)
+    motor_total_s: float | None = None
 
 
 NIVEIS: dict[str, Nivel] = {n.id: n for n in (
     Nivel("low", "LOW", "rápida",
-          "LOW: a mais rápida e a que gasta menos. Um só pedido ao motor, com o modelo rápido. "
+          "LOW: a mais rápida e a que gasta menos. Mostra logo os resultados sem motor e faz um só pedido ao motor, "
+          "com o modelo rápido: se responder em 15 s, os resultados são atualizados. "
           "Boa para códigos e materiais bem descritos.",
           esforco="low", modelo_rapido=True, limite_s=30, termos_do_motor=False, vezes_paginas=1,
-          catalogo_antes=False),
+          catalogo_antes=False, motor_total_s=15),
     Nivel("medium", "MEDIUM", "média",
           "MEDIUM: equilibrada. O motor escolhe os termos de pesquisa e o modelo principal analisa os resultados "
           "(se não responder em 30 s, usa o modelo de reserva).",

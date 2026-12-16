@@ -1917,7 +1917,10 @@ def test_avisos_motor__simplify_query_spoken_to_shop_terms():
 def test_avisos_motor__one_word_request_is_never_probable(store, project):
     s = _searcher_avisos(store, project)
     r = s.search_without_engine("tubo")
-    assert r.resultados and all(x["confianca"] == "alternativa" for x in r.resultados)
+    # nunca "provável": o pedido não diz nada que se compare. O 1.º fica "a confirmar" (uma alternativa precisa de uma
+    # característica diferente, que aqui não há); os outros são alternativas ao 1.º
+    assert r.resultados and all(x["confianca"] != "provável" for x in r.resultados)
+    assert r.resultados[0]["confianca"] == A_CONFIRMAR and "não diz características" in r.resultados[0]["porque"]
     s.web.close()
 
 
@@ -2936,7 +2939,8 @@ def test_paginas__bobina_ac_ou_dc_sem_o_pedido_dizer_so_avisa():
 def test_paginas__na_pagina_real_a_bobina_confirma_e_avisa():
     p = _pagina_3rt()
     r = next(x for x in extract_without_engine([p], "contactor 9A 4kW 24V") if x["referencia"] == "3RT2023-1AB00")
-    assert _medida(r, "tensão")[2:] == ["24 V (na página)", CONFERE]
+    encontrado, estado = _medida(r, "tensão")[2:]  # com a linha da página de onde veio (a da bobina)
+    assert estado == CONFERE and encontrado.startswith("24 V (na página: «") and "controle" in encontrado
     assert "Bobina 24 V AC; o pedido não indica AC ou DC." in r["duvida"]
 
 
@@ -4178,7 +4182,9 @@ def test_niveis__high_le_o_dobro_das_paginas(store, project, monkeypatch):
         pedidas.append(paginas), original(self, *a, paginas=paginas, **k))[1])
     for nivel in NIVEIS:
         pesquisador_niveis(store, project, nivel).search_item(Engine(FakeProvider()), "tubo 12 mm")
-    assert pedidas == [2, 2, 4]  # web.paginas_por_site = 2 nestes testes
+    # web.paginas_por_site = 2 nestes testes. O LOW pesquisa duas vezes: a primeira para os resultados sem motor, que
+    # aparecem logo; a segunda, para o motor, já vem das páginas guardadas em memória
+    assert pedidas == [2, 2, 2, 4]
 
 
 def test_niveis__site_e_motor_trabalham_ao_mesmo_tempo(store, project):
@@ -6769,14 +6775,16 @@ def test_motor_pausa__um_modelo_lento_espera_no_maximo_o_limite(monkeypatch, ser
 def test_motor_pausa__o_pedido_inteiro_espera_no_maximo_o_total(monkeypatch, servidor_lento):
     monkeypatch.setattr(oc, "LIMITE_COM_RESERVA_S", 0.4)
     monkeypatch.setattr(oc, "LIMITE_POR_MODELO_S", 5.0)
-    monkeypatch.setattr(oc, "LIMITE_TOTAL_S", 1.2)
+    # 1,6 s no total: o primeiro modelo gasta 0,4 s mais a ligação nova (cerca de 0,35 s), e a reserva só se tenta se
+    # sobrar pelo menos 0,5 s
+    monkeypatch.setattr(oc, "LIMITE_TOTAL_S", 1.6)
     monkeypatch.setattr(oc, "_CHEIO", {})
     servidor_lento.demora = {"lento": 5, "reserva": 5}
     cfg = OpenAIConfig(nome="X", base_url=servidor_lento.url, modelo="lento", modelo_reserva="reserva")
     t0 = time.monotonic()
     with pytest.raises(MotorSobrecarregado, match="os modelos lento e reserva não responderam a tempo"):
         OpenAICompatProvider(cfg, "k").complete_json("s", "u", {})
-    assert time.monotonic() - t0 < 2.5 and servidor_lento.pedidos == ["lento", "reserva"]
+    assert time.monotonic() - t0 < 2.9 and servidor_lento.pedidos == ["lento", "reserva"]
 
 
 def test_motor_pausa__claude_sobrecarregado_desiste():
@@ -6944,6 +6952,236 @@ def test_opcoes__janela_mostra_quantas_escondidas_e_mostra_a_pedido(janela_nivei
     assert "F-1" not in [r.get("referencia") for r in v.t_main.rows]
     v.b_escondidas.click()
     assert "F-1" in [r.get("referencia") for r in v.t_main.rows] and v.barra_escondidas.isHidden()
+
+
+def test_exa__botao_web_liga_e_desliga_na_aplicacao_e_guarda(janela_niveis, tmp_path):
+    """O botão "Web (Exa)" na barra de cima (e o menu Pesquisa) muda "exa": {"ativo": ...} sem abrir o config.json."""
+    w = janela_niveis
+    assert not w.cfg.exa.ativo and not w.b_exa.isChecked() and not w.a_exa.isChecked()
+    w.b_exa.click()
+    assert w.cfg.exa.ativo and w.b_exa.isChecked() and w.a_exa.isChecked()
+    assert Config.load(tmp_path / "config.json").exa.ativo is True
+    assert "ligada" in w.statusBar().currentMessage()
+    w.a_exa.trigger()  # pelo menu Pesquisa
+    assert not w.cfg.exa.ativo and not w.b_exa.isChecked() and not w.a_exa.isChecked()
+    assert Config.load(tmp_path / "config.json").exa.ativo is False
+
+# ====================================================================================================================
+# REFERENCIA_CERTA
+# Achar a referência certa só pela descrição, sem código: regras gerais (nunca um produto). Um teste por regra, com os
+# dois casos reais: o sensor indutivo Telemecanique (XS612B1PAL2) e a fonte Siemens da gama PSU100S (6EP1333-2BA20).
+# ====================================================================================================================
+SENSOR_TM = ("sensor indutivo Telemecanique cilíndrico M12, deteção 4 mm, PNP, NO, 3 fios, 12-48 V DC, cabo 2 m, "
+             "corpo em latão niquelado")
+FONTE_PSU = ("fonte de alimentação Siemens monofásica, entrada 120/230 V AC, saída 24 V DC 5 A, gama SITOP PSU100S")
+XS612 = "XS612B1PAL2 - Inductive sensor, XS6, M12, brass, Sn 4 mm, PNP, cable 2 m, L54 mm, 12...48 VDC"
+XS112 = "XS112B3PAL2 - Inductive sensor, XS1, M12, brass, Sn 4 mm, PNP, NO, cable 2 m, L37 mm, 12...24 VDC, flush, 3 wires"
+
+
+def _cand_tm(ref: str, nome: str, score: float, pedido: str = SENSOR_TM, texto: str = "") -> dict:
+    return candidate(pedido, None, ref, "Telemecanique", "Exa · telemecaniquesensors.com", nome,
+                     f"https://telemecaniquesensors.com/global/en/product/reference/{ref}", score=score, texto=texto)
+
+
+def test_referencia_certa__le_so_a_zona_do_produto_e_mostra_a_linha(store, project, chave_exa, tmp_path):
+    """Regra 1: só a zona do próprio produto (nunca os relacionados, nem uma página que compara vários) e a linha de
+    onde veio cada valor."""
+    from app.dominio.descoberta_web import varios_produtos_no_endereco, zona_do_produto
+    comparacao = ("https://mall.industry.siemens.com/goos/catalog/Pages/mmpdata.ashx?MLFB1=6EP1336-1LB00"
+                  "&MLFB2=6EP1333-2BA20&lang=en")
+    assert varios_produtos_no_endereco(comparacao)  # foi daqui que veio a fonte de 20 A
+    assert not varios_produtos_no_endereco("https://mall.industry.siemens.com/goos/mmpdata.ashx?MLFB1=6EP1336-3BA10")
+    pagina = "\n".join(["6EP1333-2BA20", "SITOP PSU100S 24 V/5 A Stabilized power supply", "Input 120/230 V AC",
+                        "Rated output current 5 A", "Related products", "6EP1336-1LB00 SITOP PSU100S 24 V/20 A",
+                        "Output current 20 A"])
+    zona = zona_do_produto(pagina, "6EP1333-2BA20")
+    assert "20 A" not in zona and "Rated output current 5 A" in zona
+    c = comparar(FONTE_PSU, "6EP1333-2BA20", zona, "Siemens")
+    linhas = {m[0]: m[2] for m in c.medidas}
+    # a primeira linha da zona do produto que diz 5 A (o nome); a dos 20 A ficou de fora, com os relacionados
+    assert linhas["corrente"] == "5 A (na página: «SITOP PSU100S 24 V/5 A Stabilized power supply»)"
+    assert not c.diferentes
+    # na Web: a página de comparação nem se abre; fica só o link, sem referência
+    log = []
+    s = com_exa_titulos(store, project, [("https://fabricante3.com/produto/fa-2405?mlfb1=FA-2405&mlfb2=FA-2420", "")],
+                        log=log, tmp=tmp_path)
+    res = sem_resposta("fonte de alimentação 24V 5A")
+    s._na_web(res)
+    [r] = res.resultados
+    assert (r["confianca"], r["referencia"]) == (OPCAO, "") and "vários produtos" in r["duvida"] and log == []
+
+
+def test_referencia_certa__nivel_pelas_caracteristicas_nunca_pela_semelhanca():
+    """Regra 2: tudo conforme, "provável"; algo por confirmar, "a confirmar"; algo diferente, "alternativa" com o
+    motivo. A semelhança das palavras (aqui baixa: 0,30) não decide o nível."""
+    completo = XS612 + ", NO, 3 wires"
+    [r] = rank_candidates([_cand_tm("XS612B1PAL2", completo, 0.30)], SENSOR_TM)
+    assert r["confianca"] == "provável" and "Todas as medidas pedidas conferem" in r["porque"]
+    [r] = rank_candidates([_cand_tm("XS612B1PAL2", XS612, 0.30)], SENSOR_TM)  # o título não diz NO nem 3 fios
+    assert r["confianca"] == A_CONFIRMAR and "NO" in r["porque"] and "3 fios" in r["porque"]
+    [r] = rank_candidates([_cand_tm("XS612B1PAL2", XS612, 0.30, texto="Output 1 NO\nWiring 3-wire")], SENSOR_TM)
+    assert r["confianca"] == "provável"  # a página do produto confirma o que o título não diz
+    [r] = rank_candidates([_cand_tm("XS112B3PAL2", XS112, 0.95)], SENSOR_TM)
+    assert r["confianca"] == "alternativa" and "12-24 V em vez de 12-48 V" in r["porque"]
+
+
+def test_referencia_certa__menos_caracteristicas_diferentes_primeiro():
+    """Regra 3: primeiro o que tem menos características diferentes; a semelhança só desempata."""
+    def c(ref, nome, score):
+        return candidate(FONTE_PSU, None, ref, "Siemens", "f", nome, f"https://x/{ref}", score=score)
+    out = rank_candidates([
+        c("6EP1333-2BL20", "Fonte de alimentação SITOP PSU100L 12 V DC/2 A monofásica 120/230 V AC", 0.99),
+        c("6EP1334-2BA20", "Fonte de alimentação SITOP PSU100S 24 V DC/10 A monofásica 120/230 V AC", 0.60),
+        c("6EP1333-2BA20", "Fonte de alimentação SITOP PSU100S 24 V DC/5 A monofásica 120/230 V AC", 0.20)], FONTE_PSU)
+    assert [(r["referencia"], r["confianca"]) for r in out] == [
+        ("6EP1333-2BA20", "provável"), ("6EP1334-2BA20", "alternativa"), ("6EP1333-2BL20", "alternativa")]
+    assert "gama PSU100L em vez de PSU100S" in out[2]["porque"]
+
+
+def test_referencia_certa__subtipos_sao_tipos_diferentes():
+    """Regra 4: indutivo, capacitivo, ultrassónico, fotoelétrico e magnético são tipos diferentes, também com as
+    abreviaturas das lojas ("DET ULT", "SEN CAP"). Outro subtipo não aparece; um sensor que não diz o subtipo, sim."""
+    assert tipo_do_pedido(SENSOR_TM).nome == "sensor indutivo"
+    assert tipo_do_pedido("sensor magnético para cilindro").nome == "sensor magnético"  # o que se nomeia primeiro
+    for nome, serve in (("DET ULT M18 PNP NA", False), ("SEN CAP M18 PNP", False), ("Sensor fotoelétrico difuso", False),
+                        ("Detetor de proximidade capacitivo M30", False), (XS612, True),
+                        ("SENSOR INDUTIVO M12 PNP", True), ("Sensor M12 PNP 4 mm", True)):
+        assert mesmo_material(SENSOR_TM, nome) is serve, nome
+    fora = []
+    out = rank_candidates([_cand_tm("XS612B1PAL2", XS612, 0.5), _cand_tm("XX518A3PAM12", "DET ULT M18 PNP NA", 0.99)],
+                          SENSOR_TM, fora=fora)
+    assert [r["referencia"] for r in out] == ["XS612B1PAL2"] and fora == ["XX518A3PAM12"]
+
+
+def test_referencia_certa__saida_contacto_fios_corrente_e_cabo_em_portugues_e_ingles():
+    """Regra 5: PNP/NPN, NO/NC, número de fios, AC/DC e comprimento do cabo comparam-se, em português e em inglês."""
+    c = comparar(SENSOR_TM, "Inductive sensor M12, Sn 4 mm, NPN, NC, 2-wire, 12...48 VAC, cable 5 m", "", "Telemecanique")
+    assert set(c.diferentes) == {"NPN em vez de PNP", "NC em vez de NO", "2 fios em vez de 3 fios", "AC em vez de DC",
+                                 "comprimento do cabo 5 m em vez de comprimento do cabo 2 m"}
+    for nome in ("SENSOR INDUTIVO M12 4MM PNP NA 3 FIOS 12-48VCC CABO 2M",  # como as lojas escrevem
+                 "Inductive sensor M12, Sn 4 mm, PNP, normally open, 3 wires, 12-48 V direct current, cable length 2 m"):
+        c = comparar(SENSOR_TM, nome, "", "Telemecanique")
+        assert c.cumpre, (nome, c.diferentes, c.em_falta)
+    assert comparar("fonte monofásica 24V 5A", "Power supply three-phase 24 V DC 5 A").diferentes == (
+        "trifásico em vez de monofásico",)
+    assert "contacto" not in caracteristicas("CAIXA NO TETO 100X100")  # "NO" só conta onde há saídas ou contactos
+
+
+def test_referencia_certa__uma_gama_nao_e_uma_referencia():
+    """Regra 6: uma gama ("PSU100S", "S7-1200") não é uma referência: compara-se como gama (PSU100L não é PSU100S)."""
+    from app.dominio.texto import codigo_no_pedido, gamas_no_pedido
+    assert codigo_no_pedido(FONTE_PSU) is None and gamas_no_pedido(FONTE_PSU) == ["PSU100S"]
+    assert codigo_no_pedido("autómato SIMATIC S7-1200") is None and gamas_no_pedido("autómato série S7-1200") == ["S7-1200"]
+    assert codigo_no_pedido("contactor Siemens 3RT2016-1BB41") == "3RT2016-1BB41"  # um código continua a ser código
+    assert codigo_no_pedido("SITOP PSU100S 24 V/5 A 6EP1333-2BA20") == "6EP1333-2BA20"
+    nome = "Fonte de alimentação SITOP {} 24 V DC/5 A monofásica 120/230 V AC"
+    [r] = rank_candidates([candidate(FONTE_PSU, None, "6EP1333-2BA20", "Siemens", "f", nome.format("PSU100S"),
+                                     "https://x/a", score=0.4)], FONTE_PSU)
+    assert r["confianca"] == "provável" and "Pediu PSU100S" not in (r["duvida"] or "")
+    assert ["gama", "PSU100S", "PSU100S", CONFERE] in r["medidas"]
+    c = comparar(FONTE_PSU, nome.format("PSU100L"), "", "Siemens")
+    assert c.diferentes == ("gama PSU100L em vez de PSU100S",)
+
+
+def exa_com_titulos(links: list[tuple[str, str]]) -> httpx.MockTransport:
+    """A Exa falsa, com os títulos das páginas: [(endereço, título)] na primeira pesquisa, nada na segunda."""
+    fila = [links, []]
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        r = fila.pop(0) if fila else []
+        return httpx.Response(200, json={"results": [{"url": u, "title": t} for u, t in r]})
+    return httpx.MockTransport(handler)
+
+
+def com_exa_titulos(store, project, links: list[tuple[str, str]], log=None, tmp=None):
+    """Como com_exa, com os títulos que a Exa dá a cada página."""
+    cfg = make_cfg()
+    cfg.exa.ativo, cfg.exa.sites = True, list(SITES_EXA)
+    sites = fake_fabricantes(log)
+    lig = replace(ligacoes(), descoberta=Exa(exa_com_titulos(links)), uso_descoberta=UsoExa(tmp),
+                  novo_leitor=lambda c: WebSearcher(c, transport=sites))
+    return Searcher(cfg, store, project.id, lig, web=WebSearcher(cfg, transport=fake_site_transport()))
+
+
+def test_referencia_certa__codigo_no_titulo_de_pagina_que_nao_se_le(win, store, chave_exa, monkeypatch, tmp_path):
+    """Regra 7: uma página que não se lê, com um código no título, mostra o código com "Código no título; página não
+    verificada". Fica "opção", acima das alternativas com características diferentes, e só se guarda com confirmação.
+    O robots.txt e o HTTP 403 nunca se contornam."""
+    log = []
+    v = win.vista()
+    s = com_exa_titulos(store, v.project, [
+        ("https://www.festo.com/pt/pt/a/999999", "QSL-10H - Racor rápido em L | Festo PT"),  # HTTP 403
+        ("https://www.smc.eu/privado/valvula", "KQ2L10-02AS | SMC")], log=log, tmp=tmp_path)  # robots.txt
+    pedido = "racor cotovelo 10mm"
+    diferente = {**linha(pedido, "alternativa", "QSL-8H"), "medidas": [["medida", "10 mm", "8 mm", NAO_CONFERE]]}
+    res = ItemResult(pedido, None, resultados=[diferente])
+    s._na_web(res)
+    refs = [(r["referencia"], r["confianca"]) for r in res.resultados]
+    assert refs == [("QSL-10H", OPCAO), ("KQ2L10-02AS", OPCAO), ("QSL-8H", "alternativa")]
+    r = res.resultados[0]
+    assert r["verificado"] is False and r["duvida"].startswith("Código no título; página não verificada")
+    assert "/privado/" not in " ".join(log)  # o robots.txt não deixa: nem se pede
+    perguntas = []
+    for resposta, guardadas in ((QMessageBox.No, []), (QMessageBox.Yes, ["QSL-10H"])):
+        monkeypatch.setattr(QMessageBox, "question", lambda pai, titulo, texto, x=resposta: perguntas.append(texto) or x)
+        linha_web = dict(r)
+        v.t_main.add_results([linha_web])
+        v._validate(v.t_main, [linha_web])
+        assert [x["referencia"] for x in store.db(v.project.id).references()] == guardadas
+    assert "QSL-10H" in perguntas[0] and "não foram verificados" in perguntas[0]
+
+
+def test_referencia_certa__uma_lista_de_marcas_com_pequenos_erros():
+    """Regra 8: uma só lista de marcas para ler o pedido e para perguntar, com tolerância a pequenos erros."""
+    from app.dominio.caracteristicas import entender, marcas_em
+    from app.dominio.medidas import MARCAS_POR_AREA
+    from app.ui.familias import MARCAS_POR_TIPO
+    assert MARCAS_POR_TIPO[AUTOMACAO] is MARCAS_POR_AREA["automação"] and MARCAS_POR_TIPO[ELETRICO] is MARCAS_POR_AREA["elétrico"]
+    assert entender(SENSOR_TM)["marcas"] == ["Telemecanique"]  # já não se pergunta a marca nem se junta ao pedido
+    for texto, marca in (("sensor Telemecanqiue M12", "telemecanique"), ("Pepperl+Fuchs NBB4", "pepperl"),
+                         ("sensor Balluff", "balluff"), ("ifm IG5953", "ifm"), ("borne Wago", "wago"),
+                         ("disjuntor Eaton", "eaton"), ("armário Rittal", "rittal"), ("cabo Murrelektronik", "murrelektronik"),
+                         ("fonte Shneider", "schneider"), ("racor Fetso", "festo")):
+        assert marcas_em(texto) == [marca], texto
+    assert marcas_em("festa de fim de ano") == [] and marcas_em("proteção para finger") == []  # palavras, não marcas
+
+
+class _MotorLento(FakeProvider):
+    def complete_json(self, *a, **k):
+        time.sleep(1.0)
+        return super().complete_json(*a, **k)
+
+
+def test_referencia_certa__low_mostra_ja_sem_motor_e_o_motor_tem_15_s(store, project):
+    """Regra 9: no LOW, os resultados sem motor mostram-se logo; o motor tem 15 s no total e, se responder, a resposta
+    dele substitui-os. Aqui o limite é de 0,3 s, para o teste não esperar."""
+    assert NIVEIS["low"].motor_total_s == 15 and NIVEIS["medium"].motor_total_s is None
+    vistos = []
+    s = pesquisador_niveis(store, project, "low")
+    s.parcial, s.nivel = vistos.append, replace(s.nivel, motor_total_s=0.3)
+    r = s.search_item(Engine(_MotorLento()), "tubo pneumático 12 mm")
+    assert [x.resultados[0]["referencia"] for x in vistos] == ["PUN-12X2-BL"] and vistos[0].motor is None
+    assert r.motor is None and r.erro is None and r.resultados[0]["referencia"] == "PUN-12X2-BL"
+    assert any("não respondeu em 0.3 s (nível LOW)" in a for a in r.avisos)
+    vistos.clear()
+    s = pesquisador_niveis(store, project, "low")
+    s.parcial = vistos.append
+    r = s.search_item(Engine(FakeProvider()), "tubo pneumático 12 mm")  # respondeu a tempo: a resposta é a dele
+    assert len(vistos) == 1 and r.motor == "claude" and not any("não respondeu" in a for a in r.avisos)
+
+
+def test_referencia_certa__exa_desligada_sem_resultado_bom_avisa(store, project, chave_exa):
+    """Regra 10: com a Exa desligada e sem resultado exato nem provável, avisa e diz onde está o botão Web (Exa)."""
+    pedidos = []
+    s = com_exa(store, project, [[FESTO_PT]], pedidos, ativo=False)
+    res = ItemResult("racor cotovelo 10mm", None, resultados=[linha("racor cotovelo 10mm", A_CONFIRMAR, "QSL-10H")])
+    s._na_web(res)
+    assert pedidos == [] and "Web (Exa)" in res.exa_desligada and "barra de cima" in res.exa_desligada
+    bom = ItemResult("racor cotovelo 10mm", None, resultados=[linha("racor cotovelo 10mm", "provável", "QSL-10H")])
+    s._na_web(bom)
+    assert bom.exa_desligada == "" and bom.avisos == []
+    assert "botão Web (Exa)" in DESLIGADA
+
 
 if __name__ == "__main__":
     sys.exit(pytest.main(["-q", __file__, *sys.argv[1:]]))

@@ -1,5 +1,9 @@
 # ArticLab: regras para o Claude
 
+## Correções (regra fixa)
+
+- Corrigir sempre a regra geral, nunca um produto. Um teste por regra nova. Cada caso novo entra na avaliação.
+
 ## Testes (regra fixa)
 
 - Os testes estão todos em `scripts/testes/test_articlab.py`, com o nome `test_<área>__…`. Testes novos usam excertos de

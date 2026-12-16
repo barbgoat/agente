@@ -14,6 +14,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from itertools import product
 
+from ..dominio.medidas import MARCAS_POR_AREA
+
 MAX_PESQUISAS = 12  # várias opções marcadas multiplicam as pesquisas: limite para não sobrecarregar os sites
 
 ELETRICO, AUTOMACAO, PNEUMATICO = "Elétrico", "Automação", "Pneumático / mecânico"
@@ -22,10 +24,11 @@ MEDIDAS, REQUISITOS, MARCA = "Medidas", "Requisitos", "Marca"
 SECOES = (MEDIDAS, REQUISITOS, MARCA)
 
 # marcas para a pesquisa escrita à mão (sem material escolhido), por tipo
+# a lista única das marcas (a mesma com que se lê o pedido): dominio/medidas.py
 MARCAS_POR_TIPO = {
-    ELETRICO: ("ABB", "Schneider", "Hager", "Legrand", "Siemens", "Efapel", "Nexans"),
-    AUTOMACAO: ("Siemens", "Schneider", "Omron", "Phoenix Contact", "Finder", "Weidmüller", "Sick"),
-    PNEUMATICO: ("Festo", "SMC", "Parker", "Camozzi", "Norgren"),
+    ELETRICO: MARCAS_POR_AREA["elétrico"],
+    AUTOMACAO: MARCAS_POR_AREA["automação"],
+    PNEUMATICO: MARCAS_POR_AREA["pneumático"],
 }
 
 
@@ -116,7 +119,7 @@ FAMILIAS: tuple[Familia, ...] = (
         Grupo("Saída", ("PNP", "NPN")),
         Grupo("Contacto", ("NA", "NF")),
         Grupo("Ligação", ("cabo", "conector M12")),
-        _marca("Sick", "Omron", "Ifm", "Schneider", "Pepperl+Fuchs"),
+        _marca("Sick", "Omron", "ifm", "Schneider", "Pepperl+Fuchs", "Telemecanique", "Balluff"),
     )),
     Familia("Botão / sinalizador", "botão", AUTOMACAO, (
         Grupo("Tipo", ("pulsador", "seletor", "emergência", "sinalizador")),

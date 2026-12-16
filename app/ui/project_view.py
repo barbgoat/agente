@@ -357,16 +357,33 @@ class ProjectView(QWidget):
         self.busy(True)
         self.worker = Worker(fn, self)
         self.worker.progress.connect(self._status)
+        self.worker.parcial.connect(self._mostrar_previa)
         if on_item:
             self.worker.item.connect(on_item)
-        self.worker.done.connect(lambda res: (self.busy(False), on_done(res), self._completar_catalogo()))
-        self.worker.failed.connect(lambda err: (self.busy(False), self.say(err, "erro")))
+        self.worker.done.connect(lambda res: (self.busy(False), self._tirar_previa(), on_done(res),
+                                              self._completar_catalogo()))
+        self.worker.failed.connect(lambda err: (self.busy(False), self._tirar_previa(), self.say(err, "erro")))
         self.worker.start()
 
     def _searcher(self, worker: Worker) -> Searcher:
         self._pesquisador = Searcher(self.cfg, self.store, self.project.id, self.main.ligacoes, web=self._shared_web(),
-                                     progress=worker.progress.emit)
+                                     progress=worker.progress.emit, parcial=worker.parcial.emit)
         return self._pesquisador
+
+    # ------------------------------------------------------------------ nível LOW: os resultados sem motor primeiro
+    def _mostrar_previa(self, res: ItemResult) -> None:
+        """Os resultados sem motor de um pedido, enquanto o motor pensa: a resposta final substitui-os."""
+        linhas = [r for r in res.resultados if r["referencia"] != NAO_ENCONTRADO]
+        if not linhas:
+            return
+        self._previa = getattr(self, "_previa", []) + linhas
+        self.t_main.add_results(linhas)
+        self._status(f"Resultados sem motor para \"{res.pedido}\"; a atualizar se o motor responder…")
+
+    def _tirar_previa(self) -> None:
+        linhas, self._previa = getattr(self, "_previa", []), []
+        if linhas:
+            self.t_main.remover(linhas)
 
     def _completar_catalogo(self) -> None:
         """Com os resultados já à vista, completa o catálogo das lojas para as próximas pesquisas."""
@@ -522,6 +539,7 @@ class ProjectView(QWidget):
         self._atualizar_barra_web()
         if not PAUSA.ativa():
             self.barra_motor.hide()
+        self._avisou_exa = False  # o aviso da Exa desligada: uma vez por pesquisa
         self._run(job, self._search_done, self._show_item)
 
     @staticmethod
@@ -624,6 +642,7 @@ class ProjectView(QWidget):
                 return
 
     def _show_item(self, results: list[ItemResult]) -> None:
+        self._tirar_previa()  # a resposta final substitui os resultados sem motor que estavam à vista
         tables = [self.t_main, self.t_cmp] if len(results) > 1 else [self.t_main]
         if any(r.motor_pausado for r in results) and PAUSA.ativa():
             self.barra_motor.show()
@@ -648,6 +667,9 @@ class ProjectView(QWidget):
             parts.append(linha)
             for a in r.avisos:
                 self.say(a, "aviso")
+            if r.exa_desligada and not getattr(self, "_avisou_exa", False):
+                self._avisou_exa = True
+                self.say(r.exa_desligada, "aviso")
             for x in r.resultados:
                 if x.get("alerta"):
                     self.say(f"{x['referencia']}: {x['alerta']}", "aviso")
@@ -778,6 +800,14 @@ class ProjectView(QWidget):
         return out
 
     def _validate(self, table: ResultsTable, rows: list[dict]) -> None:
+        por_ver = [r for r in rows if r.get("verificado") is False]
+        if por_ver:  # o código só está no título de uma página que não se leu
+            lista = "\n".join(f"{r['referencia']} ({r.get('fornecedor') or 'Web'})" for r in por_ver)
+            if QMessageBox.question(self, "Guardar referência", "Estes códigos estão só no título de uma página que não "
+                                    f"se conseguiu ler (não foram verificados):\n\n{lista}\n\nConfirmou-os no link? "
+                                    "Guardar na mesma?") != QMessageBox.Yes:
+                rows = [r for r in rows if not any(r is x for x in por_ver)]
+                self._status(f"Não se guardou: {', '.join(r['referencia'] for r in por_ver)} (página não verificada).")
         trocados = self._codigos_trocados(rows)
         if trocados:
             lista = "\n".join(f"Pediu {c}, vai guardar {r['referencia']}" for r, c in trocados)

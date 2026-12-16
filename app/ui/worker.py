@@ -13,6 +13,7 @@ log = logging.getLogger("articlab.ui")
 
 class Worker(QThread):
     progress = Signal(str)
+    parcial = Signal(object)  # os resultados sem motor de um pedido, antes da resposta final (nível LOW)
     item = Signal(object)
     done = Signal(object)
     failed = Signal(str)

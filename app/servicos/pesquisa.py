@@ -25,13 +25,13 @@ from typing import Callable
 
 from ..dominio.confirmacao import comparar_preco
 from ..dominio.descoberta_web import (BOTAO, DESLIGADA, MENSAGEM_A_CONFIRMAR, mensagem_do_vago, NAO, PESQUISAR_NA_MESMA,
-                                      PROCURAR_TAMBEM, quando_chamar)
+                                      PROCURAR_TAMBEM, quando_chamar, sem_resultado_bom)
 from ..dominio.essenciais import o_que_falta
 from ..dominio.dominios_web import matching_domain
 from ..dominio.modelos import NAO_ENCONTRADO, OPCAO, ORDEM_CONFIANCAS, Site, today
-from ..dominio.caracteristicas import comparar, CONFERE, entender, palavras_em_falta, POR_CONFIRMAR
+from ..dominio.caracteristicas import comparar, CONFERE, entender, NAO_CONFERE, palavras_em_falta, POR_CONFIRMAR
 from ..dominio.fichas import aplicar_ficha, confirmar_na_ficha
-from ..dominio.tipos import e_do_tipo, tipo_do_pedido, tipo_do_produto, um
+from ..dominio.tipos import do_mesmo_tipo, e_do_tipo, tipo_do_pedido, tipo_do_produto, um
 from .pausa_motor import mensagem_da_pausa, PAUSA
 from ..dominio.texto import sem_acentos
 from ..dominio.texto import as_written, code_norm, codigo_no_pedido, codigos_em, looks_like_code, norm_ref, terms
@@ -52,6 +52,35 @@ LIMITE_CONFIRMAR_S = 8.0  # espera máxima pela loja para confirmar o que está 
 LIMITE_FICHAS_S = 8.0  # espera máxima pelas fichas técnicas (todas ao mesmo tempo); depois responde-se sem elas
 MAX_OPCOES = 10000  # opções por pedido, de todos os sites juntos (a tabela aguenta bem; filtra-se lá)
 LER_DE_UMA_VEZ = 30  # páginas de opções lidas de uma vez, a pedido (Ler a referência na loja)
+
+
+class MotorDemorou(LLMError):
+    """O motor não respondeu no tempo total do nível (LOW): ficam os resultados sem motor."""
+
+
+def _no_tempo(fn, limite_s: float):
+    """fn() numa thread à parte, à espera no máximo limite_s. Se passar, MotorDemorou; a thread acaba sozinha e a
+    resposta dela já não conta (não se pode interromper um pedido HTTP a meio)."""
+    saida: dict = {}
+
+    def correr() -> None:
+        try:
+            saida["r"] = fn()
+        except BaseException as e:  # noqa: BLE001 - volta a ser levantada em quem espera
+            saida["e"] = e
+    t = threading.Thread(target=correr, daemon=True)
+    t.start()
+    t.join(max(0.0, limite_s))
+    if t.is_alive():
+        raise MotorDemorou(f"o motor não respondeu em {limite_s:g} s")
+    if "e" in saida:
+        raise saida["e"]
+    return saida["r"]
+
+
+def _n_diferentes(r: dict) -> int:
+    """Quantas características do produto são diferentes do pedido (as linhas "Não confere" da comparação)."""
+    return sum(1 for m in r.get("medidas") or () if len(m) > 3 and m[3] == NAO_CONFERE)
 
 
 def _seguro(fn, *a):
@@ -87,6 +116,9 @@ class ItemResult:
     motor_pausado: bool = False  # o motor está sobrecarregado: os resultados foram lidos sem ele ("Tentar agora")
     # opções do catálogo escondidas por serem de outro tipo de material que o pedido (mostram-se a pedido)
     escondidas: list[dict] = field(default_factory=list)
+    # sem resultado exato nem provável e a pesquisa na Web desligada: o aviso que diz onde se liga (a janela mostra-o
+    # uma vez por pesquisa, não uma vez por material)
+    exa_desligada: str = ""
 
     @property
     def encontrado(self) -> bool:
@@ -95,7 +127,10 @@ class ItemResult:
 
 class Searcher:
     def __init__(self, cfg: Definicoes, store: Repositorio, project_id: str, ligacoes: Ligacoes,
-                 web: LeitorWeb | None = None, progress: Progress | None = None):
+                 web: LeitorWeb | None = None, progress: Progress | None = None,
+                 parcial: Callable[["ItemResult"], None] | None = None):
+        """parcial: recebe os resultados sem motor de um pedido, antes de o motor responder (nível LOW); a resposta final
+        do mesmo pedido substitui-os."""
         self.cfg = cfg
         self.store = store
         self.pid = project_id
@@ -103,6 +138,7 @@ class Searcher:
         self.lig = ligacoes
         self.web = web or ligacoes.novo_leitor(cfg)
         self.progress = progress or (lambda m: None)
+        self.parcial = parcial or (lambda r: None)
         self.nivel = NIVEIS[cfg.nivel]
         self.paginas = cfg.web.paginas_por_site * self.nivel.vezes_paginas
         self._por_completar: list[tuple] = []  # (fonte, catálogo, categorias) a completar depois de responder
@@ -525,9 +561,9 @@ class Searcher:
         ex: "fechadura" num cilindro); "?": não diz o tipo."""
         nome, marca = h.get("nome") or "", h.get("marca")
         do_produto = tipo_do_produto(nome, marca)
-        if do_produto is tipo:
-            return "mesmo"
-        if do_produto is not None or not e_do_tipo(tipo, nome, "", marca) and tipo.nao and \
+        if do_produto is not None:  # um subtipo é do tipo geral; o tipo geral, a quem pede um subtipo, fica por saber
+            return do_mesmo_tipo(tipo, do_produto)
+        if not e_do_tipo(tipo, nome, "", marca) and tipo.nao and \
                 tipo.nao.search(" ".join(sem_acentos(f"{marca or ''} {nome}").split())):
             return "outro"
         return "?"
@@ -548,9 +584,11 @@ class Searcher:
         confirmar. Só "a confirmar": não se gasta sozinha, fica o botão. Pedido vago: não se gasta, diz-se o que falta e
         fica o botão "Pesquisar na mesma"."""
         web = self.pesquisa_web()
-        if not web.ligada():
-            return  # o motor ter falhado não impede: a Web não depende dele (uma fonte que falha não para as outras)
         decisao = quando_chamar(res.resultados)
+        if not web.ligada():  # o motor ter falhado não impede: a Web não depende dele
+            if decisao != NAO and not res.erro:  # sem resultado bom: diz onde se liga a pesquisa na Web
+                res.exa_desligada = sem_resultado_bom(res.pedido)
+            return
         if decisao == NAO:
             return
         if decisao == BOTAO:
@@ -585,8 +623,12 @@ class Searcher:
             return
         ordem = {c: i for i, c in enumerate(ORDEM_CONFIANCAS)}
         antes = [r for r in res.resultados if r["referencia"] != NAO_ENCONTRADO]
-        com_nivel = sorted(w.linhas + antes, key=lambda r: ordem.get(r.get("confianca"), len(ordem)))
-        res.resultados = com_nivel + w.opcoes
+        com_nivel = sorted(w.linhas + antes, key=lambda r: (ordem.get(r.get("confianca"), len(ordem)), _n_diferentes(r)))
+        # as opções da Web (primeiro as que têm um código, ainda que só no título) vêm antes das alternativas com
+        # características diferentes do pedido
+        diferentes = [r for r in com_nivel if r.get("confianca") == "alternativa" and _n_diferentes(r)]
+        boas = [r for r in com_nivel if not any(r is x for x in diferentes)]
+        res.resultados = boas + sorted(w.opcoes, key=lambda r: not r.get("referencia")) + diferentes
         res.n_opcoes += len(w.opcoes)
 
     def procurar_na_web(self, pedido: str, quantidade: float | None = None, ja: set[str] | None = None) -> ItemResult:
@@ -829,7 +871,11 @@ class Searcher:
                 raise MotorSobrecarregado(mensagem_da_pausa())
             metrica.modelo, inicio = engine.primary.modelo, time.perf_counter()
             try:
-                r = engine.complete_json(system, user, schema, simples=simples)
+                if fim_motor is None:
+                    r = engine.complete_json(system, user, schema, simples=simples)
+                else:  # LOW: o tempo que sobra dos 15 s
+                    r = _no_tempo(lambda: engine.complete_json(system, user, schema, simples=simples),
+                                  fim_motor - time.monotonic())
             except MotorSobrecarregado:
                 if recuperar:  # na comparação de motores não: compara-se o que cada um faz
                     PAUSA.pausar()
@@ -847,6 +893,20 @@ class Searcher:
             if r.aviso:
                 res.avisos.append(r.aviso)
             return r.data
+
+        # LOW: os resultados sem motor mostram-se já; o motor tem depois, no total, motor_total_s para os melhorar
+        previa = None
+        total_s = self.nivel.motor_total_s if recuperar else None
+        if total_s:
+            self.progress(f"A ler as páginas sem motor: {pedido}")
+            try:
+                previa = self._sem_motor(metrica, pedido, quantidade, force_web=True, completar=False)
+            except Exception:  # sem a prévia, segue-se como nos outros níveis
+                log.error("resultados sem motor (LOW)", exc_info=True)
+            if previa is not None and previa.encontrado:
+                self.parcial(previa)
+                self.progress(f"Resultados sem motor à vista; o motor tem até {total_s:g} s para os melhorar…")
+        fim_motor = None if not total_s else time.monotonic() + total_s
 
         codigo = codigo_no_pedido(pedido)
         lidos: set[str] = set()
@@ -910,6 +970,17 @@ class Searcher:
             self._confirmar_locais(res)
         except LLMError as e:
             metrica.motor_falhou = True
+            if isinstance(e, MotorDemorou) and previa is not None:  # LOW: ficam os resultados sem motor, já à vista
+                res.avisos += [a for a in previa.avisos if a not in res.avisos]
+                res.avisos.append(f"O motor não respondeu em {total_s:g} s (nível LOW): os resultados de "
+                                  f"\"{pedido}\" foram lidos diretamente das páginas, sem motor. Confirme-os no link.")
+                res.resultados, res.n_paginas = previa.resultados, previa.n_paginas
+                if previa.processo.get("sem_motor"):
+                    res.processo["sem_motor"] = previa.processo["sem_motor"]
+                res.erro, res.motor, res.modelo = None, None, ""
+                res.custo_usd = round(sum(costs), 6) if costs else None
+                res.tempo_total_s = round(time.perf_counter() - t0, 2)
+                return res
             res.erro = str(e)
             res.resultados = [not_found(pedido, quantidade, f"Erro do motor: {e}", engine.motor)]
             if res.motor_pausado:

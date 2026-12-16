@@ -18,7 +18,8 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import Callable
 
-from ..dominio.descoberta_web import (CATEGORIA, PDF, SERIE, SERIE_ESCOLHA, chave_da_pesquisa, contador_texto,
+from ..dominio.descoberta_web import (CATEGORIA, CODIGO_NO_TITULO, LISTA, PDF, SERIE, SERIE_ESCOLHA, chave_da_pesquisa,
+                                      codigo_no_titulo, contador_texto,
                                       em_ingles, ordenar_links, sem_lingua)
 from ..dominio.dominios_web import host_of, matching_domain, url_allowed
 from ..dominio.modelos import OPCAO, LinkWeb, PaginaFabricante, Site
@@ -262,8 +263,29 @@ class PesquisaWeb:
         if pag.erro:
             nao_lidas.append((site, pag.erro))
             out.processo.append(f"{link.url}: não se leu, {pag.erro}.")
+            cod = codigo_no_titulo(link.titulo) or codigo_no_titulo(pag.nome or "")
+            n = norm_ref(cod or "")
+            if cod and n in rejeitadas:
+                out.processo.append(f"{link.url}: {cod} no título, rejeitada neste projeto.")
+                return None
+            if cod and (n in ja or n in refs):
+                out.processo.append(f"{link.url}: {cod} no título, já está nos resultados.")
+                return None
+            if cod:  # o código fica à vista, mas não confirmado: guarda-se só depois de o confirmar (ver ui)
+                refs.add(n)
+                out.processo.append(f"{link.url}: {cod} no título da página (página não verificada).")
+                opcao(nome, f"{CODIGO_NO_TITULO} ({pag.erro}). Abra o link e confirme o código antes de o guardar.",
+                      f"o código {cod} está no título da página de {site}, encontrada pela Exa, que não se conseguiu "
+                      "ler: não foi confirmado no texto da página.")
+                out.opcoes[-1].update(referencia=cod, verificado=False)
+                return None
             opcao(nome, f"Não se leu a página: {pag.erro}. Não há referência confirmada; abra o link.",
                   f"página de {site} encontrada pela Exa, que não se conseguiu ler.")
+            return None
+        if pag.tipo == LISTA:
+            out.processo.append(f"{link.url}: página que compara ou lista vários produtos; não se lê como um produto.")
+            opcao(nome, "Página com vários produtos (comparação ou lista): não é a de nenhum deles. Abra o link.",
+                  f"página de {site} com vários produtos, encontrada pela Exa.")
             return None
         if pag.tipo == PDF:
             out.processo.append(f"{link.url}: documento PDF, não se abre na pesquisa.")

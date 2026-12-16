@@ -116,10 +116,50 @@ def _pedacos(texto: str) -> list[str]:
     return [w for w in (p.strip(".,;:()\"'") for p in texto.split()) if w]
 
 
+# o que vem antes do nome de uma gama ("gama SITOP PSU100S", "série S7-1200")
+_ANTES_DA_GAMA = re.compile(r"(?i)^(?:gamas?|s[ée]ries?|linhas?|fam[íi]lias?|range|series|family|reihe)$")
+_NAO_E_GAMA = frozenset("ISO DIN EN IEC VDMA NPT BSP BSPP BSPT PNP NPN LED USB PVC CE UL RAL".split())
+
+
+def _parece_gama(w: str) -> bool:
+    """Curto, começa por uma letra e tem algarismos, sem ser uma medida: "PSU100S", "S7-1200", "XS6". Os códigos que
+    começam por um algarismo ("5SY4116", "3RT2016") são referências, ainda que incompletas."""
+    n = code_norm(w)
+    return (3 <= len(n) <= 8 and n[0].isalpha() and bool(re.search(r"\d", n)) and w.isascii()
+            and not _e_medida(w))
+
+
+def _quase_tudo_em_maiusculas(texto: str) -> bool:
+    letras = [c for c in texto if c.isalpha()]
+    return bool(letras) and sum(c.isupper() for c in letras) > 0.6 * len(letras)
+
+
+def gamas_no_pedido(texto: str) -> list[str]:
+    """Os nomes de gamas escritos no texto, que não são a referência de nenhum produto: o que vem depois de "gama",
+    "série", "range"... ("gama SITOP PSU100S" -> ["PSU100S"]), e o código curto logo a seguir ao nome de uma família em
+    maiúsculas ("SITOP PSU100S", "SIMATIC S7-1200"). O nome da família (só letras) não é código: não entra. A família
+    só conta se se destacar: num texto quase todo em maiúsculas ("RACOR RAPIDO QSL-10H") não, e uma marca ("FESTO
+    QSL-10H") também não."""
+    from .medidas import marca_reconhecida, normalize_text  # aqui: medidas importa este módulo
+    palavras = _pedacos(texto)
+    destaca = not _quase_tudo_em_maiusculas(texto)
+    out = []
+    for i, w in enumerate(palavras):
+        antes = palavras[i - 1] if i else ""
+        antes2 = palavras[i - 2] if i > 1 else ""
+        familia = (destaca and len(antes) >= 4 and antes.isalpha() and antes.isupper() and antes not in _NAO_E_GAMA
+                   and not _ANTES_DA_GAMA.match(antes) and not marca_reconhecida(normalize_text(antes)))
+        if _parece_gama(w) and (_ANTES_DA_GAMA.match(antes) or familia or (antes.isalpha() and _ANTES_DA_GAMA.match(antes2))):
+            out.append(w)
+    return out
+
+
 def codigo_no_pedido(texto: str) -> str | None:
     """O código que vem escrito no pedido, tal como foi escrito ("contactor Siemens 3RT2016-1BB41" -> "3RT2016-1BB41"), ou
-    None. Pode ter espaços ("XVB L0M4", "6ES7 138-4CA00-0AA0") e pode não estar completo ("5SY4116")."""
-    palavras = _pedacos(texto)
+    None. Pode ter espaços ("XVB L0M4", "6ES7 138-4CA00-0AA0") e pode não estar completo ("5SY4116"). Uma gama ("gama
+    SITOP PSU100S", "SIMATIC S7-1200") não é um código: é de muitos produtos (gamas_no_pedido)."""
+    gamas = {code_norm(g) for g in gamas_no_pedido(texto)}
+    palavras = [w for w in _pedacos(texto) if not (gamas and code_norm(w) in gamas)]
 
     def mistura(w: str) -> bool:  # letras e algarismos, sem ser uma medida: pedaço de um código
         return bool(re.search(r"\d", w) and re.search(r"[A-Za-z]", w)) and w.isascii() and not _e_medida(w)

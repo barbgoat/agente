@@ -20,7 +20,7 @@ from collections.abc import Iterable
 from .caracteristicas import comparar, Comparacao
 from .confirmacao import confirmar_descricao, confirmar_marca, confirmar_preco, sem_precos
 from .modelos import A_CONFIRMAR, NAO_ENCONTRADO, ORDEM_CONFIANCAS, today
-from .texto import codigo_modelo, codigo_no_pedido, looks_like_code, norm_ref, terms
+from .texto import codigo_modelo, codigo_no_pedido, looks_like_code, norm_ref
 from .tipos import mesmo_material
 from .dominios_web import url_allowed
 
@@ -170,6 +170,8 @@ def decidir(codigo: str | None, e_este: bool, variante: bool, n_variantes: int, 
     else:
         conf = "alternativa" if c.diferentes else "provável" if proposta == "exato" else proposta
         motivo = ("Alternativa: o pedido é vago ou o produto é pouco parecido com ele." if conf == "alternativa"
+                  else "A confirmar: o pedido não diz características que se possam comparar com o produto (medidas, "
+                       "tipo, saída...); confirme no link se é o material pedido." if conf == A_CONFIRMAR
                   else "Provável: corresponde à descrição do pedido.")
     if c.diferentes and not e_este:
         motivo = f"Alternativa: pelo menos uma medida é diferente ({'; '.join(c.diferentes)})."
@@ -369,9 +371,10 @@ def postprocess(raw: list[dict], *, pedido: str, quantidade, sources: list[dict]
             "verificado": verificado, "motor": motor,
         })
         com_processo(out[-1], comp, decisao)
-        out[-1]["_pode_servir"] = bool(comp.pode_servir)
-    # o resultado principal primeiro; nas alternativas, primeiro as que podem servir (fonte com mais corrente)
-    out.sort(key=lambda r: (_ORDEM[r["confianca"]], not r.pop("_pode_servir")))
+        out[-1]["_ordem"] = (len(comp.diferentes), not comp.pode_servir)
+    # o resultado principal primeiro; nas alternativas, primeiro as que têm menos características diferentes e, entre
+    # essas, as que podem servir (fonte com mais corrente)
+    out.sort(key=lambda r: (_ORDEM[r["confianca"]], r.pop("_ordem")))
 
     if not out:
         if descartados:
@@ -408,8 +411,10 @@ def rank_candidates(found: list[dict], pedido: str, max_alt: int = 3, rejected: 
         r["_comparacao"] = comparar(pedido, r["descricao"] or "", texto, marca=r["marca"])
         r["_no_produto"] = f"{r['descricao'] or ''} {texto}"
         r["_pagina"] = texto
-    def diferenca(c: Comparacao) -> int:  # 0 cumpre, 1 diferente mas pode servir (fonte com mais corrente), 2 diferente
-        return 0 if not c.diferentes else 1 if c.pode_servir else 2
+    def diferenca(c: Comparacao) -> tuple:
+        """Menos características diferentes primeiro; com as mesmas, as que podem servir (fonte com mais corrente) e as
+        que têm menos por confirmar. A semelhança das palavras só desempata."""
+        return len(c.diferentes), bool(c.diferentes) and not c.pode_servir, len(c.em_falta)
     for r in sorted(found, key=lambda r: (not r["_este"], diferenca(r["_comparacao"]), -r["_score"])):
         n = norm_ref(r["referencia"])
         pagina = r.pop("_pagina", "")
@@ -429,14 +434,15 @@ def rank_candidates(found: list[dict], pedido: str, max_alt: int = 3, rejected: 
         vistos[n] = len(unicos)
         unicos.append(r)
     out = []
-    n_termos = len(terms(pedido))
     ha_este = any(r["_este"] for r in unicos)
     variantes = {norm_ref(r["referencia"]) for r in unicos if codigo and norm_ref(r["referencia"]).startswith(ncod)} if not ha_este else set()
     for i, r in enumerate(unicos[: 1 + max_alt]):
         score, nota, este, c = r.pop("_score"), r.pop("_nota", ""), r.pop("_este"), r.pop("_comparacao")
         no_produto = r.pop("_no_produto", "")
-        # uma palavra só ("válvula") é vaga demais para ter uma resposta provável
-        proposta = "provável" if score >= 0.75 and n_termos >= 2 else "alternativa"
+        # o nível vem das características (decidir): todas conferem, "provável"; alguma por confirmar, "a confirmar";
+        # alguma diferente, "alternativa". A semelhança das palavras só ordena. Um pedido sem nada que se compare (só o
+        # nome do material, ou só a marca) fica "a confirmar"
+        proposta = "provável" if any(m[0] != "marca" for m in c.medidas) else A_CONFIRMAR
         decisao = decidir(codigo, este, norm_ref(r["referencia"]) in variantes, len(variantes),
                           ha_este or looks_like_code(pedido), c, proposta, r["referencia"], no_produto)
         conf, porque = decisao["confianca"], decisao["duvida"]

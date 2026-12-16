@@ -13,9 +13,10 @@ import re
 
 import httpx
 
-from ..dominio.descoberta_web import (ARTIGO, CATEGORIA, PDF, SERIE, SO_COM_JAVASCRIPT, TEXTO_MINIMO, e_pdf, motivo_nao_lida,
-                                      modelo_no_nome, nome_da_pagina, referencia_na_pagina, referencia_no_endereco,
-                                      serie_do_modelo, serie_no_nome)
+from ..dominio.descoberta_web import (ARTIGO, CATEGORIA, LISTA, PDF, SERIE, SO_COM_JAVASCRIPT, TEXTO_MINIMO, e_pdf,
+                                      motivo_nao_lida, modelo_no_nome, nome_da_pagina, referencia_na_pagina,
+                                      referencia_no_endereco, serie_do_modelo, serie_no_nome,
+                                      varios_produtos_no_endereco, zona_do_produto)
 from ..dominio.dominios_web import host_of
 from ..dominio.modelos import LinkWeb, PaginaFabricante
 from ..dominio.portas import ErroDescoberta, LeitorWeb
@@ -79,10 +80,14 @@ class Exa:
     # ------------------------------------------------------------------ ler uma página
     def ler_pagina(self, leitor: LeitorWeb, url: str) -> PaginaFabricante:
         """O que a página do fabricante diz: a referência (escrita no nome ou no endereço, e sempre também no texto), ou a
-        série. Um PDF não se descarrega aqui (os catálogos abrem-se a pedido)."""
+        série. Um PDF não se descarrega aqui (os catálogos abrem-se a pedido). Uma página que compara ou lista vários
+        produtos não se lê: não é a de nenhum deles. Do texto fica só a zona do produto (sem relacionados nem
+        acessórios)."""
         dominio, marca, tipo = host_of(url), marca_do_site(url), tipo_de_pagina(url)
         if e_pdf(url):
             return PaginaFabricante(url, dominio, PDF, marca=marca)
+        if varios_produtos_no_endereco(url):
+            return PaginaFabricante(url, dominio, LISTA, marca=marca)
         p = leitor.ler_paginas([url])[0]
         if p.erro:
             if p.erro == "não é HTML":
@@ -104,5 +109,7 @@ class Exa:
                 serie = None  # num site que não se conhece, um código que não está no texto não é uma série
         if not tipo:
             tipo = ARTIGO if ref else SERIE if serie else ""
+        if ref:
+            texto = zona_do_produto(texto, ref)
         return PaginaFabricante(url, dominio, tipo, nome=nome, referencia=ref, serie=serie, marca=marca, texto=texto,
                                 datasheet=datasheet_of(p))

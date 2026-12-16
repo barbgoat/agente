@@ -2,18 +2,22 @@
 from __future__ import annotations
 
 import re
+from functools import lru_cache
 from typing import Iterable
 
 from .texto import normalize_text
 
-# marcas do ramo (além das que as listagens mostram): se o pedido nomeia uma, as outras marcas descem
-MARCAS_COMUNS = frozenset((
-    "abb", "schneider", "hager", "legrand", "siemens", "efapel", "nexans", "prysmian", "omron", "phoenix",
-    "finder", "weidmuller", "sick", "festo", "smc", "parker", "camozzi", "norgren", "eaton", "ifm", "pepperl",
-    "chint", "gewiss", "simon", "jung", "niessen", "wago", "ledvance", "philips", "osram", "lovato", "socomec",
-    "fluke", "rittal", "obo", "unex", "aiscan", "solera", "bticino", "delta", "danfoss", "mitsubishi",
-    "mean", "top",  # Mean Well, Top Cable
-))
+# A lista única das marcas: a mesma serve para ler o pedido (MARCAS_COMUNS, mais abaixo) e para perguntar a marca nas
+# perguntas guiadas (ui/familias.py usa MARCAS_POR_AREA). Uma marca nova entra aqui e passa a valer nos dois sítios.
+MARCAS_POR_AREA: dict[str, tuple[str, ...]] = {  # como se escrevem nos botões
+    "elétrico": ("ABB", "Schneider", "Hager", "Legrand", "Siemens", "Efapel", "Nexans", "Eaton", "Wago", "Rittal"),
+    "automação": ("Siemens", "Schneider", "Omron", "Phoenix Contact", "Finder", "Weidmüller", "Sick", "Telemecanique",
+                  "Pepperl+Fuchs", "Balluff", "ifm", "Murrelektronik"),
+    "pneumático": ("Festo", "SMC", "Parker", "Camozzi", "Norgren"),
+}
+OUTRAS_MARCAS = ("Prysmian", "Chint", "Gewiss", "Simon", "Jung", "Niessen", "Ledvance", "Philips", "Osram", "Lovato",
+                 "Socomec", "Fluke", "OBO", "Unex", "Aiscan", "Solera", "BTicino", "Delta", "Danfoss", "Mitsubishi",
+                 "Mean Well", "Top Cable")
 PENAL_OUTRA_MARCA = 0.35        # marca conhecida e diferente da pedida
 PESO_MARCA_DESCONHECIDA = 0.9   # ainda não se sabe a marca: não se castiga, mas fica abaixo das certas
 
@@ -196,6 +200,50 @@ def chave_marca(marca: str | None) -> str:
     """"Schneider Electric" -> "schneider", "Phoenix Contact" -> "phoenix" (o 1.º termo identifica a marca)."""
     t = tokens(marca or "")
     return t[0] if t else ""
+
+
+# as marcas do ramo, como termos: se o pedido nomeia uma, as outras marcas descem
+MARCAS_COMUNS = frozenset(chave_marca(m) for m in (*(m for v in MARCAS_POR_AREA.values() for m in v), *OUTRAS_MARCAS))
+
+
+def _distancia(a: str, b: str) -> int:
+    """Letras a mudar, tirar, pôr ou trocar de lugar para ir de a a b (Damerau-Levenshtein, versão simples)."""
+    d = [[i + j if i * j == 0 else 0 for j in range(len(b) + 1)] for i in range(len(a) + 1)]
+    for i in range(1, len(a) + 1):
+        for j in range(1, len(b) + 1):
+            d[i][j] = min(d[i - 1][j] + 1, d[i][j - 1] + 1, d[i - 1][j - 1] + (a[i - 1] != b[j - 1]))
+            if i > 1 and j > 1 and a[i - 1] == b[j - 2] and a[i - 2] == b[j - 1]:
+                d[i][j] = min(d[i][j], d[i - 2][j - 2] + 1)
+    return d[-1][-1]
+
+
+@lru_cache(maxsize=8192)
+def _marca_parecida(termo: str) -> str | None:
+    """A marca do ramo que o termo escreve com um pequeno erro ("telemecanqiue", "shneider"): a mesma primeira letra,
+    e uma letra de diferença (duas nas marcas compridas). Só palavras de 5 letras ou mais: "jung" ou "smc" não. Nas
+    marcas curtas (até 6 letras), a letra a mais, a menos ou trocada de lugar ("fetso"), nunca outra letra: "festa" e
+    "finger" são palavras, não a Festo e a Finder."""
+    if len(termo) < 5 or not termo.isalpha():
+        return None
+    melhor = None
+    for m in sorted(MARCAS_COMUNS):
+        if len(m) < 5 or m[0] != termo[0] or abs(len(m) - len(termo)) > 2:
+            continue
+        if len(m) <= 6 and len(m) == len(termo) and sorted(m) != sorted(termo):
+            continue
+        d = _distancia(termo, m)
+        if d <= (2 if len(m) >= 9 else 1) and (melhor is None or d < melhor[0]):
+            melhor = (d, m)
+    return melhor[1] if melhor else None
+
+
+def marca_reconhecida(termo: str, marcas: Iterable[str] = MARCAS_COMUNS) -> str | None:
+    """A marca que o termo nomeia (já em termos, ex: "schneider"), com tolerância a pequenos erros nas marcas do ramo; ou
+    None. marcas: as que contam (as do ramo, ou também as que um catálogo já viu)."""
+    if termo in marcas:
+        return termo
+    m = _marca_parecida(termo)
+    return m if m is not None and m in marcas else None
 
 
 def termos_de(nome: str, nome_curto: str = "", marca: str = "", categoria: str = "", referencia: str = "") -> str:

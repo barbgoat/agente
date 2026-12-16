@@ -63,9 +63,12 @@ projetos, fica guardado e não muda a meio de uma pesquisa. Também está em **P
 | Modelo que analisa os resultados | o de reserva (rápido) | o principal | o principal |
 | Raciocínio pedido ao modelo | baixo | médio | alto |
 | Espera pelo modelo principal | não espera | 30 s | 45 s |
+| Resultados sem motor primeiro | sim: aparecem logo, e o motor tem 15 s no total para os atualizar | não | não |
 | Páginas lidas por site | normal | normal | o dobro |
 | Completa o catálogo da loja | depois de responder | depois de responder | antes de responder |
 
+Em LOW, os resultados lidos das páginas sem motor aparecem logo na tabela; se o motor responder dentro de 15 s (no
+total), a resposta dele substitui-os; senão ficam, com o aviso "O motor não respondeu em 15 s (nível LOW)".
 LOW serve para códigos e materiais bem descritos; se a referência não convencer, repita em MEDIUM ou HIGH. Os termos
 de pesquisa e a reserva usam sempre raciocínio baixo. Sem modelo de reserva, os três níveis usam o modelo principal. O
 raciocínio só é pedido ao Claude e ao Gemini. Por cima dos resultados aparecem o nível e o tempo que a pesquisa
@@ -121,18 +124,33 @@ o motor (não esperam por ele); **Tentar agora** acaba a pausa. As perguntas gui
 Resultados por material, em ordem fixa: referência · marca · fornecedor · descrição · preço (com data) ·
 datasheet · página de origem · confiança (exato / provável / a confirmar / opção / alternativa / não encontrado):
 - **exato**: o pedido traz um código e esta é a referência desse código. Uma descrição nunca dá "exato";
-- **provável**: cumpre o pedido tanto quanto a página mostra (a coluna da dúvida diz o que falta confirmar);
-- **a confirmar**: nenhuma medida contradiz o pedido, mas falta confirmar alguma; ou é a única variante do código
-  pedido (`5SY4116` e `5SY4116-7`), com "Pediu 5SY4116, encontrei 5SY4116-7; confirme o sufixo";
+- **provável**: todas as características pedidas conferem (no nome ou na página do produto);
+- **a confirmar**: nenhuma característica contradiz o pedido, mas falta confirmar alguma (a dúvida diz qual); ou o
+  pedido não diz nada que se compare; ou é a única variante do código pedido (`5SY4116` e `5SY4116-7`), com "Pediu
+  5SY4116, encontrei 5SY4116-7; confirme o sufixo";
 - **alternativa**: alguma característica é diferente da pedida, ou não é o código pedido, mesmo que só numa letra
   ("Pediu MNH1H-2-3/8-MS, encontrei MN1H-2-3/8-MS; confirme o código"); a coluna da dúvida diz qual. Guardar uma
   referência com um código diferente do pedido pede confirmação, com os dois códigos.
 
+O nível vem só das características, nunca da semelhança das palavras, que só desempata a ordem. A ordem: primeiro o
+que tem menos características diferentes, depois o que tem menos por confirmar. Comparam-se, em português e em inglês:
+medidas, tensão, AC/DC, PNP/NPN, NO/NC (NA/NF, "normally open"), número de fios ("3 fios", "3-wire"), alcance ("deteção
+4 mm", "Sn 4 mm"), comprimento do cabo ("cabo 2 m", "cable 2 m"), monofásico/trifásico ("single-phase"), marca e gama.
+Uma característica confirmada na página mostra a linha de onde veio: `5 A (na página: «Rated output current 5 A»)`.
+
+Uma gama ("gama SITOP PSU100S", "SIMATIC S7-1200", "série S7-1200") não é uma referência: compara-se como gama
+(PSU100L em vez de PSU100S é diferente). As marcas reconhecem-se com pequenos erros ("Telemecanqiue", "Shneider"),
+com uma lista única (`app/dominio/medidas.py`) que serve para ler o pedido e para as perguntas da marca.
+
 Um código com campos vazios (`DSBC-32- -PPVA-N3`, `...`, `xx`, `□`) é um modelo, nunca uma referência: na pesquisa
 na Web, a página conta como página da série. Sem motor, uma alternativa tem de ser do mesmo tipo de material que o
 pedido, com sinónimos (`app/dominio/tipos.py`): "cilindro de fechadura" não serve para "cilindro pneumático", e um
-número igual ("100") nunca chega. Se não sobrar nenhuma, fica "não encontrado" e segue para a pesquisa na Web, se
-estiver ligada (também quando o motor falhou).
+número igual ("100") nunca chega. Os subtipos são tipos diferentes: um sensor indutivo não serve a quem pede um
+capacitivo, ultrassónico, fotoelétrico ou magnético (também com as abreviaturas das lojas, "DET ULT", "SEN CAP"); um
+sensor que não diz o subtipo aparece, por confirmar. O tipo é o que o pedido nomeia primeiro ("sensor magnético para
+cilindro" é um sensor). Se não sobrar nenhuma, fica "não encontrado" e segue para a pesquisa na Web, se estiver ligada
+(também quando o motor falhou). Com a pesquisa na Web desligada e sem resultado exato nem provável, aparece um aviso (uma
+vez por pesquisa) que diz onde se liga: o botão **Web (Exa)**, na barra de cima.
 
 ### Unidades e grandezas
 
@@ -209,7 +227,8 @@ Quando a base local, os catálogos e as lojas não chegam, o programa pode procu
 [Exa](https://exa.ai) (`app/servicos/pesquisa_web.py`). **Vem desligada.** Para a ligar:
 
 1. guardar a chave na variável de ambiente `EXA_API_KEY` (nunca no `config.json`, e nunca aparece nos registos);
-2. no `config.json`, na secção `"exa"`, pôr `"ativo": true`. Lá estão também os sites (por omissão `festo.com`,
+2. marcar o botão **Web (Exa)** na barra de cima (ou Pesquisa > **Pesquisa na Web (Exa)**). Desmarcado, desliga. Fica
+   guardado no `config.json`, na secção `"exa"` (`"ativo": true` ou `false`). Lá estão também os sites (por omissão `festo.com`,
    `smc.eu`, `siemens.com` e `telemecaniquesensors.com`) e o limite do mês (`"limite_mensal": 1000`).
 
 Quando se procura:
@@ -229,10 +248,15 @@ Como se procura:
   pesquisa e 20 s por pedido; pára na primeira que dê uma referência exata ou provável;
 - a referência tem de estar escrita na página (no nome ou no endereço, e sempre também no texto). Os dados escondidos
   da página (JSON-LD) não contam: nos fabricantes falam às vezes de outro produto. Medidas e fichas técnicas
-  confirmam-se como nas lojas;
+  confirmam-se como nas lojas, mas só na zona do próprio produto: o texto corta-se nos "produtos relacionados",
+  "acessórios", "related products", "clientes também compraram"... Uma página que compara ou lista vários produtos
+  (`?MLFB1=...&MLFB2=...`, `/compare/`) nem se abre: fica opção, só com o link;
 - uma página de série fica **opção**, com "Página da série; escolha o modelo." (o código nunca se monta). Um PDF, uma
   categoria ou uma página que não se leu (só com JavaScript, robots.txt, HTTP 403, certificado) também ficam opção, só
-  com o link e sem referência, e não se podem guardar;
+  com o link e sem referência, e não se podem guardar. Exceção: uma página que não se leu com um código no título
+  (`6EP1333-2BA20 - Siemens SiePortal`) mostra esse código, com "Código no título; página não verificada"; fica opção,
+  acima das alternativas com características diferentes, e guardá-la pede confirmação. O robots.txt e o HTTP 403
+  nunca se contornam;
 - cada linha diz de onde veio, no fornecedor (`Exa · festo.com`), e o **Porquê?** mostra cada pesquisa e cada página.
   Nada entra nas referências validadas sem carregar em **Guardar marcadas**.
 
@@ -373,7 +397,7 @@ scripts\correr_testes.bat ui         # só os que têm "ui" no nome (ver as áre
 scripts\correr_testes.bat -x         # para no primeiro erro (aceita opções do pytest)
 ```
 
-715 testes, todos em `scripts\testes\test_articlab.py`, com os sites e motores falsos que usam. O ficheiro está dividido
+726 testes, todos em `scripts\testes\test_articlab.py`, com os sites e motores falsos que usam. O ficheiro está dividido
 por áreas, e o nome de cada teste começa pela área (`test_<área>__…`), por isso `correr_testes.bat niveis` corre só essa:
 
 | Área | Testa |
@@ -388,6 +412,7 @@ por áreas, e o nome de cada teste começa pela área (`test_<área>__…`), por
 | `motor_pausa`, `opcoes` | Motor sobrecarregado: limites de tempo, dois 503 seguidos, pausa de 5 minutos e "Tentar agora"; opções do catálogo por tipo de material |
 | `codigos`, `tipos`, `questionario` | Códigos-modelo, código diferente do pedido e variantes; o tipo de material sem motor; o que o pedido já diz não se pergunta |
 | `exa` | Pesquisa na Web com uma Exa e sites de fabricantes falsos: quando se chama, pedido vago, línguas, páginas, séries, cache, limite do mês e falhas (nunca chamam a Exa) |
+| `referencia_certa` | A referência certa só pela descrição: zona do produto, nível pelas características, ordem, subtipos, saída/contacto/fios/cabo, gamas, código no título, marcas, LOW sem motor primeiro, Exa desligada (casos reais: sensor Telemecanique e fonte Siemens PSU100S) |
 | `arquitetura`, `dependencias`, `servicos`, `logs` | Camadas e as suas dependências, serviços, registo de erros e métricas |
 
 Usam sites e motores simulados, por isso não gastam créditos nem precisam de rede. Um teste é instável:

@@ -19,12 +19,19 @@ from .regras import code_in_text
 from .texto import codigo_modelo, codigo_no_pedido, norm_ref, sem_acentos
 
 CHAMAR, BOTAO, NAO = "chamar", "botão", "não"
-ARTIGO, SERIE, CATEGORIA, PDF = "artigo", "série", "categoria", "pdf"
+ARTIGO, SERIE, CATEGORIA, PDF, LISTA = "artigo", "série", "categoria", "pdf", "lista"
+CODIGO_NO_TITULO = "Código no título; página não verificada"
 PROCURAR_TAMBEM = "Procurar também na web"
 PESQUISAR_NA_MESMA = "Pesquisar na mesma"
 MENSAGEM_A_CONFIRMAR = ("As lojas só deram resultados a confirmar. Pode procurar também na Web (Exa): gasta até 2 "
                         "pesquisas do limite do mês.")
-DESLIGADA = "A pesquisa na Web (Exa) está desligada: liga-se no config.json, na secção \"exa\"."
+DESLIGADA = "A pesquisa na Web (Exa) está desligada: liga-se no botão Web (Exa), na barra de cima."
+
+
+def sem_resultado_bom(pedido: str) -> str:
+    """O aviso de quando as lojas não deram exato nem provável e a pesquisa na Web está desligada."""
+    return (f"Não há um resultado exato nem provável para \"{pedido}\". A pesquisa na Web (Exa) está desligada: ligue o "
+            "botão Web (Exa), na barra de cima, e pesquise outra vez para procurar também nos sites dos fabricantes.")
 SO_COM_JAVASCRIPT = "o site só mostra o conteúdo com JavaScript"
 TEXTO_MINIMO = 300  # menos texto do que isto: a página só mostra o conteúdo com JavaScript
 SERIE_ESCOLHA = "Página da série; escolha o modelo."
@@ -247,6 +254,53 @@ def referencia_na_pagina(nome: str, texto: str) -> str | None:
         return cod
     soltos = [_no_texto(codigo_no_pedido(w.strip(".,;:()\"'")), texto) for w in nome.split()]
     return max((c for c in soltos if c), key=lambda c: len(norm_ref(c)), default=None)
+
+
+_COMPARAR = re.compile(r"compar|vergleich")
+
+
+def varios_produtos_no_endereco(url: str) -> bool:
+    """O endereço é de uma página com vários produtos: uma comparação ("?MLFB1=6EP1336-1LB00&MLFB2=6EP1333-2BA20",
+    ".../compare/...") ou uma lista de códigos ("?mlfbs=A,B"). Não é a página de nenhum deles."""
+    p, s = _segmentos(url)
+    valores = {v.strip().upper() for k, v in parse_qsl(p.query)
+               if re.sub(r"\d+$", "", k.lower()) in _CHAVES_DE_CODIGO + ("mlfbs", "refs", "skus") and v.strip()}
+    if len(valores) > 1 or any(len([x for x in re.split(r"[,;|]", v) if x.strip()]) > 1 for v in valores):
+        return True
+    return any(_COMPARAR.search(x) for x in s)
+
+
+# os títulos das zonas de uma página que falam de outros produtos (sem acentos, em minúsculas)
+_OUTROS_PRODUTOS = re.compile(
+    r"^(?:produtos?\s+(?:relacionad|semelhant|similar|recomendad|alternativ|compativ|associad|sugerid)\w*|"
+    r"(?:related|similar|recommended|alternative|compatible|associated|suggested|matching)\s+(?:products?|items?|articles?)|"
+    r"acessorios(?:\s+(?:e\s+)?\w+)?|accessories(?:\s+\w+)?|zubehor|clientes\s+(?:que\s+)?(?:tambem|compraram)\b.*|"
+    r"customers\s+(?:also|who)\b.*|you\s+may\s+also\b.*|(?:tambem\s+)?(?:lhe\s+)?pode(?:ra)?\s+(?:tambem\s+)?"
+    r"(?:gostar|interessar)\b.*|vistos?\s+recentemente|recently\s+viewed\b.*|frequently\s+bought\b.*|"
+    r"comprad[oa]s?\s+(?:juntos|em\s+conjunto)|(?:comparar|compare)\s+(?:produtos?|products?)|"
+    r"(?:mais|outros)\s+produtos\b.*|(?:more|other)\s+products\b.*|produits\s+(?:associes|similaires))\W*$")
+
+
+def zona_do_produto(texto: str, referencia: str | None = None) -> str:
+    """Só a parte da página que é do produto: corta no primeiro título de uma zona com outros produtos (relacionados,
+    acessórios, "clientes também compraram"...) que vem depois da linha com a referência (ou do começo). As medidas de
+    outros produtos nunca confirmam as deste."""
+    linhas = (texto or "").splitlines()
+    nref = norm_ref(referencia or "")
+    inicio = next((i for i, ln in enumerate(linhas) if nref and code_in_text(nref, ln)), 0)
+    for i in range(inicio + 1, len(linhas)):
+        ln = " ".join(sem_acentos(linhas[i]).split())
+        if ln and len(ln) <= 60 and _OUTROS_PRODUTOS.match(ln):
+            return "\n".join(linhas[:i])
+    return texto or ""
+
+
+def codigo_no_titulo(titulo: str) -> str | None:
+    """O código escrito no título de uma página que não se conseguiu ler ("6EP1333-2BA20 - Siemens SiePortal"): nunca
+    um modelo com campos por preencher, uma norma ou uma gama, e com pelo menos 5 letras e algarismos."""
+    nome = _NORMA.sub(" ", nome_da_pagina(titulo))
+    cod = codigo_no_pedido(nome)
+    return cod if cod and not codigo_modelo(cod) and len(norm_ref(cod)) >= 5 else None
 
 
 def referencia_no_endereco(url: str, texto: str) -> str | None:
