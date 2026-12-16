@@ -5,12 +5,12 @@
       "search_url": "https://loja.sonepar.pt/pesquisa/?q={q}"
     },
     {
-      "domain": "kaiserkraft.pt",
-      "search_url": ""
+      "domain": "unisgroup.com",
+      "search_url": "https://www.unisgroup.com/pt-pt/"
     },
     {
-      "domain": "unisgroup.com",
-      "search_url": ""
+      "domain": "kaiserkraft.pt",
+      "search_url": "https://www.kaiserkraft.pt/"
     }
   ],
   "motor_padrao": "openai",
