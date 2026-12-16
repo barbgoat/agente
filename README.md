@@ -120,6 +120,33 @@ datasheet · página de origem · confiança (exato / provável / a confirmar / 
   variante do código pedido quando há só uma (`5SY4116` e `5SY4116-7`);
 - **alternativa**: alguma característica é diferente da pedida, ou não é o código pedido; a coluna da dúvida diz qual.
 
+### Unidades e grandezas
+
+Antes de comparar, o pedido e o produto passam para a mesma unidade (`app/dominio/caracteristicas.py`): mm, cm e m;
+bar, MPa, kPa e psi; mA, A e kA; V e kV; W e kW; VA e kVA. Vírgula e ponto decimal valem o mesmo ("1.500" são mil e
+quinhentos). A coluna "encontrado" mostra o valor na unidade do pedido e como estava escrito: `30 mA (escrito 0,03 A)`,
+`145 psi (escrito 10 bar)`. Tolerância: só o ruído das contas, e 2% quando um dos lados está em psi.
+
+Cada grandeza compara-se só consigo mesma, mesmo com a mesma unidade:
+- **Corrente nominal, sensibilidade e poder de corte** nunca se comparam entre si. Com rótulo (In, IΔn, Icu, Icn) vale o
+  rótulo, em qualquer unidade (`Icu 6000 A` é poder de corte de 6 kA). Sem rótulo: mA é sensibilidade só se o pedido ou
+  o produto for um diferencial (fora disso, `fonte 500mA` confere com `0,5 A`); kA é poder de corte; A é corrente.
+  Um `0,03 A` sem rótulo num diferencial fica "Por confirmar" como sensibilidade.
+- **Icu e Icn**: um pedido sem rótulo confere com qualquer um e diz qual; um pedido com Icu e um produto só com Icn (ou
+  o contrário) fica "Por confirmar". Ics e Icw não se comparam.
+- **Descarregadores de sobretensão**: kA não é poder de corte. Imax, Iimp e In comparam-se só com o mesmo rótulo; sem
+  rótulo, "Por confirmar", e a coluna mostra o que o produto indica.
+- **Tensão, isolamento (Ui) e impulso (Uimp)** não se comparam entre si. Up e Uc não se comparam.
+- **Contactores e disjuntores-motor**: a tensão do produto escrita junto a uma potência (`4kW 400V`) nunca dá
+  "Não confere", só "Por confirmar". Uma Ue com rótulo só dá "Não confere" se for a única ou se o pedido passar da maior
+  indicada (`Ue 400V 690V` e pedido de 500 V: "Por confirmar").
+- **Sinais** (`4-20 mA`) são uma designação, não uma corrente. Roscas (G1/4, M12) e secções de cabo (3G2,5) também.
+- Um número sem unidade continua "Por confirmar".
+- **Fontes de alimentação**: com a tensão certa e uma corrente (ou potência) acima da pedida, a medida continua
+  "Não confere" e o resultado continua "alternativa", mas a dúvida diz "Corrente superior ao pedido, pode servir" e
+  aparece antes das outras alternativas. Uma corrente abaixo da pedida não leva a nota. Só nas fontes: num disjuntor,
+  diferencial, fusível ou relé térmico, mais corrente continua a ser só diferente.
+
 ## Funcionalidades
 
 | | |

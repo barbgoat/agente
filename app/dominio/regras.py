@@ -136,6 +136,8 @@ def decidir(codigo: str | None, e_este: bool, variante: bool, n_variantes: int, 
         partes.append(alerta)
     elif c.diferentes:
         partes.append(f"Diferente do pedido: {'; '.join(c.diferentes)}.")
+        if c.pode_servir:  # fonte com a tensão certa e mais corrente: continua alternativa, mas diz-se
+            partes.append(c.pode_servir[0].upper() + c.pode_servir[1:] + ".")
     if c.em_falta and not e_este:
         partes.append(f"Por confirmar: {', '.join(c.em_falta)}.")
     if e_este:
@@ -337,7 +339,9 @@ def postprocess(raw: list[dict], *, pedido: str, quantidade, sources: list[dict]
             "verificado": verificado, "motor": motor,
         })
         com_processo(out[-1], comp, decisao)
-    out.sort(key=lambda r: _ORDEM[r["confianca"]])  # o resultado principal primeiro
+        out[-1]["_pode_servir"] = bool(comp.pode_servir)
+    # o resultado principal primeiro; nas alternativas, primeiro as que podem servir (fonte com mais corrente)
+    out.sort(key=lambda r: (_ORDEM[r["confianca"]], not r.pop("_pode_servir")))
 
     if not out:
         if descartados:
@@ -369,7 +373,9 @@ def rank_candidates(found: list[dict], pedido: str, max_alt: int = 3, rejected: 
     for r in found:
         r["_este"] = bool(codigo) and (r.get("_este", False) or norm_ref(r["referencia"]) == ncod)
         r["_comparacao"] = comparar(pedido, r["descricao"] or "", r.pop("_texto", "") or "", marca=r["marca"])
-    for r in sorted(found, key=lambda r: (not r["_este"], bool(r["_comparacao"].diferentes), -r["_score"])):
+    def diferenca(c: Comparacao) -> int:  # 0 cumpre, 1 diferente mas pode servir (fonte com mais corrente), 2 diferente
+        return 0 if not c.diferentes else 1 if c.pode_servir else 2
+    for r in sorted(found, key=lambda r: (not r["_este"], diferenca(r["_comparacao"]), -r["_score"])):
         n = norm_ref(r["referencia"])
         if n in rejected:
             continue

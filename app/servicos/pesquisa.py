@@ -428,7 +428,10 @@ class Searcher:
             return r["confianca"] == "alternativa" and bool(
                 comparar(res.pedido, r.get("descricao") or "", marca=r.get("marca") or None).diferentes)
         cabeca = achados[:1] + [r for r in achados[1:] if not diferente(r)]
-        res.resultados = cabeca + opcoes + [r for r in achados[1:] if diferente(r)]
+        # das diferentes, primeiro as que podem servir (fonte com a tensão certa e mais corrente)
+        fim = sorted((r for r in achados[1:] if diferente(r)),
+                     key=lambda r: not comparar(res.pedido, r.get("descricao") or "", marca=r.get("marca") or None).pode_servir)
+        res.resultados = cabeca + opcoes + fim
         res.tempo_total_s = round(res.tempo_total_s + time.perf_counter() - t0, 2)
 
     def ler_opcoes(self, linhas: list[dict]) -> list[dict]:
