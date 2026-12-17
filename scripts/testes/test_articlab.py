@@ -54,7 +54,7 @@ from app.dados.catalogo_db import Catalogo, EXISTE, INEXISTENTE
 from app.dados.copias import Copias, em_bom_estado
 from app.dados.projeto_db import PASTA_DADOS, ProjectDB, ProjectStore
 from app.dominio import portas
-from app.dominio.caracteristicas import caracteristicas, comparar, CONFERE, nome_da_medida, NAO_CONFERE, POR_CONFIRMAR
+from app.dominio.caracteristicas import caracteristicas, comparar, CONFERE, nome_da_medida, NAO_CONFERE, pedido_inicial, POR_CONFIRMAR
 from app.dominio.fichas import _linhas, aplicar_ficha, confirmar_na_ficha
 from app.dominio.confirmacao import comparar_preco, confirmar_descricao, confirmar_marca, confirmar_preco
 from app.dominio.dominios_web import domain_allowed, normalize_domain, url_allowed
@@ -88,7 +88,7 @@ from app.servicos.orcamento import parse_line, parse_text, read_file
 from app.servicos.pedidos import build_drafts, items_without_price
 from app.servicos.pesquisa import ItemResult, Searcher
 from app.servicos.projetos import nome_de_pasta, Projetos
-from app.servicos.validacao import can_validate, reject, validate
+from app.servicos.validacao import can_reject, can_validate, reject, validate
 from app.sync.lan import receber_de_novo, sign, SyncService, verify
 from app.ui.familias import (AUTOMACAO, compor, compor_livre, ELETRICO, familia, FAMILIAS, familias_dos_tipos, MARCA,
                              MAX_PESQUISAS, MEDIDAS, PNEUMATICO, REQUISITOS, total)
@@ -5850,9 +5850,10 @@ def test_ui__texto_escrito_comeca_as_perguntas_do_motor(win, monkeypatch):
     assert "A preparar as perguntas…" not in c.bolhas()  # sai quando as perguntas chegam
     c.chips["32 mm"].click()
     c.chips["100 mm"].click()  # a marca já se sabia e a quantidade veio escrita: vai para o resumo
-    assert c.bolhas()[-1] == "Vou pesquisar:\ncilindro pneumático Festo diâmetro 32 mm curso 100 mm\nQuantidade: 10"
+    # o diâmetro e o curso vieram das respostas: ficam depois do separador (o pedido inicial obriga, elas afinam)
+    assert c.bolhas()[-1] == "Vou pesquisar:\ncilindro pneumático Festo · diâmetro 32 mm curso 100 mm\nQuantidade: 10"
     c.b_pesquisar.click()
-    assert enviados == [[{"descricao": "cilindro pneumático Festo diâmetro 32 mm curso 100 mm", "quantidade": 10.0}]]
+    assert enviados == [[{"descricao": "cilindro pneumático Festo · diâmetro 32 mm curso 100 mm", "quantidade": 10.0}]]
     v.input.setText("5SY4116-7")  # um código não precisa de perguntas: pesquisa logo
     v.send()
     assert enviados[-1] == [{"descricao": "5SY4116-7", "quantidade": None}]
@@ -6255,6 +6256,20 @@ def test_exa__referencias_ja_nas_lojas_ou_rejeitadas_nao_se_repetem(store, proje
     res = sem_resposta("racor cotovelo 10mm")
     com_exa(store, project, [[FESTO_PT], []])._na_web(res)
     assert "QSL-10H" not in [r["referencia"] for r in res.resultados]
+
+
+def test_exa__pagina_sem_referencia_rejeita_se_pelo_link(store, project, chave_exa):
+    """Uma opção sem código (página que não se leu) também se rejeita: fica marcada pelo link e não volta."""
+    url = "https://www.festo.com/pt/pt/a/999999"
+    res = sem_resposta("racor cotovelo 10mm")
+    com_exa(store, project, [[url], []])._na_web(res)
+    [r] = res.resultados
+    assert not can_validate(r) and can_reject(r)
+    reject(store.db(project.id), r)
+    res = sem_resposta("racor cotovelo 10mm")
+    com_exa(store, project, [[url], []])._na_web(res)
+    assert url not in [x.get("link") for x in res.resultados]
+    assert any("rejeitada neste projeto" in x for x in res.processo["exa"])
 
 
 def test_exa__ficha_tecnica_do_fabricante_confirma_medidas(store, project, chave_exa):
@@ -6755,7 +6770,8 @@ def test_questionario__o_motor_pergunta_o_que_o_pedido_diz_e_nao_se_pergunta():
     assert [p.chave for p in g.perguntas] == ["Norma"]
     g.responder(["ISO 15552"])
     g.responder([], "1")
-    assert g.atual().pesquisas == ["cilindro pneumático Festo diâmetro 32 curso 100 ISO 15552"]
+    # a norma veio de uma resposta: fica depois do separador (só afina; o pedido inicial é que obriga)
+    assert g.atual().pesquisas == ["cilindro pneumático Festo diâmetro 32 curso 100 · ISO 15552"]
     # o material do motor já com a marca: não se repete
     g = GuiaoMotor("cilindro Festo")
     g.receber(ler_questionario({"material": "cilindro pneumático Festo", "sabido": [{"nome": "Marca", "valor": "Festo"}],
@@ -7396,6 +7412,45 @@ def test_referencia_certa__mesmo_diametro_noutra_familia_e_outra_rosca():
     assert comparar("racor rosca 3/8", "Racor 3/8 NPT").diferentes != ()
 
 
+@pytest.mark.parametrize("pedido, versoes_pedidas", [
+    ("caixa para raspberry pi 5", {"pi": {5}}), ("cabo cat 6 utp", {"cat": {6}}), ("capa iPhone 15", {"iphone": {15}}),
+    ("cilindro 32x100", {}), ("disjuntor 16A 2 polos", {}), ("sensor M12 PNP", {}), ("caixa ip 65", {}),
+    ("tubo de 8 mm", {}), ("contactor 9A 24V DC", {})])
+def test_referencia_certa__versao_e_um_nome_com_numero_sem_unidade(pedido, versoes_pedidas):
+    """Regra 19: uma palavra seguida de um número pequeno sem unidade é uma versão ("pi 5"); com unidade, medida ou
+    "x" não é."""
+    from app.dominio.caracteristicas import versoes
+    assert versoes(pedido) == versoes_pedidas
+
+
+def test_referencia_certa__outra_versao_e_outro_modelo():
+    """Regra 19: o mesmo nome com outro número é outro modelo, também colado ("RPI4", "Pi3A+"): diferente. Um produto
+    que diz também a versão pedida ("Pi 4 e Pi 5") serve."""
+    from app.dominio.caracteristicas import outra_versao
+    pedido = "caixa para raspberry pi 5 Plástico ABS Com dissipadores"
+    assert outra_versao(pedido, "RPI4 Case Red/White | Caja") == "Pi 4 em vez de Pi 5"
+    assert outra_versao(pedido, "Pi3A+ Case | Caja oficial") == "Pi 3 em vez de Pi 5"
+    for nome in ("Pi 5 Case (B/G)", "ZP-0095 | Caja para Raspberry Pi 5", "Caixa compatível Pi 4 e Pi 5",
+                 "K-0532 | Caja con ventilador"):
+        assert outra_versao(pedido, nome) is None, nome
+    c = comparar(pedido, "RPI4 Case Red/White")
+    assert "Pi 4 em vez de Pi 5" in c.diferentes and ("versão", "Pi 5", "Pi 4", NAO_CONFERE) in c.medidas
+
+
+def test_referencia_certa__outra_versao_pelo_titulo_nao_aparece_na_web(store, project, chave_exa, tmp_path):
+    """Regra 19: uma página que não se lê (como as da RS, HTTP 403), cujo título já diz outra versão, nem como opção
+    aparece; fica no Porquê? e num aviso."""
+    s = com_exa_titulos(store, project, [("https://fabricante3.com/produto/rpi4", "RPI4 Case Red/White | Caja"),
+                                         ("https://fabricante3.com/produto/zp0095", "ZP-0095 | Caja para Raspberry Pi 5")],
+                        tmp=tmp_path)
+    res = sem_resposta("caixa para raspberry pi 5")
+    s._na_web(res)
+    links = [r["link"] for r in res.resultados]
+    assert "https://fabricante3.com/produto/zp0095" in links and "https://fabricante3.com/produto/rpi4" not in links
+    assert any("outro modelo pelo título (Pi 4 em vez de Pi 5)" in x for x in res.processo["exa"])
+    assert any("1 página(s) de outro modelo" in a for a in res.avisos)
+
+
 def test_referencia_certa__erros_so_nas_marcas_com_6_letras_ou_mais():
     """Regra 13: nas marcas curtas um erro de uma letra dá outra palavra: só se aceitam erros a partir de 6 letras."""
     from app.dominio.caracteristicas import marcas_em
@@ -7630,6 +7685,60 @@ def test_avaliacao__menu_da_tabela_juntar_depois_de_guardar(win, tmp_path):
     m2 = QMenu()
     v.t_main._preencher_menu(m2, not_found("tubo pneumático 12 mm"))
     assert "Juntar à avaliação" not in [a.text() for a in m2.actions()]
+
+
+def test_avaliacao__linha_sem_referencia_guarda_se_escrevendo_o_codigo(win, tmp_path):
+    """Página que não deu o código (ex.: RS com 403): "Guardar, escrevendo a referência..." põe na linha o código que o
+    utilizador viu, guarda-a e deixa juntá-la à avaliação. O programa nunca o inventa: sem texto, não guarda."""
+    from PySide6.QtWidgets import QMenu
+    v = win.vista()
+    v.casos_avaliacao = tmp_path / "avaliacao.csv"
+    r = {**not_found("caixa para raspberry pi 5"), "referencia": "", "confianca": OPCAO, "origem": "exa",
+         "link": "https://pt.rs-online.com/web/p/caixas/2192560"}
+    v.t_main.add_results([r])
+    m = QMenu()
+    v.t_main._preencher_menu(m, r)
+    textos = [a.text() for a in m.actions()]
+    assert "Guardar esta referência" not in textos and "Rejeitar (não voltar a sugerir)" in textos
+    v.t_main.pedir_referencia = lambda _r: "   "
+    next(a for a in m.actions() if a.text().startswith("Guardar, escrevendo")).trigger()
+    assert r["referencia"] == "" and not r["_estado"]
+    v.t_main.pedir_referencia = lambda _r: "Pi 5 Case (B/G)"
+    next(a for a in m.actions() if a.text().startswith("Guardar, escrevendo")).trigger()
+    assert (r["referencia"], r["_estado"], r["escrita_a_mao"]) == ("Pi 5 Case (B/G)", "validado", True)
+    assert "Pi 5 Case (B/G)" in [x["referencia"] for x in v.db.references()]
+    m2 = QMenu()
+    v.t_main._preencher_menu(m2, r)
+    next(a for a in m2.actions() if a.text() == "Juntar à avaliação").trigger()
+    assert [c.certas for c in av.ler_casos(v.casos_avaliacao)] == [["Pi 5 Case (B/G)"]]
+
+
+def test_questionario__respostas_vao_depois_do_pedido_inicial():
+    """O que a pessoa escreveu é o pedido inicial; as respostas às perguntas vão depois do separador (só afinam). Sem
+    pedido escrito (começou pelas perguntas), as respostas são o pedido."""
+    g = GuiaoMotor("caixa para raspberry pi 5")
+    g.receber(ler_questionario({"material": "caixa para raspberry pi 5", "perguntas": [
+        {"nome": "Material", "pergunta": "De que material?", "opcoes": ["Plástico ABS", "Alumínio"]}]}))
+    g.responder(["Plástico ABS"])
+    g.responder([], "1")
+    [p] = g.atual().pesquisas
+    assert p == "caixa para raspberry pi 5 · Plástico ABS" and pedido_inicial(p) == "caixa para raspberry pi 5"
+    assert pedido_inicial("disjuntor 1P 16A") == "disjuntor 1P 16A"
+    assert "·" not in simplify_query(p)  # as lojas não recebem o separador
+
+
+def test_referencia_certa__pedido_inicial_pesa_mais_que_as_respostas():
+    """Falta uma palavra do pedido inicial a um produto e uma das respostas a outro: o que tem o pedido inicial vem
+    primeiro, mesmo com menos semelhança. Sem respostas, nada muda: cada falta conta igual."""
+    pedido = "caixa raspberry · dissipadores"
+    def cands():  # rank_candidates tira os campos internos: novos de cada vez
+        return [candidate(pedido, None, "CX-1", None, "f", "Caixa com dissipadores", "https://x/1", score=0.95),
+                candidate(pedido, None, "CX-2", None, "f", "Caixa raspberry preta", "https://x/2", score=0.6)]
+    assert [r["referencia"] for r in rank_candidates(cands(), pedido)] == ["CX-2", "CX-1"]
+    c = comparar(pedido, "Caixa com dissipadores")
+    assert c.obrigatorias == ("raspberry",) and set(c.em_falta) == {"raspberry"}
+    assert comparar(pedido, "Caixa raspberry preta").obrigatorias == ()
+    assert comparar("caixa raspberry dissipadores", "Caixa raspberry preta").obrigatorias == ("dissipadores",)
 
 
 # ====================================================================================================================

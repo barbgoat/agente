@@ -3,11 +3,11 @@ from __future__ import annotations
 
 from PySide6.QtCore import Qt, QUrl, Signal
 from PySide6.QtGui import QAction, QColor, QDesktopServices, QGuiApplication
-from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMenu,
+from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QHBoxLayout, QHeaderView, QLabel, QInputDialog, QLineEdit, QMenu,
                                QPushButton, QSizePolicy, QStackedWidget, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
 
 from ..dominio.modelos import A_CONFIRMAR, NAO_ENCONTRADO, OPCAO, ORDEM_CONFIANCAS
-from ..servicos.validacao import can_validate
+from ..servicos.validacao import can_reject, can_validate, escrever_referencia, pode_escrever_referencia
 from .theme import ACCENT, ACCENT_HOVER, DANGER, MUTED, OK, VIOLET, WARN, icon
 
 # ordem fixa do output
@@ -98,6 +98,7 @@ class ResultsTable(QWidget):
         self.on_ler = None        # lê na loja a referência das opções que ainda não a têm
         self.on_avaliar = None    # junta a linha aos casos da avaliação (menu: "Juntar à avaliação")
         self.on_processo = None   # mostra como se chegou a uma linha (o que se entendeu, onde se procurou, cada medida)
+        self.pedir_referencia = self._pedir_referencia  # nos testes, substitui-se a caixa de texto
         self.engine_name = None   # motor -> nome legível (ex: "openai" -> "OpenRouter")
 
     # ------------------------------------------------------------------ dados
@@ -228,6 +229,17 @@ class ResultsTable(QWidget):
             chk.setIcon(icon("check", OK) if ok else icon("x", DANGER))
             chk.setToolTip("Guardada na base de dados" if ok else "Rejeitada")
 
+    def _pedir_referencia(self, r: dict) -> str | None:
+        texto, ok = QInputDialog.getText(self, "Guardar referência", "Referência vista na página (ex.: a do fabricante):")
+        return texto if ok else None
+
+    def _guardar_escrita(self, r: dict) -> None:
+        """Linha sem referência: o utilizador escreve o código que viu na página, e guarda-se como as outras."""
+        if escrever_referencia(r, self.pedir_referencia(r) or ""):
+            self.atualizar([r])
+            if self.on_validate:
+                self.on_validate([r])
+
     def mark(self, r: dict, estado: str) -> None:
         r["_estado"] = estado
         self._paint(self.rows.index(r))
@@ -305,7 +317,12 @@ class ResultsTable(QWidget):
             v.setToolTip("Junta este pedido e esta referência aos casos da avaliação da pesquisa (avaliacao.csv)")
             v.triggered.connect(lambda: self.on_avaliar(r))
             m.addAction(v)
-        if can_validate(r) and not r.get("_estado"):
+        if pode_escrever_referencia(r) and not r.get("_estado"):
+            e = QAction(icon("check", OK), "Guardar, escrevendo a referência...", m)
+            e.setToolTip("A página não deu o código: escreva o que viu nela (ex.: a referência do fabricante)")
+            e.triggered.connect(lambda: self._guardar_escrita(r))
+            m.addAction(e)
+        if can_reject(r) and not r.get("_estado"):
             b = QAction(icon("x", DANGER), "Rejeitar (não voltar a sugerir)", m)
             b.triggered.connect(lambda: self.on_reject and self.on_reject([r]))
             m.addAction(b)

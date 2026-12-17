@@ -439,8 +439,9 @@ def rank_candidates(found: list[dict], pedido: str, max_alt: int = 3, rejected: 
         r["_pagina"] = texto
     def diferenca(c: Comparacao) -> tuple:
         """Menos características diferentes primeiro; com as mesmas, as que podem servir (fonte com mais corrente) e as
-        que têm menos por confirmar. A semelhança das palavras só desempata."""
-        return len(c.diferentes), bool(c.diferentes) and not c.pode_servir, len(c.em_falta)
+        que têm menos por confirmar, primeiro do pedido inicial (as respostas às perguntas só afinam). A semelhança das
+        palavras só desempata."""
+        return len(c.diferentes), bool(c.diferentes) and not c.pode_servir, len(c.obrigatorias), len(c.em_falta)
     for r in sorted(found, key=lambda r: (not r["_este"], diferenca(r["_comparacao"]), -r["_score"])):
         n = norm_ref(r["referencia"])
         pagina = r.pop("_pagina", "")

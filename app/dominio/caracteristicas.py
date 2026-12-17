@@ -207,9 +207,22 @@ class Comparacao:
     # informa: não muda a confiança
     nota: str = ""
 
+    # o que falta do pedido inicial (o que a pessoa escreveu): pesa mais do que o que falta das respostas às perguntas
+    obrigatorias: tuple[str, ...] = ()
+
     @property
     def cumpre(self) -> bool:
         return not self.diferentes and not self.em_falta
+
+
+# Entre o pedido inicial e as respostas às perguntas ("caixa para raspberry pi 5 · Plástico ABS Com dissipadores"):
+# o pedido inicial é obrigatório; as respostas só afinam (ordenam e ficam por confirmar).
+SEP_AFINAR = " · "
+
+
+def pedido_inicial(pedido: str) -> str:
+    """O que a pessoa escreveu, sem as respostas às perguntas."""
+    return (pedido or "").split(SEP_AFINAR.strip())[0].strip()
 
 
 def _num(s: str) -> float:
@@ -851,6 +864,36 @@ def o_que_distingue(pedido: str, produtos: list[tuple[str, str | None]]) -> list
     return out[:4]
 
 
+# ---------------------------------------------------------------- versões: "Raspberry Pi 5", "cat 6", "série 3"
+# uma palavra seguida de um número pequeno sem unidade é uma versão; o mesmo nome com outro número é outro modelo
+_VERSAO_PEDIDO = re.compile(r"(?<![\w.,/-])([a-z]{2,})\s?-?(\d{1,2})(?![\d.,/x×]|\s?(?:mm2?|cm|m|v|vac|vdc|a|ma|w|kw|kva|"
+                            r"bar|p|x|vias|polos?|fios|pol|hz|kg|g|l|mts?|metros?|un|unid|pcs|pecas?|%|\"|°)\b)")
+_NAO_SAO_NOMES = frozenset(("de", "do", "da", "dos", "das", "com", "para", "em", "por", "ate", "no", "na", "os", "as",
+                            "um", "uma", "ip", "ik", "pg", "ref", "qtd", "x"))
+
+
+def versoes(texto: str) -> dict[str, set[int]]:
+    """As versões que um texto pede: {"pi": {5}} em "caixa para raspberry pi 5"."""
+    out: dict[str, set[int]] = {}
+    for m in _VERSAO_PEDIDO.finditer(" ".join(sem_acentos(texto or "").lower().split())):
+        if m[1] not in _NAO_SAO_NOMES and m[1] not in _UNIDADES and not _CLASSE_OU_UNIDADE.fullmatch(m[1]):
+            out.setdefault(m[1], set()).add(int(m[2]))
+    return out
+
+
+def outra_versao(pedido: str, nome: str) -> str | None:
+    """O nome do produto diz o mesmo nome com outro número ("RPI4 Case", "Pi3A+ Case" para "raspberry pi 5"): "Pi 4 em
+    vez de Pi 5". Também colado ("rpi4"). None se não diz versão nenhuma, ou se diz a pedida."""
+    t = " ".join(sem_acentos(nome or "").lower().split())
+    for w, quer in versoes(pedido).items():
+        tem = {int(n) for n in re.findall(rf"(?<![a-z0-9])[a-z]*{re.escape(w)}\s?-?(\d{{1,2}})(?!\d)", t)}
+        if tem and not tem & quer:
+            nome_v = w.title() if len(w) > 2 else w.capitalize()
+            return (f"{nome_v} {' e '.join(str(n) for n in sorted(tem))} em vez de "
+                    f"{nome_v} {' e '.join(str(n) for n in sorted(quer))}")
+    return None
+
+
 def comparar(pedido: str, produto: str, pagina: str = "", marca: str | None = None,
              marcas: Collection[str] = MARCAS_COMUNS, pagina_do_produto: bool = False) -> Comparacao:
     """produto: o nome e a descrição dele. pagina: mais texto onde se pode confirmar o que o nome não diz (a ficha do
@@ -991,6 +1034,9 @@ def comparar(pedido: str, produto: str, pagina: str = "", marca: str | None = No
                 faltam.append(f"{escrita} (será {ops[0]}?)" if ops else escrita)
                 medidas.append(("característica", escrita, "", POR_CONFIRMAR))
         em_falta.extend(faltam)
+    if versao := outra_versao(pedido, produto):  # "RPI4 Case" para "raspberry pi 5": outro modelo
+        diferentes.append(versao)
+        medidas.append(("versão", versao.split(" em vez de ")[1], versao.split(" em vez de ")[0], NAO_CONFERE))
     if outra := _outra_coisa(pedido, produto):
         diferentes.append(outra)
         medidas.append(("o que é", o_que_se_pede(pedido) or pedido, outra, NAO_CONFERE))
@@ -1005,7 +1051,12 @@ def comparar(pedido: str, produto: str, pagina: str = "", marca: str | None = No
         if len(bobina) == 1:
             nota = nota_bobina([m[1] for m in medidas if m[0] == nome_da_medida("V") and m[3] == CONFERE],
                                next(iter(bobina)))
-    return Comparacao(tuple(diferentes), tuple(em_falta), tuple(medidas), pode_servir, nota)
+    inicial = pedido_inicial(pedido)
+    if inicial != pedido.strip():  # com respostas: o que obriga é só o que falta do pedido inicial
+        obrigatorias = comparar(inicial, produto, pagina, marca, marcas, pagina_do_produto).em_falta
+    else:
+        obrigatorias = tuple(em_falta)
+    return Comparacao(tuple(diferentes), tuple(em_falta), tuple(medidas), pode_servir, nota, tuple(obrigatorias))
 
 
 def _codigos_curtos(texto: str) -> dict[str, str]:

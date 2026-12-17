@@ -301,7 +301,7 @@ _STOP = {"de", "do", "da", "dos", "das", "para", "com", "o", "a", "os", "as", "e
 def simplify_query(text: str) -> str:
     """Pedido escrito "como se fala" -> termos curtos como as lojas escrevem (sem motor).
     Ex: "disjuntor de um polo de 16 amperes curva C" -> "disjuntor 1P 16A curva C"."""
-    t = " " + " ".join(text.split()) + " "
+    t = " " + " ".join(text.replace("·", " ").split()) + " "  # o separador das respostas (pedido inicial · respostas)
     # números por extenso antes de uma unidade: "um polo", "dezasseis amperes", "vinte e quatro volts", "dois e meio
     # milímetros quadrados". Sem unidade não se mexe ("um disjuntor")
     unidades = "|".join(p for p, _ in _UNITS)

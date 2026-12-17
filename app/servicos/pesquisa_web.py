@@ -22,6 +22,7 @@ from ..dominio.descoberta_web import (CATEGORIA, CODIGO_NO_TITULO, LISTA, MAX_VA
                                       VARIANTE_NAO_LIDA, chave_da_pesquisa, escolher_variantes,
                                       codigo_no_titulo, contador_texto,
                                       em_ingles, ordenar_links, sem_lingua)
+from ..dominio.caracteristicas import outra_versao
 from ..dominio.dominios_web import host_of, matching_domain, url_allowed
 from ..dominio.modelos import OPCAO, LinkWeb, PaginaFabricante, Site
 from ..dominio.portas import Definicoes, ErroDescoberta, Ligacoes
@@ -77,6 +78,7 @@ class ResultadoWeb:
     processo: list[str] = field(default_factory=list)   # o que se fez, para "Como se chegou a este resultado"
     pesquisas: int = 0                                   # pesquisas feitas à Exa (que contam para o limite)
     contador: str = ""                                   # "Exa: X de 1000 este mês, neste computador."
+    escondidas: int = 0                                  # páginas de outro modelo pelo título (não se mostram)
 
 
 class PesquisaWeb:
@@ -198,6 +200,9 @@ class PesquisaWeb:
             quais = "; ".join(f"{s}: {m}" for s, m in nao_lidas[:3]) + ("; ..." if len(nao_lidas) > 3 else "")
             out.avisos.append(f"Exa: {len(nao_lidas)} página(s) não se leram. {quais[0].upper() + quais[1:]}. Ficam na "
                               "tabela só com o link.")
+        if out.escondidas:
+            out.avisos.append(f"Exa: {out.escondidas} página(s) de outro modelo pelo título (ex.: outra versão) não se "
+                              "mostram; estão no Porquê?.")
         if feitas and not out.linhas and not out.opcoes:
             out.avisos.append("Exa: não encontrou nos sites da lista páginas que sirvam para este pedido.")
 
@@ -336,6 +341,14 @@ class PesquisaWeb:
                 "motor": None, "duvida": duvida, "porque": f"Opção: {porque}"})
 
         nome = pag.nome or link.titulo
+        if norm_ref(link.url) in rejeitadas:  # rejeitada pelo link (não tinha referência)
+            out.processo.append(f"{link.url}: rejeitada neste projeto.")
+            return None
+        # o título já diz outro modelo ("RPI4 Case" para "raspberry pi 5"): nem como opção
+        if versao := outra_versao(pedido, f"{link.titulo} {pag.nome}"):
+            out.processo.append(f"{link.url}: outro modelo pelo título ({versao}); não se mostra.")
+            out.escondidas += 1
+            return None
         if pag.erro:
             nao_lidas.append((site, pag.erro))
             out.processo.append(f"{link.url}: não se leu, {pag.erro}.")

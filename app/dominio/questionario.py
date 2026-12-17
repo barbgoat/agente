@@ -14,7 +14,7 @@ import re
 from dataclasses import dataclass, field
 from itertools import product
 
-from .caracteristicas import corrigir, marcas_em
+from .caracteristicas import SEP_AFINAR, corrigir, marcas_em
 from .texto import sem_acentos
 
 NAO_SEI, OUTRO = "Não sei", "Outro"
@@ -201,13 +201,24 @@ def _com_prefixo(prefixo: str, valor: str) -> str:
     return f"{prefixo} {valor}"
 
 
-def compor(material: str, partes: list[tuple[str, list[str]]]) -> list[str]:
+def compor(material: str, partes: list[tuple[str, list[str]]], afinar: list[tuple[str, list[str]]] = ()) -> list[str]:
     """Os textos a pesquisar: o material e, pela ordem, cada característica com o seu nome. Várias opções numa
-    característica dão várias pesquisas. partes: [(prefixo, [valores])]."""
+    característica dão várias pesquisas. partes: [(prefixo, [valores])]. afinar: as respostas às perguntas, que vão
+    depois de SEP_AFINAR (o pedido inicial obriga; as respostas só afinam)."""
     no_material = f" {_sem(material)} "
-    listas = [[_com_prefixo(pre, v) for v in vals] for pre, vals in partes
-              if vals and not all(f" {_sem(v)} " in no_material for v in vals)]  # o material já o diz: não se repete
-    return [" ".join([material, *combo]).strip() for combo in product(*listas)] if material or listas else []
+
+    def listas(ps):
+        return [[_com_prefixo(pre, v) for v in vals] for pre, vals in ps
+                if vals and not all(f" {_sem(v)} " in no_material for v in vals)]  # o material já o diz: não se repete
+    base, mais = listas(partes), listas(afinar)
+    if not material and not base and not mais:
+        return []
+    out = []
+    for combo in product(*base, *mais):
+        inicio = " ".join([material, *combo[:len(base)]]).strip()
+        resto = " ".join(combo[len(base):]).strip()
+        out.append(f"{inicio}{SEP_AFINAR}{resto}" if resto and inicio else inicio or resto)
+    return out
 
 
 def pesquisa_unica(pesquisas: list[str]) -> str:
@@ -299,8 +310,10 @@ class GuiaoMotor:
         if "quantidade" not in self.respondidas:
             return pergunta_da_quantidade()
         partes = [(pre, [v]) for _n, pre, v in self.sabido]
-        partes += [(p.prefixo, self.respostas.get(p.chave) or []) for p in self.perguntas]
-        return Resumo(compor(self.material or self.texto, partes), self.quantidade)
+        respostas = [(p.prefixo, self.respostas.get(p.chave) or []) for p in self.perguntas]
+        if not self.texto:  # começou pelas perguntas: as respostas são o pedido
+            partes, respostas = partes + respostas, []
+        return Resumo(compor(self.material or self.texto, partes, respostas), self.quantidade)
 
     def responder(self, valores: list[str], outro: str = "") -> None:
         p = self.atual()

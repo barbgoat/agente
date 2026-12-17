@@ -28,7 +28,7 @@ from ..servicos.questionario import perguntar
 from ..servicos.pausa_motor import AVISO as AVISO_PAUSA, PAUSA
 from ..dominio.questionario import pesquisa_unica
 from ..dominio.texto import codigo_no_pedido, norm_ref
-from ..servicos.validacao import can_validate, reject, validate
+from ..servicos.validacao import can_reject, can_validate, reject, validate
 from .nivel import SeletorNivel
 from .conversa import PainelConversa
 from .processo import ProcessoDialog
@@ -295,7 +295,7 @@ class ProjectView(QWidget):
         n = sum(len(t.checked()) for t in tabelas)
         self.b_val.setEnabled(n > 0)
         self.b_val.setText(f" Guardar marcadas ({n})" if n else " Guardar marcadas")
-        self.b_rej.setEnabled(any(not r.get("_estado") and can_validate(r) for t in tabelas for r in t.selected()))
+        self.b_rej.setEnabled(any(not r.get("_estado") and can_reject(r) for t in tabelas for r in t.selected()))
         self.b_porque.setEnabled(sum(len(t.selected()) for t in tabelas) == 1)
         self.barra_acoes.setVisible(any(t.rows for t in tabelas))
 
@@ -893,7 +893,7 @@ class ProjectView(QWidget):
 
     def reject_selected(self) -> None:
         for t in (self.t_main, self.t_cmp):
-            rows = [r for r in t.selected() if not r.get("_estado") and can_validate(r)]
+            rows = [r for r in t.selected() if not r.get("_estado") and can_reject(r)]
             self._reject(t, rows)
 
     def clear_results(self) -> None:
