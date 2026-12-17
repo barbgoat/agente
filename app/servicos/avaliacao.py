@@ -5,7 +5,8 @@ preços). Colunas: pedido, referencia_certa (várias separadas por ";", ou "nenh
 Os casos reservados não servem para afinar as regras: no relatório só contam em percentagem, sem mostrar os pedidos.
 
 Para cada caso conta-se: a certa em 1.º, a certa nas 5 primeiras, não encontrou, e "errado com confiança" (um
-"provável" ou "exato" que não é a referência certa), que tem de ser 0. Num caso "nenhuma" (não há produto que sirva),
+"provável" ou "exato" que não é a referência certa), que tem de ser 0. A certa em 1.º separa-se em "verificada" (lida
+na página) e "página não verificada" (o código só no título de uma página que não se leu: fica opção, e bem). Num caso "nenhuma" (não há produto que sirva),
 qualquer "provável" ou "exato" é erro. Os erros dizem a causa: não encontrou, ordem, nível ou leitura da página.
 
 Só biblioteca padrão: o script scripts/avaliar.py faz as pesquisas e dá os resultados a avaliar().
@@ -47,6 +48,7 @@ class Avaliado:
     posicao: int | None         # a posição da certa nos resultados (1 = a primeira), ou None
     errado_com_confianca: bool
     causa: str | None           # None: está certo
+    verificada: bool = True     # a linha da certa foi lida na página (False: só o código no título)
 
     @property
     def certo(self) -> bool:
@@ -67,14 +69,16 @@ class Relatorio:
             if c.causa:
                 causas[c.causa] = causas.get(c.causa, 0) + 1
         return {"casos": len(cs), "primeiro": sum(c.posicao == 1 for c in cs),
+                "primeiro_verificada": sum(c.posicao == 1 and c.verificada for c in cs),
+                "primeiro_nao_verificada": sum(c.posicao == 1 and not c.verificada for c in cs),
                 "top5": sum(c.posicao is not None and c.posicao <= TOP for c in cs),
                 "nao_encontrou": sum(c.causa == NAO_ENCONTROU for c in cs),
                 "errado_com_confianca": sum(c.errado_com_confianca for c in cs), "causas": causas}
 
     def estado(self) -> dict:
         """Para guardar (ultima.json) e comparar com a avaliação seguinte."""
-        return {c.pedido: {"posicao": c.posicao, "errado_com_confianca": c.errado_com_confianca, "causa": c.causa}
-                for c in self.casos}
+        return {c.pedido: {"posicao": c.posicao, "errado_com_confianca": c.errado_com_confianca, "causa": c.causa,
+                           "verificada": c.verificada} for c in self.casos}
 
 
 def norm(ref: str) -> str:
@@ -136,18 +140,19 @@ def avaliar_caso(caso: Caso, resultados: list[dict]) -> Avaliado:
     errado = any(r.get("confianca") in COM_CONFIANCA and norm(r["referencia"]) not in certas for r in com_ref)
     if not certas:  # "nenhuma": só se erra dando confiança a alguma
         return Avaliado(caso.pedido, caso.reservado, None, errado, NIVEL if errado else None)
+    verificada = posicao is None or com_ref[posicao - 1].get("verificado") is not False
     if posicao is None:
         pagina_certa = any(norm(r.get("referencia") or "") not in certas
                            and any(c in norm(r.get("link") or "") or c in norm(r.get("descricao") or "")
                                    for c in certas) for r in linhas)
         causa = LEITURA if pagina_certa else NAO_ENCONTROU
-    elif errado or (posicao == 1 and com_ref[0].get("confianca") in ("alternativa", "opção")):
-        causa = NIVEL
+    elif errado or (posicao == 1 and verificada and com_ref[0].get("confianca") in ("alternativa", "opção")):
+        causa = NIVEL  # (uma página que não se leu fica opção, e bem: não é erro de nível)
     elif posicao > 1:
         causa = ORDEM
     else:
         causa = None
-    return Avaliado(caso.pedido, caso.reservado, posicao, errado, causa)
+    return Avaliado(caso.pedido, caso.reservado, posicao, errado, causa, verificada)
 
 
 def avaliar(casos: list[Caso], pesquisar: Callable[[str], list[dict]],
@@ -168,7 +173,7 @@ def avaliar(casos: list[Caso], pesquisar: Callable[[str], list[dict]],
 def _pontos(e: dict) -> int:
     """Quanto melhor, mais: certo > a certa em 1.º com outro erro > no top 5 > mais abaixo > não está."""
     if e.get("causa") is None:
-        return 100 if not e.get("errado_com_confianca") else 50
+        return (100 if e.get("verificada", True) else 80) if not e.get("errado_com_confianca") else 50
     p = e.get("posicao")
     base = 60 if p == 1 else 40 - min(p, 20) if p else 0
     return base - (30 if e.get("errado_com_confianca") else 0)
@@ -208,6 +213,9 @@ def texto(rel: Relatorio, anterior: dict | None = None) -> str:
     c = rel.contas()
     linhas = [f"Casos: {c['casos']}",
               f"  certa em 1.º: {c['primeiro']} ({_pct(c['primeiro'], c['casos'])})",
+              f"    certa e verificada: {c['primeiro_verificada']} ({_pct(c['primeiro_verificada'], c['casos'])})",
+              f"    encontrada, página não verificada: {c['primeiro_nao_verificada']} "
+              f"({_pct(c['primeiro_nao_verificada'], c['casos'])})",
               f"  certa nas {TOP} primeiras: {c['top5']} ({_pct(c['top5'], c['casos'])})",
               f"  não encontrou: {c['nao_encontrou']}",
               f"  errado com confiança: {c['errado_com_confianca']}" + ("" if not c["errado_com_confianca"]
@@ -221,7 +229,8 @@ def texto(rel: Relatorio, anterior: dict | None = None) -> str:
                           + ("; errado com confiança" if a.errado_com_confianca else "") + ")")
     r = rel.contas(reservados=True)
     if r["casos"]:
-        linhas.append(f"Reservados: {r['casos']} casos; certa em 1.º {_pct(r['primeiro'], r['casos'])}, nas {TOP} "
+        linhas.append(f"Reservados: {r['casos']} casos; certa em 1.º {_pct(r['primeiro'], r['casos'])} (verificada "
+                      f"{_pct(r['primeiro_verificada'], r['casos'])}), nas {TOP} "
                       f"primeiras {_pct(r['top5'], r['casos'])}, errado com confiança "
                       f"{_pct(r['errado_com_confianca'], r['casos'])}")
     if anterior is not None:

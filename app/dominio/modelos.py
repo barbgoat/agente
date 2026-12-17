@@ -144,6 +144,8 @@ class PaginaFabricante:
     texto: str = ""                 # o texto do produto, onde se confirmam as medidas
     datasheet: str | None = None
     erro: str = ""
+    # numa página de série, as variantes que ela lista: (código escrito na página, link para a página do artigo)
+    variantes: list[tuple[str, str]] = field(default_factory=list)
 
 
 # tabelas de um projeto partilhadas entre PCs (o chat não sai deste)

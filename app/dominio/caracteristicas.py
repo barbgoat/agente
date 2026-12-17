@@ -78,8 +78,14 @@ _COMPRIMENTO = re.compile(rf"\b(?:comprimento|compr\.?|l\s?=)\s?(?:de\s)?:?\s?({
 _PRESSAO = re.compile(rf"\bpress(?:ao|oes)\s?(?:de\s)?(?:trabalho\s|maxima\s|max\.?\s)?(?:de\s)?:?\s?({_N})"
                       rf"(?:\s?(?:-|a|ate)\s?({_N}))?\s?(bar|mpa|kpa|psi)?\b")  # "pressão 0-10 bar" é uma gama
 _FRACAO_ROSCA = r"1/8|1/4|3/8|1/2|3/4|1\s1/4|1\s1/2|1|2"
-_ROSCA_G = re.compile(rf"\b(?:g|bsp[pt]?)\s?({_FRACAO_ROSCA})(?![\d/])(?:\s?(?:\"|pol\b))?(?:\s?bsp[pt]?\b)?")
-_ROSCA_BSP = re.compile(rf"(?<![\d/])({_FRACAO_ROSCA})\s?(?:\"|pol\b)?\s?bsp[pt]?\b")
+# famílias de rosca: o mesmo diâmetro noutra família é outra rosca. G (paralela: G, BSP, BSPP); R (cónica: R, Rc, Rp,
+# BSPT); NPT (americana: NPT, NPTF). As métricas (M12) leem-se nos moldes
+_POL = r"(?:\s?(?:\"|pol\b))?"
+_ROSCA_NPT = re.compile(rf"\bnptf?\s?-?\s?({_FRACAO_ROSCA})(?![\d/]){_POL}|(?<![\d/])({_FRACAO_ROSCA}){_POL}\s?-?\s?nptf?\b")
+_ROSCA_R = re.compile(rf"\b(?:r[cp]?|bspt)({_FRACAO_ROSCA})(?![\d/]){_POL}|\b(?:r[cp]?|bspt)\s({_FRACAO_ROSCA})(?![\d/]){_POL}"
+                      rf"(?!\s?(?:mm|m)\b)|(?<![\d/])({_FRACAO_ROSCA}){_POL}\s?bspt\b")
+_ROSCA_G = re.compile(rf"\b(?:g|bspp?)\s?({_FRACAO_ROSCA})(?![\d/]){_POL}(?:\s?bspp?\b)?")
+_ROSCA_BSP = re.compile(rf"(?<![\d/])({_FRACAO_ROSCA}){_POL}\s?bspp?\b")
 _ROSCA_FRACAO = re.compile(rf"\brosca\s(?:de\s)?({_FRACAO_ROSCA})(?![\d/])(?:\s?(?:\"|pol\b))?")
 _PARA_MM = {"mm": 1.0, "cm": 10.0, "m": 1000.0, None: 1.0, "": 1.0}
 _PARA_BAR = {"bar": 1.0, "mpa": 10.0, "kpa": 0.01, "MPa": 10.0, "kPa": 0.01, "psi": 0.0689476, None: 1.0, "": 1.0}
@@ -306,6 +312,8 @@ def _ler(texto: str, ctx: frozenset = frozenset(), pedido: bool = False) -> dict
 
     # 2. pneumática e mecânica: rosca, diâmetro, curso, comprimento e pressão (antes das polegadas e dos lados)
     rosca = lambda m: c["rosca"].add("G" + m[1].replace(" ", " "))  # noqa: E731
+    tirar(_ROSCA_NPT, lambda m: c["rosca"].add(next(x for x in m.groups() if x) + " NPT"))
+    tirar(_ROSCA_R, lambda m: c["rosca"].add("R" + next(x for x in m.groups() if x)))
     tirar(_ROSCA_G, rosca)
     tirar(_ROSCA_BSP, rosca)
     tirar(_ROSCA_FRACAO, lambda m: c["rosca"].add(m[1] + '"'))
@@ -686,6 +694,16 @@ _SO_ROTULOS = frozenset((
     "dois", "duas", "tres", "quatro", "cinco", "seis", "sete", "oito", "nove", "dez", "with", "from",
     "rapido", "rapida",  # "racor rápido" é o racor de encaixe: não é outra coisa
 ))
+# palavras do pedido em si (quem pede, quando, para quem): nunca dizem como é o material
+_SEM_VALOR_TECNICO = frozenset((
+    "preciso", "precisamos", "precisa", "necessito", "necessitamos", "queria", "queriamos", "quero", "procuro",
+    "procuramos", "pretendo", "pretendemos", "gostaria", "urgente", "urgentes", "urgencia", "favor", "obrigado",
+    "obrigada", "orcamento", "orcamentar", "cotacao", "proposta", "encomenda", "encomendar", "comprar", "entregar",
+    "entrega", "enviar", "envio", "hoje", "amanha", "semana", "prazo", "cliente", "clientes", "obra", "obras", "stock",
+    "disponivel", "disponibilidade", "possivel", "rapidamente", "asap", "please", "urgent"))
+# o destino ("para o quadro elétrico", "para a máquina de embalar"): para que é, não como é. Só com o artigo: em "racor
+# para tubo 8 mm" o tubo diz como é o racor
+_DESTINO = re.compile(r"\bpara\s+(?:o|a|os|as|um|uma)\s+[^,;.()]*")
 # o que o glossário das pesquisas em inglês (descoberta_web) não traz
 _EM_INGLES = {"niquelado": "nickel", "rasante": "flush", "blindado": "shielded", "duplo": "double", "simples": "single",
               "efeito": "acting", "estanque": "waterproof", "roscado": "threaded", "magnetico": "magnetic",
@@ -695,7 +713,9 @@ _EM_INGLES = {"niquelado": "nickel", "rasante": "flush", "blindado": "shielded",
 def _por_reconhecer(pedido: str, ctx: frozenset, marcas: Collection[str]) -> list[str]:
     """As palavras do pedido que nenhuma regra leu ("latao" em "eletroválvula 2/2 G3/8 latão"), pela ordem do pedido.
     Ficam de fora o tipo do material ("eletroválvula", "sensor indutivo"), o que se pede, as marcas, as gamas e a palavra
-    antes delas, as cores, a montagem, AC/DC e os rótulos (_SO_ROTULOS): essas já se comparam noutro sítio."""
+    antes delas, as cores, a montagem, AC/DC e os rótulos (_SO_ROTULOS): essas já se comparam noutro sítio. E as que
+    não têm valor técnico: as do pedido em si ("preciso", "urgente": _SEM_VALOR_TECNICO) e o destino ("para o
+    quadro")."""
     resto = _lidas_e_resto(pedido, ctx).get("_resto")
     if not resto:
         return []
@@ -706,13 +726,16 @@ def _por_reconhecer(pedido: str, ctx: frozenset, marcas: Collection[str]) -> lis
     for m in re.finditer(r"[a-z]+", t):  # a palavra inteira: o padrão do tipo pode ler só o início ("indutiv")
         if any(a < m.end() and m.start() < b for a, b in espacos):
             fora.add(m[0])
+    for m in _DESTINO.finditer(t):  # o destino: "para o quadro elétrico da obra"
+        fora.update(re.findall(r"[a-z]+", m[0]))
     for g in gamas_no_pedido(pedido):
         if m := re.search(rf"([a-z]+)\s+{re.escape(sem_acentos(g))}\b", t):
             fora.add(m[1])  # "SITOP PSU100S": a família da gama
     o_que = o_que_se_pede(pedido)
     out: list[str] = []
     for w in re.findall(r"[a-z]+", t):
-        if (w not in resto or w in out or w in fora or w in _SO_ROTULOS or w in _CORRENTE or w == "schuko"
+        if (w not in resto or w in out or w in fora or w in _SO_ROTULOS or w in _SEM_VALOR_TECNICO or w in _CORRENTE
+                or w == "schuko"
                 or w in _UNIDADES or _CLASSE_OU_UNIDADE.fullmatch(w) or w in marcas or marca_reconhecida(w, marcas)
                 or (o_que and not falta_palavra(w, {o_que}))
                 or any(re.fullmatch(f, w) for f in (*_CORES.values(), *_ABREVIATURAS.values()))

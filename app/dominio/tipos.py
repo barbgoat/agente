@@ -94,6 +94,18 @@ def _t(texto: str | None) -> str:
     return " ".join(sem_acentos(texto or "").split())
 
 
+# antes de um tipo, dizem para que é o produto, não o que ele é: "módulo de seletividade para fonte de alimentação",
+# "suporte para sensor M12", "kit de fixação para cilindros", "accessory for power supply"
+_PARA = re.compile(r"(?:\bpara|\bp/|\bfor|\bpour|\bpara\s+uso\s+com|\bcompativ\w*\s+com|\bcompatible\s+with|"
+                   r"\bdestinad[oa]s?\s+a|\badequad[oa]s?\s+(?:para|a)|\buse\s+with)"
+                   r"\s+(?:(?:o|a|os|as|um|uma|the|an?)\s+)?$")
+
+
+def _diz(padrao: re.Pattern, texto: str) -> bool:
+    """O texto diz que é deste tipo: o padrão aparece sem ser como destino ("para fonte de alimentação")."""
+    return any(not _PARA.search(texto[max(0, m.start() - 30):m.start()]) for m in padrao.finditer(texto))
+
+
 def tipo_do_pedido(pedido: str) -> Tipo | None:
     """O tipo do pedido: o que o pedido nomeia primeiro ("sensor magnético para cilindro" é um sensor; no mesmo sítio,
     o primeiro da tabela) e, se o pedido o disser, o subtipo ("sensor indutivo"). Um pedido que nomeia dois subtipos
@@ -110,14 +122,15 @@ def tipo_do_pedido(pedido: str) -> Tipo | None:
 
 
 def e_do_tipo(tipo: Tipo, nome: str, pagina: str = "", marca: str | None = None) -> bool:
-    """O produto é deste tipo: o nome (com a marca) ou a página dizem-no, e o nome não diz que é outra coisa.
+    """O produto é deste tipo: o nome (com a marca) ou a página dizem-no (não como destino: "módulo para fonte de
+    alimentação" não é uma fonte), e o nome não diz que é outra coisa.
     Num subtipo: o nome não diz outro subtipo; e, se não disser nenhum, serve um produto do tipo geral cuja página não
     fale de outro subtipo sem falar deste (o subtipo fica por saber)."""
     n = _t(f"{marca or ''} {nome}")
     if tipo.nao and tipo.nao.search(n):
         return False
     p = _t(pagina)
-    if tipo.produto.search(n) or tipo.produto.search(p):
+    if _diz(tipo.produto, n) or _diz(tipo.produto, p):  # "para fonte de alimentação" não diz que é uma fonte
         return True
     if tipo.geral is not None and e_do_tipo(tipo.geral, nome, pagina, marca):
         return not (tipo.nao and tipo.nao.search(p))
@@ -144,7 +157,7 @@ def tipo_do_produto(nome: str, marca: str | None = None) -> Tipo | None:
     ultrassónico), ou None se não disser nenhum dos da tabela."""
     n = _t(f"{marca or ''} {nome}")
     for tipo in TIPOS:
-        if tipo.produto.search(n) and not (tipo.nao and tipo.nao.search(n)):
+        if _diz(tipo.produto, n) and not (tipo.nao and tipo.nao.search(n)):
             subs = [s for s in SUBTIPOS.get(tipo.nome, ()) if s.produto.search(n)]
             return subs[0] if len(subs) == 1 else tipo
     return None

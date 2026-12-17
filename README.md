@@ -88,6 +88,12 @@ palavra do glossário) faz uma pergunta na conversa antes de pesquisar: *Não re
 com a sugestão, "Fetso, está certo" e Outro (no máximo duas perguntas por pedido). Escolhida a palavra, segue como se
 tivesse sido escrita assim. Num orçamento com várias linhas não se pergunta: a sugestão aparece no que falta confirmar
 ("Fetso (será Festo?)").
+As palavras do pedido em si ("preciso", "urgente", "orçamento", "cliente") e o destino ("para o quadro elétrico",
+"para a máquina de embalar") não contam como características; uma palavra técnica desconhecida ("blindado") fica por
+confirmar. Um tipo nomeado como destino não diz o que o produto é: um "módulo de seletividade para fonte de
+alimentação" ou um "suporte para sensor" não é uma fonte nem um sensor (no nome e na descrição da página).
+A rosca compara-se com a família: G (G, BSP, BSPP), R (R, Rc, Rp, BSPT), NPT (NPT, NPTF) e métrica. O mesmo diâmetro
+noutra família é outra rosca: G3/8 não é 3/8 NPT. "rosca 3/8", sem família, aceita G.
 
 1. **Base de dados local primeiro** (FTS5 + semelhança por n-gramas, sem IA). Responde sem ir aos sites só com uma
    referência validada que seja o código pedido, ou que seja parecida (≥ `limiar_local`) e em que nada contradiga o
@@ -259,7 +265,13 @@ Como se procura:
   confirmam-se como nas lojas, mas só na zona do próprio produto: o texto corta-se nos "produtos relacionados",
   "acessórios", "related products", "clientes também compraram"... Uma página que compara ou lista vários produtos
   (`?MLFB1=...&MLFB2=...`, `/compare/`) nem se abre: fica opção, só com o link;
-- uma página de série fica **opção**, com "Página da série; escolha o modelo." (o código nunca se monta). Um PDF, uma
+- uma página de série fica **opção**, com "Página da série; escolha o modelo." (o código nunca se monta). Se a página
+  listar as variantes (o código escrito em cada link, como na Festo), abrem-se as páginas de artigo das que têm no
+  código o que o pedido diz (a rosca sem a família, "3/8"; diâmetros e cursos; "MS" para latão), no máximo 2, e cada
+  uma compara-se como um produto: é a página do artigo que confirma (o "3/8" de um código não diz se é G ou NPT). Mais
+  de 2 empatadas, ou um artigo que não se lê: ficam opção com o código, "Variante da série; página do artigo não
+  lida.", e só se guardam com confirmação. Não se gasta nenhuma pesquisa a mais na Exa: até 2 páginas a mais por
+  pedido, dentro dos 20 s. Um PDF, uma
   categoria ou uma página que não se leu (só com JavaScript, robots.txt, HTTP 403, certificado) também ficam opção, só
   com o link e sem referência, e não se podem guardar. Exceção: uma página que não se leu com um código no título
   (`6EP1333-2BA20 - Siemens SiePortal`) mostra esse código, com "Código no título; página não verificada"; fica opção,
@@ -414,7 +426,8 @@ Para juntar um caso: na tabela de resultados, botão direito numa linha, **Junta
 ```
 
 Cada caso pesquisa-se sem motor e sem a base local, com a pesquisa na Web ligada (e o que o botão **Procurar também
-na web** daria). Conta a certa em 1.º, a certa nas 5 primeiras, não encontrou e **errado com confiança** (um
+na web** daria). Conta a certa em 1.º (separando "certa e verificada" de "encontrada, página não verificada", quando o código
+só está no título de uma página que não se leu), a certa nas 5 primeiras, não encontrou e **errado com confiança** (um
 "provável" ou "exato" que não é a certa), que tem de ser 0. Cada erro diz a causa: não encontrou, ordem, nível ou
 leitura da página. As respostas ficam em `data\avaliacao\cache` (sem as chaves; nunca as de 401, 402, 429 e 5xx), e a
 avaliação anterior em `data\avaliacao\ultima.json`, para dizer o que melhorou e o que piorou. As pesquisas na Exa da
@@ -440,7 +453,7 @@ e também antes de cada commit.
 | `interface` | `ui`, `janela`, `conversa`, `pesquisa_guiada`, `questionario`, `instancia_unica` |
 | `dados` | `copias`, `fase3_validacao_bd`, `fase4_orcamento_emails`, `fase5_fotos`, `fase6_sync`, `logs`, `arquitetura`, `dependencias` |
 
-767 testes, todos em `scripts\testes\test_articlab.py`, com os sites e motores falsos que usam. O ficheiro está dividido
+799 testes, todos em `scripts\testes\test_articlab.py`, com os sites e motores falsos que usam. O ficheiro está dividido
 por áreas, e o nome de cada teste começa pela área (`test_<área>__…`), por isso `correr_testes.bat niveis` corre só essa:
 
 | Área | Testa |

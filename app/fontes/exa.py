@@ -16,7 +16,7 @@ import httpx
 from ..dominio.descoberta_web import (ARTIGO, CATEGORIA, LISTA, PDF, SERIE, SO_COM_JAVASCRIPT, TEXTO_MINIMO, e_pdf,
                                       motivo_nao_lida, modelo_no_nome, nome_da_pagina, referencia_na_pagina,
                                       referencia_no_endereco, serie_do_modelo, serie_no_nome,
-                                      varios_produtos_no_endereco, zona_do_produto)
+                                      variantes_da_serie, varios_produtos_no_endereco, zona_do_produto)
 from ..dominio.dominios_web import host_of
 from ..dominio.modelos import LinkWeb, PaginaFabricante
 from ..dominio.portas import ErroDescoberta, LeitorWeb
@@ -111,5 +111,8 @@ class Exa:
             tipo = ARTIGO if ref else SERIE if serie else ""
         if ref:
             texto = zona_do_produto(texto, ref)
+        # numa série, as variantes que a página lista (códigos escritos nos links para páginas do mesmo site)
+        variantes = [(c, u) for c, u in variantes_da_serie(getattr(p, "links", []) or [], serie or "")
+                     if host_of(u) == dominio] if tipo == SERIE else []
         return PaginaFabricante(url, dominio, tipo, nome=nome, referencia=ref, serie=serie, marca=marca, texto=texto,
-                                datasheet=datasheet_of(p))
+                                datasheet=datasheet_of(p), variantes=variantes)

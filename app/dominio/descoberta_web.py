@@ -329,3 +329,58 @@ def serie_no_nome(nome: str, marca: str | None = None) -> str | None:
         if len(re.sub(r"[^A-Z]", "", w)) >= 2 and w not in NAO_SERIE and (not marca or norm_ref(w) != marca):
             return w
     return None
+
+
+# ====================================================================================================== séries
+MAX_VARIANTES = 2  # páginas de artigo abertas a partir de uma página de série
+VARIANTE_NAO_LIDA = "Variante da série; página do artigo não lida."
+# a abreviatura do material que os fabricantes escrevem no código (Festo: "MS" = Messing, latão)
+_MATERIAL_NO_CODIGO = {"latao": ("MS",), "inox": ("V", "VA", "SS"), "aluminio": ("AL",)}
+
+
+def variantes_da_serie(links: list[tuple[str, str]], serie: str) -> list[tuple[str, str]]:
+    """As variantes que uma página de série lista: [(código, link)], só os códigos escritos no texto de um link
+    ("Válvula solenoide MN1H-2-3/8-MS 161727"), da série, completos (nunca um modelo com campos por preencher) e
+    nunca montados. Uma vez cada código."""
+    if not serie:
+        return []
+    padrao = re.compile(rf"(?<![\w-]){re.escape(serie)}(?:[-/.]\w[\w/.]*)+(?:\s\d+/\d+(?:-\w[\w/.]*)*)?(?![-/.\w])", re.I)  # "MN1H-2- -MS": incompleto
+    out: dict[str, tuple[str, str]] = {}
+    for url, texto in links:
+        for m in padrao.finditer(texto or ""):
+            cod = m[0]
+            if len(norm_ref(cod)) > len(norm_ref(serie)) and not codigo_modelo(cod):
+                out.setdefault(norm_ref(cod), (cod, url))
+    return list(out.values())
+
+
+def pistas_do_pedido(pedido: str) -> set[str]:
+    """O que do pedido se pode reconhecer num pedaço de código: a rosca sem a família ("3/8", "M12"), os diâmetros e
+    cursos ("32", "100") e a abreviatura do material ("MS" para latão). Só servem para escolher que variantes abrir:
+    a página do artigo é que confirma (o "3/8" de um código não diz se a rosca é G ou NPT)."""
+    from .caracteristicas import caracteristicas  # aqui: caracteristicas importa este módulo
+    c = caracteristicas(pedido)
+    out = {re.sub(r'^[GR]|"|\s?NPT$', "", r) for r in c.get("rosca", ())}
+    for k in ("diâmetro", "curso"):
+        out |= {f"{v[0]:g}" for v in c.get(k, ()) if v[0] == v[1]}
+    t = sem_acentos(pedido.lower())
+    for material, abrevs in _MATERIAL_NO_CODIGO.items():
+        if re.search(rf"\b{material}\b", t):
+            out |= set(abrevs)
+    return {x.upper() for x in out if x}
+
+
+def escolher_variantes(variantes: list[tuple[str, str]], pedido: str, maximo: int = MAX_VARIANTES
+                       ) -> tuple[list[tuple[str, str]], list[tuple[str, str]], set[str]]:
+    """(as que se abrem, as empatadas que não se abrem, as pistas). As variantes com mais pistas do pedido nos pedaços
+    do código ("MN1H-2-3/8-MS": "MN1H", "2", "3/8", "MS"); abrem-se se forem até `maximo`. Mais do que isso empatadas:
+    nenhuma se abre (ficam opções). Nenhuma pista em nenhuma: nada."""
+    pistas = pistas_do_pedido(pedido)
+    if not pistas or not variantes:
+        return [], [], pistas
+    pontos = [(len(pistas & {x.upper() for x in re.split(r"-", cod)}), cod, url) for cod, url in variantes]
+    melhor = max(p for p, _, _ in pontos)
+    if melhor == 0:
+        return [], [], pistas
+    escolhidas = [(cod, url) for p, cod, url in pontos if p == melhor]
+    return (escolhidas, [], pistas) if len(escolhidas) <= maximo else ([], escolhidas, pistas)

@@ -109,7 +109,7 @@ from app.dominio.descoberta_web import (ARTIGO, BOTAO, CATEGORIA, CHAMAR, contad
 from app.dominio.essenciais import o_que_falta
 from app.dominio.modelos import LinkWeb
 from app.dominio.regras import codigo_trocado, not_found
-from app.dominio.tipos import mesmo_material, tipo_do_pedido
+from app.dominio.tipos import mesmo_material, tipo_do_pedido, tipo_do_produto
 from app.dominio.questionario import ja_no_pedido
 from app.dominio.portas import MotorSobrecarregado
 from app.servicos.pausa_motor import AVISO as AVISO_PAUSA, PAUSA, PausaDoMotor
@@ -5897,6 +5897,33 @@ FESTO_MN1H = pagina_fabricante(
 SO_JS = "<html><head><title>Válvula | SMC</title></head><body><div id='app'></div></body></html>"
 
 
+def _variante(artigo: str, codigo: str) -> str:
+    """Um link de variante como na página real da série MN1H da Festo (o código num span, o número de peça a seguir)."""
+    return (f'<a href="/pt/pt/a/{artigo}" aria-label="Detalhes do artigo {codigo}"><span class="triad-title">Válvula '
+            f'solenoide</span> <span class="triad-order-code" title="{codigo}">{codigo}</span> '
+            f'<span class="triad-part-number">{artigo}</span></a>')
+
+
+SERIE_MN1H = pagina_fabricante(
+    "Comprar Válvula solenoide, métrica MN1H online | Festo PT",
+    "<h1>Válvula solenoide, métrica MN1H</h1><p>Válvulas de 2/2 vias servopilotadas.</p>"
+    + _variante("161725", "MN1H-2-1/4-MS") + _variante("161727", "MN1H-2-3/8-MS")
+    + _variante("161734", "MN1H-2-1 1/2-MS") + '<a href="/pt/pt/a/1">Configurar MN1H-2- -MS</a>')
+ARTIGO_MN1H_38 = pagina_fabricante(
+    "Válvula solenoide MN1H-2-3/8-MS | Festo PT",
+    "<h1>Válvula solenoide MN1H-2-3/8-MS</h1><p>Número de peça 161727. Válvula de 2/2 vias, conexão pneumática "
+    "G3/8, corpo em latão.</p>")
+SERIE_MN2H = pagina_fabricante(
+    "Comprar Válvula solenoide, métrica MN2H online | Festo PT",
+    "<h1>Válvula solenoide, métrica MN2H</h1>" + _variante("900002", "MN2H-2-3/8-MS"))
+ARTIGO_MN2H_NPT = pagina_fabricante(
+    "Válvula solenoide MN2H-2-3/8-MS | Festo PT",
+    "<h1>Válvula solenoide MN2H-2-3/8-MS</h1><p>Número de peça 900002. Válvula de 2/2 vias, conexão 3/8 NPT, "
+    "corpo em latão.</p>")
+URL_MN1H = "https://www.festo.com/pt/pt/p/valvula-solenoide-metrica-id_MS_MN1H"
+URL_MN2H = "https://www.festo.com/pt/pt/p/valvula-solenoide-metrica-id_MS_MN2H"
+
+
 def fake_fabricantes(log: list | None = None, atraso: float = 0.0) -> httpx.MockTransport:
     """Sites de fabricantes falsos. log: endereços pedidos (o robots.txt não conta)."""
     paginas = {
@@ -5905,6 +5932,8 @@ def fake_fabricantes(log: list | None = None, atraso: float = 0.0) -> httpx.Mock
         "/pt/pt/a/1463254": FESTO_MODELO, "/us/en/a/161727": FESTO_MN1H,
         "/pt-pt/produtos/valvula-js": SO_JS,
         "/produto/fa-2405": FONTE_F3, "/produto/fantasma": FANTASMA,
+        "/pt/pt/p/valvula-solenoide-metrica-id_MS_MN1H": SERIE_MN1H, "/pt/pt/a/161727": ARTIGO_MN1H_38,
+        "/pt/pt/p/valvula-solenoide-metrica-id_MS_MN2H": SERIE_MN2H, "/pt/pt/a/900002": ARTIGO_MN2H_NPT,
         **{f"/produto/p{i}": pagina_fabricante(f"Produto {i} | Fabricante3", "<h1>Produto</h1>") for i in range(1, 9)},
     }
 
@@ -6645,6 +6674,27 @@ def test_tipos__nenhum_do_tipo_segue_para_a_web(store, project, monkeypatch, cha
     assert not any(x["referencia"] in ("201430", "201437") for x in res.resultados)
 
 
+@pytest.mark.parametrize("nome, pagina, e_fonte", [
+    ("6EP1961-2BA21 SITOP PSE200U", "PSE200U\nMódulo de Seletividade de 4 Canais para fonte de alimentação.", False),
+    ("Accessory for power supply", "", False),
+    ("Kit de montagem compatível com fontes de alimentação", "", False),
+    ("6EP1333-1LB00 SITOP", "SITOP PSU100L 24V / 5A\nFonte de alimentação estabilizada.", True),
+    ("Fonte de alimentação para calha DIN 24V", "", True)])
+def test_tipos__para_um_tipo_nao_e_desse_tipo(nome, pagina, e_fonte):
+    """Um tipo nomeado como destino ("para fonte de alimentação", "for power supply", "compatível com") diz para que é o
+    produto, não o que é: no nome e na descrição da página."""
+    assert mesmo_material(FONTE_PSU, nome, pagina, "Siemens") is e_fonte
+
+
+def test_tipos__para_um_tipo_no_nome_do_produto():
+    """No nome também: "Suporte para sensor M12" não é um sensor; "Sensor magnético para cilindro" é um sensor (e não um
+    cilindro)."""
+    assert tipo_do_produto("Suporte para sensor M12") is None
+    assert tipo_do_produto("Kit de fixação para cilindros DSBC") is None
+    assert tipo_do_produto("Sensor magnético para cilindro").nome == "sensor magnético"
+    assert not mesmo_material("cilindro pneumático 32x100", "Sensor magnético para cilindro SMEO")
+
+
 def test_tipos__motor_falhou_e_a_web_continua(store, project, chave_exa):
     """Se uma fonte falhar, a pesquisa continua com as outras: o motor ter falhado não impede a pesquisa na Web."""
     pedidos = []
@@ -7307,12 +7357,115 @@ def test_referencia_certa__pagina_do_produto_tambem_contradiz():
         assert r["confianca"] == conf, (extra, r["porque"])
 
 
+@pytest.mark.parametrize("pedido, contam", [
+    ("preciso de um disjuntor 16A urgente para o quadro", []),
+    ("disjuntor 16A para o quadro elétrico da obra, latão", ["latão"]),   # o destino não; o latão sim
+    ("queria 2 contactores 9A com urgência por favor", []),
+    ("disjuntor 16A, entregar amanhã, orçamento para cliente", []),
+    ("sensor indutivo M12 para a máquina de embalar, blindado", ["blindado"]),
+    ("racor para tubo 8 mm", ["tubo"])])                                  # "para" sem artigo: diz como é o racor
+def test_referencia_certa__palavras_sem_valor_tecnico_nao_contam(pedido, contam):
+    """Regra 17: as palavras do pedido em si ("preciso", "urgente", "orçamento", "cliente") e o destino ("para o
+    quadro", "para a máquina de embalar") não são características. As técnicas desconhecidas continuam por confirmar."""
+    c = comparar(pedido, "Produto X")
+    assert [m[1] for m in c.medidas if m[0] == "característica"] == contam
+    assert all(m[3] == POR_CONFIRMAR for m in c.medidas if m[0] == "característica")
+    assert sugestoes(pedido) == []  # "quadro" já não pergunta "Queria dizer quatro?"
+
+
+@pytest.mark.parametrize("texto, rosca", [
+    ("racor G3/8", "G3/8"), ("racor 1/4 BSP", "G1/4"), ("racor BSPP 1/2", "G1/2"),          # G: paralela
+    ("racor R1/4", "R1/4"), ("racor Rc 1/2", "R1/2"), ("racor 1/4 BSPT", "R1/4"),           # R: cónica
+    ("racor 3/8 NPT", "3/8 NPT"), ("racor NPT 1/4", "1/4 NPT"), ('racor 1/8" NPTF', "1/8 NPT"),  # NPT: americana
+    ("racor M12", "M12"), ("rosca 3/8", '3/8"')])
+def test_referencia_certa__familias_de_rosca(texto, rosca):
+    """Regra 18: a rosca lê-se com a família: G (G, BSP, BSPP), R (R, Rc, Rp, BSPT), NPT (NPT, NPTF) e métrica."""
+    assert caracteristicas(texto)["rosca"] == {rosca}
+
+
+def test_referencia_certa__mesmo_diametro_noutra_familia_e_outra_rosca():
+    """Regra 18: G3/8 e 3/8 NPT (ou R3/8) são roscas diferentes, no nome e na página do produto. "rosca 3/8" sem
+    família continua a aceitar G."""
+    pedido = "eletroválvula Festo 2/2 vias G3/8 latão"
+    for nome, pagina, encontrado in (("Válvula 3/8 NPT", "", "3/8 NPT"), ("Válvula R3/8", "", "R3/8"),
+                                     ("Válvula MN1H-2-3/8-MS", "Conexão pneumática 1: 3/8 NPT", "3/8 NPT (na página)")):
+        c = comparar(pedido, nome, pagina, "Festo", pagina_do_produto=True)
+        assert ("rosca", "G3/8", encontrado, NAO_CONFERE) in c.medidas, nome
+    assert ("rosca", "G3/8", "G3/8", CONFERE) in comparar(pedido, "Válvula G3/8", "", "Festo").medidas
+    assert comparar("racor rosca 3/8", "Racor G3/8").diferentes == ()
+    assert comparar("racor rosca 3/8", "Racor 3/8 NPT").diferentes != ()
+
+
 def test_referencia_certa__erros_so_nas_marcas_com_6_letras_ou_mais():
     """Regra 13: nas marcas curtas um erro de uma letra dá outra palavra: só se aceitam erros a partir de 6 letras."""
     from app.dominio.caracteristicas import marcas_em
     assert marcas_em("racor Fetso 8 mm") == [] and marcas_em("sensor Omrom") == []
     assert marcas_em("fonte Shneider") == ["schneider"] and marcas_em("sensor Siemmens") == ["siemens"]
     assert marcas_em("racor Festo 8 mm") == ["festo"]
+
+
+# ------------------------------------------------------------------ séries: as variantes que a página lista
+def test_exa__serie_lista_so_as_variantes_escritas_na_pagina():
+    """As variantes de uma página de série: só os códigos escritos nos links (também "MN1H-2-1 1/2-MS"), nunca um
+    modelo com campos por preencher nem um código montado."""
+    from app.dominio.descoberta_web import variantes_da_serie
+    p = parse_html(URL_MN1H, SERIE_MN1H, ["festo.com"])
+    assert variantes_da_serie(p.links, "MN1H") == [
+        ("MN1H-2-1/4-MS", "https://www.festo.com/pt/pt/a/161725"), ("MN1H-2-3/8-MS", "https://www.festo.com/pt/pt/a/161727"),
+        ("MN1H-2-1 1/2-MS", "https://www.festo.com/pt/pt/a/161734")]
+    assert variantes_da_serie(p.links, "") == []
+
+
+def test_exa__serie_pistas_so_escolhem_o_que_abrir():
+    """O que do pedido se reconhece no código ("3/8", "MS" para latão) escolhe as variantes a abrir, até 2. Mais do que
+    2 empatadas, nenhuma; nenhuma pista no código, nenhuma."""
+    from app.dominio.descoberta_web import escolher_variantes, pistas_do_pedido
+    v = [("MN1H-2-1/4-MS", "a"), ("MN1H-2-3/8-MS", "b"), ("MN1H-2-1 1/2-MS", "c")]
+    assert pistas_do_pedido("eletroválvula Festo 2/2 vias G3/8 latão") == {"3/8", "MS"}
+    assert pistas_do_pedido("cilindro pneumático 32x100") == {"32", "100"}
+    assert escolher_variantes(v, "eletroválvula Festo 2/2 vias G3/8 latão")[:2] == ([("MN1H-2-3/8-MS", "b")], [])
+    assert escolher_variantes(v, "eletroválvula Festo 3/8 NPT")[0] == [("MN1H-2-3/8-MS", "b")]  # escolhe; não confirma
+    assert escolher_variantes(v, "eletroválvula Festo 2/2 latão")[:2] == ([], v)  # 3 empatadas
+    assert escolher_variantes(v, "eletroválvula Festo 24 V")[:2] == ([], [])
+
+
+def test_exa__serie_abre_a_variante_e_confirma_na_pagina_do_artigo(store, project, chave_exa, tmp_path):
+    """Pesquisar na mesma: a página da série lista as variantes; abre-se só a do código com "3/8" e "MS", e é a página
+    do artigo que confirma (provável). Não se pede nenhuma pesquisa a mais à Exa."""
+    log, pedidos = [], []
+    s = com_exa(store, project, [[URL_MN1H]], pedidos, log=log, tmp=tmp_path)
+    res = s.procurar_na_web("eletroválvula Festo 2/2 vias G3/8 latão")
+    r = next(x for x in res.resultados if x["referencia"] == "MN1H-2-3/8-MS")
+    assert r["confianca"] == "provável" and r["link"] == "https://www.festo.com/pt/pt/a/161727"
+    assert [u for u in log if "/a/" in u] == ["https://www.festo.com/pt/pt/a/161727"]  # só essa
+    assert len(pedidos) == 1
+    assert any("escolhida pelo código (3/8, MS)" in x for x in res.processo["exa"])
+
+
+def test_exa__serie_rosca_npt_na_pagina_do_artigo_nao_confere(store, project, chave_exa, tmp_path):
+    """O "3/8" do código escolheu a variante, mas a página do artigo diz 3/8 NPT: não é G3/8."""
+    s = com_exa(store, project, [[URL_MN2H]], tmp=tmp_path)
+    res = s.procurar_na_web("eletroválvula Festo 2/2 vias G3/8 latão")
+    r = next(x for x in res.resultados if x["referencia"] == "MN2H-2-3/8-MS")
+    assert r["confianca"] == "alternativa" and "3/8 NPT" in r["porque"]
+    assert [m[3] for m in r["medidas"] if m[0] == "rosca"] == [NAO_CONFERE]
+
+
+def test_exa__serie_empatadas_ou_artigo_nao_lido_ficam_opcao_com_o_codigo(store, project, chave_exa, tmp_path):
+    """Empatadas demais: nenhum artigo se abre, cada uma fica opção com o código da página da série, não verificada.
+    Um artigo que não se lê (aqui, 404) também fica opção."""
+    log = []
+    s = com_exa(store, project, [[URL_MN1H]], log=log, tmp=tmp_path)
+    res = s.procurar_na_web("eletroválvula Festo 2/2 latão")
+    assert not [u for u in log if "/a/" in u]
+    opcoes = {r["referencia"]: r for r in res.resultados if r["referencia"].startswith("MN1H-")}
+    assert set(opcoes) == {"MN1H-2-1/4-MS", "MN1H-2-3/8-MS", "MN1H-2-1 1/2-MS"}
+    assert all(r["confianca"] == OPCAO and r["verificado"] is False and r["duvida"].startswith("Variante da série")
+               for r in opcoes.values())
+    s = com_exa(store, project, [[URL_MN1H]], tmp=tmp_path / "b")
+    res = s.procurar_na_web("eletroválvula Festo 2/2 G1/4 latão")  # o artigo 161725 não existe no site falso
+    r = next(x for x in res.resultados if x["referencia"] == "MN1H-2-1/4-MS")
+    assert r["confianca"] == OPCAO and r["verificado"] is False and "não foi lida" in r["porque"]
 
 
 # ====================================================================================================================
@@ -7375,6 +7528,24 @@ def test_avaliacao__erros_por_causa():
                           ([_r("", "opção", link="https://mall.siemens.com/p/6EP1333-2BA20")], av.LEITURA),
                           ([_r("6EP1333 2BA20", "a confirmar")], None)):
         assert av.avaliar_caso(caso, linhas).causa == causa, linhas
+
+
+def test_avaliacao__certa_verificada_ou_pagina_nao_verificada():
+    """A certa em 1.º separa-se em "certa e verificada" e "encontrada, página não verificada" (código só no título de
+    uma página que não se leu: fica opção, e não é erro de nível). Verificada mas só como opção, é erro de nível."""
+    nao_lida = {**_r("6EP1333-2BA20", "opção"), "verificado": False}
+    casos = [av.Caso("a", ["A-1"]), av.Caso("b", ["6EP1333-2BA20"]), av.Caso("c", ["C-1"])]
+    tabela = {"a": [_r("A-1", "provável")], "b": [nao_lida, _r("X")], "c": [_r("C-1", "opção")]}
+    rel = av.avaliar(casos, tabela.__getitem__)
+    c = rel.contas()
+    assert (c["primeiro"], c["primeiro_verificada"], c["primeiro_nao_verificada"]) == (3, 2, 1)
+    assert [(a.causa, a.verificada) for a in rel.casos] == [(None, True), (None, False), (av.NIVEL, True)]
+    t = av.texto(rel)
+    assert "certa e verificada: 2" in t and "encontrada, página não verificada: 1" in t
+    # verificar a página depois é uma melhoria
+    antes = rel.estado()
+    depois = av.avaliar(casos, {**tabela, "b": [_r("6EP1333-2BA20", "provável")]}.__getitem__).estado()
+    assert av.comparar(depois, antes)["melhorou"] == ["b"]
 
 
 def test_avaliacao__reservados_so_em_percentagem_e_comparacao_com_a_anterior(tmp_path):

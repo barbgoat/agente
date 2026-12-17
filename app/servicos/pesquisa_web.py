@@ -18,7 +18,8 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import Callable
 
-from ..dominio.descoberta_web import (CATEGORIA, CODIGO_NO_TITULO, LISTA, PDF, SERIE, SERIE_ESCOLHA, chave_da_pesquisa,
+from ..dominio.descoberta_web import (CATEGORIA, CODIGO_NO_TITULO, LISTA, MAX_VARIANTES, PDF, SERIE, SERIE_ESCOLHA,
+                                      VARIANTE_NAO_LIDA, chave_da_pesquisa, escolher_variantes,
                                       codigo_no_titulo, contador_texto,
                                       em_ingles, ordenar_links, sem_lingua)
 from ..dominio.dominios_web import host_of, matching_domain, url_allowed
@@ -175,6 +176,12 @@ class PesquisaWeb:
                 site = matching_domain(link.url, self.sites) or pag.dominio
                 cand = self._uma_pagina(out, pedido, quantidade, en, link, pag, site, ja, rejeitadas, refs, nao_lidas)
                 series += pag.tipo == SERIE and not pag.erro
+                if pag.tipo == SERIE and not pag.erro and pag.variantes:
+                    das_variantes, parar = self._variantes(out, pedido, quantidade, en, pag, site, ja, rejeitadas, refs,
+                                                           nao_lidas, ex, restante)
+                    cands += das_variantes
+                    if parar:
+                        break
                 if cand is None:
                     continue
                 cands.append(cand)
@@ -245,6 +252,75 @@ class PesquisaWeb:
             return PaginaFabricante(url, host_of(url), erro=f"o site não respondeu em {_s(espera)}")
         except Exception as e:
             return PaginaFabricante(url, host_of(url), erro=f"não foi possível abrir a página ({type(e).__name__})")
+
+    # ------------------------------------------------------------------ as variantes de uma série
+    def _variantes(self, out: ResultadoWeb, pedido: str, quantidade, en: str | None, serie: PaginaFabricante,
+                   site: str, ja: set[str], rejeitadas: set[str], refs: set[str], nao_lidas: list,
+                   ex: ThreadPoolExecutor, restante: Callable[[], float]) -> tuple[list[dict], bool]:
+        """Uma página de série que lista as variantes: abre as páginas de artigo das que têm mais pistas do pedido no
+        código (até MAX_VARIANTES; nunca um código montado). As pistas só escolhem o que abrir: confirma a página do
+        artigo. Empatadas demais: nenhuma se abre, ficam opções com o código. (candidatos, parar)"""
+        abrir, empatadas, pistas = escolher_variantes(serie.variantes, pedido)
+        nome_serie = serie.serie or serie.nome
+        if not abrir and not empatadas:
+            out.processo.append(f"{serie.url}: {len(serie.variantes)} variantes na página; nenhuma tem no código o que o "
+                                "pedido diz, nenhuma se abriu.")
+            return [], False
+        if empatadas:
+            out.processo.append(f"{serie.url}: {len(empatadas)} variantes servem igualmente pelo código ("
+                                + ", ".join(c for c, _ in empatadas[:6]) + (", ..." if len(empatadas) > 6 else "")
+                                + f"); nenhuma se abriu (no máximo {MAX_VARIANTES}).")
+            for cod, url in empatadas[:6]:
+                self._opcao_variante(out, pedido, quantidade, serie, site, cod, url, "", ja, rejeitadas, refs)
+            return [], False
+        cands: list[dict] = []
+        for cod, url in abrir:
+            if restante() < 0.5:
+                out.avisos.append(f"Exa: passaram {LIMITE_TOTAL_S:g} s; as variantes da série {nome_serie} ficaram por "
+                                  "abrir.")
+                self._opcao_variante(out, pedido, quantidade, serie, site, cod, url, "sem tempo", ja, rejeitadas, refs)
+                continue
+            n = norm_ref(cod)
+            if n in rejeitadas or n in ja or n in refs:
+                out.processo.append(f"{url}: variante {cod}, já está nos resultados ou foi rejeitada.")
+                continue
+            bate = ", ".join(sorted(p for p in pistas if p in {x.upper() for x in cod.split("-")}))
+            out.processo.append(f"{url}: variante {cod} da série {nome_serie}, escolhida pelo código ({bate}); abre-se a "
+                                "página do artigo.")
+            pag = self._ler(url, ex, min(TEMPO_PAGINA_S, restante()))
+            if pag.erro or norm_ref(pag.referencia or "") != n:
+                motivo = pag.erro or "a página não mostra este código"
+                if pag.erro:
+                    nao_lidas.append((site, pag.erro))
+                self._opcao_variante(out, pedido, quantidade, serie, site, cod, url, motivo, ja, rejeitadas, refs)
+                continue
+            cand = self._uma_pagina(out, pedido, quantidade, en, LinkWeb(url, cod), pag, site, ja, rejeitadas, refs,
+                                    nao_lidas)
+            if cand is None:
+                continue
+            cands.append(cand)
+            sozinha = rank_candidates([dict(cand)], pedido, 0, None, PREFIXO)
+            if sozinha and sozinha[0]["confianca"] in BONS:
+                out.processo.append(f"Parou aqui: a variante {cod} deu uma referência {sozinha[0]['confianca']}.")
+                return cands, True
+        return cands, False
+
+    @staticmethod
+    def _opcao_variante(out: ResultadoWeb, pedido: str, quantidade, serie: PaginaFabricante, site: str, cod: str,
+                        url: str, motivo: str, ja: set[str], rejeitadas: set[str], refs: set[str]) -> None:
+        """Uma variante cujo artigo não se leu: opção com o código escrito na página da série, não verificada."""
+        n = norm_ref(cod)
+        if n in rejeitadas or n in ja or n in refs:
+            return
+        refs.add(n)
+        out.opcoes.append({
+            "pedido": pedido, "quantidade": quantidade, "referencia": cod, "marca": serie.marca,
+            "fornecedor": f"Exa · {site}", "descricao": f"{serie.nome} {cod}"[:160], "preco": None, "data": None,
+            "datasheet": None, "link": url, "confianca": OPCAO, "origem": "exa", "verificado": False, "motor": None,
+            "duvida": f"{VARIANTE_NAO_LIDA}" + (f" ({motivo})" if motivo else "") + " Abra o link e confirme as "
+                      "medidas antes de a guardar.",
+            "porque": f"Opção: o código {cod} está escrito na página da série {serie.serie or serie.nome} de {site}; a "
+                      "página do artigo não foi lida, por isso nenhuma medida foi confirmada."})
 
     # ------------------------------------------------------------------ uma página
     def _uma_pagina(self, out: ResultadoWeb, pedido: str, quantidade, en: str | None, link: LinkWeb,
