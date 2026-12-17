@@ -43,6 +43,7 @@ ORDEM = "ordem"                 # a certa está nos resultados, mas não em 1.º
 NIVEL = "nível"                 # um Igual errado, ou a certa em 1.º só como Muito parecido ou como opção
 EXCLUIDA = "certa excluída"     # a certa está entre os Não serve
 LEITURA = "leitura da página"   # a página do produto certo está nos resultados, mas leu-se outra referência (ou nenhuma)
+SEM_RESPOSTA = "sem resposta gravada; corra --atualizar"  # 10.5: não é um erro da pesquisa
 
 
 @dataclass
@@ -81,13 +82,14 @@ class Relatorio:
         cs = self._de(reservados)
         causas: dict[str, int] = {}
         for c in cs:
-            if c.causa:
+            if c.causa and c.causa != SEM_RESPOSTA:  # (10.5: não é um erro)
                 causas[c.causa] = causas.get(c.causa, 0) + 1
         return {"casos": len(cs), "primeiro": sum(c.posicao == 1 for c in cs),
                 "primeiro_verificada": sum(c.posicao == 1 and c.verificada for c in cs),
                 "primeiro_nao_verificada": sum(c.posicao == 1 and not c.verificada for c in cs),
                 "top5": sum(c.posicao is not None and c.posicao <= top() for c in cs),
                 "nao_encontrou": sum(c.causa == NAO_ENCONTROU for c in cs),
+                "sem_resposta": sum(c.causa == SEM_RESPOSTA for c in cs),
                 "igual_errado": sum(c.igual_errado for c in cs), "certa_excluida": sum(c.certa_excluida for c in cs),
                 "errada_a_frente": sum(c.errada_a_frente for c in cs), "causas": causas}
 
@@ -225,16 +227,22 @@ def avaliar_caso(caso: Caso, resultados: list[dict]) -> Avaliado:
 
 
 def avaliar(casos: list[Caso], pesquisar: Callable[[str], list[dict]],
-            avisar: Callable[[str], None] = lambda m: None) -> Relatorio:
-    """pesquisar(pedido) -> as linhas da tabela. Um caso que falha conta como "não encontrou" e não para os outros."""
+            avisar: Callable[[str], None] = lambda m: None, sem_resposta: Callable[[], int] = lambda: 0) -> Relatorio:
+    """pesquisar(pedido) -> as linhas da tabela. Um caso que falha conta como "não encontrou" e não para os outros.
+    sem_resposta() -> quantos pedidos à rede não tinham resposta gravada até agora: um caso em que esse número sobe fica
+    "sem resposta gravada; corra --atualizar", e não conta como "não encontrou" nem como "piorou" (10.5)."""
     rel = Relatorio()
     for caso in casos:
+        antes = sem_resposta()
         try:
             linhas = pesquisar(caso.pedido)
         except Exception as e:  # noqa: BLE001
             avisar(f"Falhou: {caso.pedido if not caso.reservado else '(reservado)'}: {type(e).__name__}: {e}")
             linhas = []
-        rel.casos.append(avaliar_caso(caso, linhas))
+        if sem_resposta() > antes:
+            rel.casos.append(Avaliado(caso.pedido, caso.reservado, None, False, SEM_RESPOSTA, verificada=False))
+        else:
+            rel.casos.append(avaliar_caso(caso, linhas))
     return rel
 
 
@@ -255,7 +263,7 @@ def comparar(atual: dict, anterior: dict | None) -> dict[str, list[str]]:
     out: dict[str, list[str]] = {"melhorou": [], "piorou": []}
     for pedido, e in atual.items():
         antes = (anterior or {}).get(pedido)
-        if antes is None:
+        if antes is None or SEM_RESPOSTA in (e.get("causa"), antes.get("causa")):  # 10.5: sem resposta não piora
             continue
         d = _pontos(e) - _pontos(antes)
         if d:
@@ -289,13 +297,16 @@ def texto(rel: Relatorio, anterior: dict | None = None) -> str:
               f"({_pct(c['primeiro_nao_verificada'], c['casos'])})",
               f"  certa nas {top()} primeiras: {c['top5']} ({_pct(c['top5'], c['casos'])})",
               f"  não encontrou: {c['nao_encontrou']}",
+              *([f"  {SEM_RESPOSTA}: {c['sem_resposta']}"] if c["sem_resposta"] else []),
               f"  rejeitada à frente da certa: {c['errada_a_frente']}",
               f"  Igual errado: {c['igual_errado']}" + ("  (tem de ser 0)" if c["igual_errado"] else ""),
               f"  Certa excluída: {c['certa_excluida']}" + ("  (tem de ser 0)" if c["certa_excluida"] else "")]
     if c["causas"]:
         linhas.append("Erros por causa: " + ", ".join(f"{k} {v}" for k, v in sorted(c["causas"].items())))
     for a in rel.casos:
-        if not a.reservado and not a.certo:
+        if not a.reservado and a.causa == SEM_RESPOSTA:
+            linhas.append(f"  [{SEM_RESPOSTA}] {a.pedido}")
+        elif not a.reservado and not a.certo:
             onde = f"em {a.posicao}.º" if a.posicao else "não está"
             linhas.append(f"  [{a.causa}] {a.pedido} (a certa {onde}"
                           + ("; Igual errado" if a.igual_errado else "")

@@ -89,7 +89,7 @@ def correr(casos, modo: str, pasta: Path, atualizar: bool, refazer: bool = False
         def pesquisar(pedido: str) -> list[dict]:
             print(f"  [{modo}] {pedido[:64]}", flush=True)
             return linhas_do_pedido(searcher, pedido, modo)
-        rel = avaliacao.avaliar(casos, pesquisar, avisar=print)
+        rel = avaliacao.avaliar(casos, pesquisar, avisar=print, sem_resposta=lambda: gravado.sem_resposta)
     finally:
         searcher.fechar()
         store.close_all()

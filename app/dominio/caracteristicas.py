@@ -15,7 +15,7 @@ from functools import lru_cache
 
 from .medidas import _distancia, _NUM as _NUMEROS, _tem, _variantes, chave_marca, marca_reconhecida, MARCAS_COMUNS, simplify_query, tokens
 from . import parametros
-from .texto import code_norm, gamas_no_pedido, sem_acentos
+from .texto import code_norm, gamas_no_pedido, looks_like_code, sem_acentos
 from .tipos import SUBTIPOS, TIPOS
 
 Intervalo = tuple[float, float]  # (16, 16) = 16 A; (9, 13) = regulável de 9 a 13 A
@@ -328,6 +328,47 @@ def _num(s: str) -> float:
     return float(s.replace(",", "."))
 
 
+# 3.24: os números dentro de um código ("6EP1333-2BA20", "MNH1H-2-3/8-MS", "PUN-12X2-BL") não são medidas. As
+# designações normalizadas de roscas e cabos, reconhecidas pelo formato, continuam a ler-se ("G1/4", "M12", "3G2,5")
+_DESIGNACAO = re.compile(r"(?i)(?:g|r|rc|rp|bspp?|bspt|nptf?)\s?\d+(?:[.,]\d+)?(?:/\d+)?(?:\s?\d/\d+)?\"?"
+                         r"|m\d+(?:[.,]\d+)?(?:\s?x\s?\d+(?:[.,]\d+)?)?"
+                         r"|\d+\s?[gx]\s?\d+(?:[.,]\d+)?(?:\s?mm2?)?")
+_PEDACO_DE_CODIGO = re.compile(r"[A-Za-z0-9][A-Za-z0-9\-./,]*[A-Za-z0-9]")
+
+
+def codigos_no_texto(texto: str) -> list[str]:
+    """Os códigos escritos num texto (com letras e algarismos, ou só algarismos e pelo menos 6), sem as designações de
+    roscas e cabos (3.24)."""
+    out = []
+    # a vírgula entre letra e algarismo separa ("24V,5A"); entre algarismos é decimal ("3G2,5")
+    pedacos = [p for w in _PEDACO_DE_CODIGO.findall(texto or "") for p in re.split(r"(?<=[A-Za-z]),|,(?=[A-Za-z])", w)]
+    for w in pedacos:
+        # um código tem um pedaço com letras e algarismos juntos ("2BA20", "MNH1H"), ou só algarismos e pelo menos 6;
+        # "2-wire", "DC/10" e "QS-8" não ("DC/10" é "24 V DC/10 A")
+        misto = any(re.search(r"[A-Za-z]", p) and re.search(r"\d", p) for p in re.split(r"[-/.]", w))
+        if not (misto or re.fullmatch(r"\d{6,}", w)):
+            continue
+        if _DESIGNACAO.fullmatch(w) or not looks_like_code(w):
+            continue
+        out.append(w)
+    return out
+
+
+# dentro de um código, só as designações de roscas e de cabos com "G" ("QS-G1/4-8" diz G1/4; "PUN-12X2" não diz nada)
+# (a rosca com a barra: "G38" num código Festo é G3/8, mas pelo formato não se distingue de outra coisa)
+_DESIGNACAO_NO_CODIGO = re.compile(r"(?i)(?:g|r|rc|rp|bspp?|bspt|nptf?)\d+/\d+|m\d+(?:[.,]\d+)?(?:x\d+(?:[.,]\d+)?)?"
+                                   r"|\d+g\d+(?:[.,]\d+)?")
+
+
+def _sem_codigos(t: str, texto: str) -> str:
+    """t (já preparado) sem os códigos do texto: o que está dentro deles não se lê como medida, exceto as designações
+    de roscas e cabos, reconhecidas pelo formato (3.24)."""
+    for w in sorted(set(codigos_no_texto(texto)), key=len, reverse=True):
+        fica = " ".join(p for p in re.split(r"-", w) if _DESIGNACAO_NO_CODIGO.fullmatch(p))
+        t = re.sub(rf"(?<![a-z0-9]){re.escape(sem_acentos(w))}(?![a-z0-9])", f" {sem_acentos(fica)} ", t)
+    return t
+
+
 def _ler(texto: str, ctx: frozenset = frozenset(), pedido: bool = False) -> dict[str, set]:
     """As características escritas num texto, por tipo: {"A": {(16, 16)}, "curva": {"C"}, "cor": {"azul"}}. Os tipos que
     começam por "_" só ajudam a confirmar: não são exigências. ctx: o contexto da comparação (ver _contexto), que vale
@@ -378,6 +419,7 @@ def _ler(texto: str, ctx: frozenset = frozenset(), pedido: bool = False) -> dict
         t = padrao.sub(um, t)
 
     disjuntor, diferencial, cabo = (bool(p.search(t)) for p in (_DISJUNTOR, _DIFERENCIAL, _E_CABO))
+    t = _sem_codigos(t, texto)  # o tipo lê-se também pelo código ("5SY4116"); as medidas não (3.24)
 
     # 1. o que se parece com outras coisas e tem de sair primeiro
     tirar(_USO, lambda m: None)

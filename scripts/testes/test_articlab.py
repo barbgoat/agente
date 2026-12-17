@@ -8493,14 +8493,45 @@ def test_avaliacao__certa_excluida():
     assert rel.contas()["certa_excluida"] == 1 and "Certa excluída: 1  (tem de ser 0)" in av.texto(rel)
 
 
-def test_resultado__o_que_esta_dentro_do_codigo_pedido_nao_fica_por_confirmar():
-    """Pede-se um código: os números dentro dele ("3/8" e "2" em MNH1H-2-3/8-MS) não são características do pedido, e
-    o código pedido fica Igual (regra 4.4). Noutro código, nada muda."""
-    pedido = "Festo MNH1H-2-3/8-MS"
-    c = comparar(pedido, "Electroválvula Festo")
-    assert c.em_falta  # o comparar lê-os; quem os tira é o decidir, com o código
+def test_leituras__numeros_dentro_de_um_codigo_nao_sao_medidas():
+    """Os números dentro de um código nunca confirmam nem contradizem uma medida, no pedido e no produto; as designações
+    de roscas e cabos, reconhecidas pelo formato, leem-se, também dentro de um código (regra 3.24)."""
+    psu = "SITOP PSU100S 24 V/5 A 6EP1333-2BA20"
+    assert _estados("6EP1333-2BA20 fonte 24V 20A", psu)["corrente"] == NAO_CONFERE  # o "20" de 2BA20 não confirma
+    assert "número sem unidade" not in _estados("fonte 24V 5A", psu)
+    assert comparar("Festo MNH1H-2-3/8-MS", "Electroválvula Festo").em_falta == ()  # nem 3/8" nem "número 2"
+    c = comparar("Festo MNH1H-2-3/8-MS", "Electroválvula Festo")
     assert decidir("MNH1H-2-3/8-MS", True, False, 0, True, c, ref="MNH1H 2-3/8 MS")["confianca"] == IGUAL
-    assert decidir("MNH1H-2-3/8-MS", False, False, 0, True, c, ref="XYZ-1")["confianca"] == FALTA_CONFIRMAR
+    assert {k for k in _ler("Festo PUN-12X2-BL") if not k.startswith("_")} == set()
+    assert _ler("racor QS-G1/4-8")["rosca"] == {"G1/4"} and _ler("sensor M12 PNP")["rosca"] == {"M12"}
+    assert _ler("cabo H07V-K 3G2,5")["condutores"] == {"3G2,5"} and _ler("cabo XV-3G2,5-100")["condutores"] == {"3G2,5"}
+    assert _ler("disjuntor 5SY4116-7 1P C16")["A"] == {(16.0, 16.0)}
+    # um código tem um pedaço com letras e algarismos juntos, ou 6 algarismos: "DC/10", "2-wire" e "QS-8" não são
+    assert _ler("fonte 24 V DC/10 A")["A"] == {(10.0, 10.0)} and _ler("sensor NPN, 2-wire")["fios"] == {"2"}
+
+
+def test_avaliacao__sem_resposta_gravada_nao_e_erro(tmp_path):
+    """Um pedido sem resposta gravada aparece como "sem resposta gravada; corra --atualizar": não conta como "não
+    encontrou" nem como "piorou" (regra 10.5). O transporte gravado conta esses pedidos."""
+    from app.infra.gravacao_http import SemCache, TransporteGravado
+    t = TransporteGravado(tmp_path)
+    with httpx.Client(transport=t) as cl, pytest.raises(SemCache):
+        cl.get("https://site.pt/nao-gravado")
+    assert t.sem_resposta == 1
+
+    def pesquisar(p):
+        if p == "sem":
+            t.sem_resposta += 1  # como a pesquisa, que apanha o erro e devolve nada
+            return []
+        return [_r("A-1", IGUAL)]
+    rel = av.avaliar([av.Caso("com", ["A-1"]), av.Caso("sem", ["B-1"])], pesquisar, sem_resposta=lambda: t.sem_resposta)
+    assert [a.causa for a in rel.casos] == [None, av.SEM_RESPOSTA]
+    c = rel.contas()
+    assert (c["nao_encontrou"], c["sem_resposta"], c["causas"]) == (0, 1, {})
+    antes = {"com": {"posicao": 1, "causa": None}, "sem": {"posicao": 1, "causa": None}}
+    assert av.comparar(rel.estado(), antes) == {"melhorou": [], "piorou": []}
+    texto = av.texto(rel, antes)
+    assert "[sem resposta gravada; corra --atualizar] sem" in texto and "não encontrou: 0" in texto
 
 
 if __name__ == "__main__":

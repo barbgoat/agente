@@ -199,6 +199,8 @@ Cada grandeza compara-se só consigo mesma, mesmo com a mesma unidade:
   indicada (`Ue 400V 690V` e pedido de 500 V: "Por confirmar").
 - **Sinais** (`4-20 mA`) são uma designação, não uma corrente. Roscas (G1/4, M12) e secções de cabo (3G2,5) também.
 - Um número sem unidade continua "Por confirmar".
+- Os números dentro de um código ("6EP1333-2BA20") não são medidas; as designações de roscas e cabos ("G1/4",
+  "M12", "3G2,5") leem-se, também dentro de um código (`REGRAS.md`, 3.24).
 - **Fontes de alimentação**: a corrente é uma mínima até `fonte_max_vezes` vezes a pedida: confere e mostra o pedido
   ("10 A, pediu 5 A"), depois das que têm o valor exato. Mais do que isso, ou abaixo do pedido, não serve. Num
   disjuntor, diferencial, fusível ou relé térmico, outra corrente não serve (`REGRAS.md`, 3.2).
@@ -423,6 +425,8 @@ Para medir se uma mudança melhora a pesquisa: `avaliacao\avaliacao.csv` tem ped
 (vai para o Git: só a descrição do material e a referência, nunca clientes nem preços). Colunas: `pedido`,
 `referencia_certa` (várias separadas por `;`, ou `nenhuma` quando não há produto que sirva), `notas` e `reservado`
 (`sim` ou `não`). Os reservados não servem para afinar as regras: no relatório aparecem só em percentagem.
+Um pedido sem resposta gravada aparece como "sem resposta gravada; corra --atualizar" e não conta como "não
+encontrou" nem como "piorou".
 
 Para juntar um caso: na tabela de resultados, botão direito numa linha, **Juntar à avaliação** (logo a seguir a
 **Guardar esta referência**). Um pedido que já lá está ganha mais uma referência certa. Vai só o pedido inicial, sem as respostas às perguntas. As rejeitadas com motivo desse pedido entram na coluna `erradas` (`REF | motivo`), as de antes e as de depois de o juntar (a ordem dos cliques não conta), e a avaliação conta quantas vezes uma aparece à frente da certa.
@@ -467,7 +471,7 @@ e também antes de cada commit.
 | `interface` | `ui`, `janela`, `conversa`, `pesquisa_guiada`, `questionario`, `instancia_unica` |
 | `dados` | `copias`, `fase3_validacao_bd`, `fase4_orcamento_emails`, `fase5_fotos`, `fase6_sync`, `logs`, `arquitetura`, `dependencias` |
 
-889 testes, todos em `scripts\testes\test_articlab.py`, com os sites e motores falsos que usam. O ficheiro está dividido
+891 testes, todos em `scripts\testes\test_articlab.py`, com os sites e motores falsos que usam. O ficheiro está dividido
 por áreas, e o nome de cada teste começa pela área (`test_<área>__…`), por isso `correr_testes.bat niveis` corre só essa:
 
 | Área | Testa |

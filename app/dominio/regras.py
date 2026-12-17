@@ -148,8 +148,6 @@ def decidir(codigo: str | None, e_este: bool, variante: bool, n_variantes: int, 
     resultado). ref, texto: a referência encontrada e o que o produto diz. estado: o do produto, se não for novo."""
     partes, alerta = [], None
     maximo = parametros.v().flexiveis_max
-    if e_este and codigo:
-        c = _sem_o_codigo(c, codigo)
     trocado = not e_este and not variante and codigo_trocado(codigo, ref, texto)
     excluido = estado in ESTADOS_QUE_NAO_SERVEM
     if variante:
@@ -213,16 +211,6 @@ def decidir(codigo: str | None, e_este: bool, variante: bool, n_variantes: int, 
     teto = bool(alerta or conf == FALTA_CONFIRMAR and not pagina_lida or not comparavel or variante or trocado or (so_codigo and not e_este)
                 or estado)
     return {"confianca": conf, "duvida": " ".join(partes) or None, "alerta": alerta, "motivo": motivo, "teto": teto}
-
-
-def _sem_o_codigo(c: Comparacao, codigo: str) -> Comparacao:
-    """Quando se pede um código, o que se lê dentro dele ("3/8" em MNH1H-2-3/8-MS, "12x2" em PUN-12X2-BL) não é uma
-    característica do pedido: não fica por confirmar (4.4: é o código pedido)."""
-    do_codigo = set(comparar(codigo, "").em_falta)
-    if not do_codigo & set(c.em_falta):
-        return c
-    from dataclasses import replace
-    return replace(c, em_falta=tuple(x for x in c.em_falta if x not in do_codigo))
 
 
 # o estado do produto que o exclui (4.11); outro estado que não se sabe ("confirme na página") fica Falta confirmar

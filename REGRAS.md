@@ -249,6 +249,10 @@ Telemecanique, ou o contrário, fica por confirmar, nunca Não serve.
 - limites: `ficha_paginas` páginas, `ficha_mb` MB e `ficha_espera_s` de espera; cada ficha lida fica guardada
   `ficha_dias` dias.
 
+3.24 **Números dentro de um código** nunca confirmam nem contradizem uma medida: "6EP1333-2BA20" não diz 20 A, e
+"MNH1H-2-3/8-MS" não diz 3/8". Vale no pedido e no produto. Exceção: as designações normalizadas de roscas e cabos,
+reconhecidas pelo formato ("G1/4", "M12", "3G2,5"), também dentro de um código ("QS-G1/4-8" diz G1/4).
+
 ---
 
 ## 4. Resultado
@@ -442,6 +446,9 @@ motivo desse pedido entram como erradas. Sem clientes nem preços: o ficheiro va
 primeiras, não encontrou, rejeitada à frente da certa e dois erros que têm de ser 0:
 - **Igual errado:** a 1.ª linha é Igual e não é uma das certas, ou uma linha Igual é uma das erradas do pedido;
 - **Certa excluída:** a certa está entre os excluídos.
+
+10.5 Um pedido da avaliação sem resposta gravada aparece como "sem resposta gravada; corra --atualizar". Não conta como
+"não encontrou" nem como "piorou".
 
 ---
 

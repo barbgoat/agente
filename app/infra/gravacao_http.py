@@ -34,6 +34,7 @@ class TransporteGravado(httpx.BaseTransport):
         self.atualizar = atualizar or refazer   # vai à rede pelo que não está gravado
         self._rede = rede
         self.da_cache = self.da_rede = 0  # contas para o resumo
+        self.sem_resposta = 0  # pedidos que não estavam gravados (sem atualizar): a avaliação diz "corra --atualizar"
         self.por_host: Counter[str] = Counter()       # pedidos por site (gravados ou da rede)
         self.por_host_rede: Counter[str] = Counter()  # só os que foram à rede
 
@@ -51,6 +52,7 @@ class TransporteGravado(httpx.BaseTransport):
             return httpx.Response(d["status"], headers=d["headers"], content=base64.b64decode(d["corpo"]),
                                   request=request)
         if not self.atualizar:
+            self.sem_resposta += 1
             raise SemCache(f"não está gravado (use --atualizar): {request.method} {request.url}", request=request)
         if self._rede is None:
             self._rede = httpx.HTTPTransport()
