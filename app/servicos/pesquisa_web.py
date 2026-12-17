@@ -1,6 +1,8 @@
 """Pesquisa aberta na Web (Exa), depois das lojas: descobre páginas de fabricantes e lê nelas a referência.
 
-- No máximo exa_pesquisas por pedido: em português e, só se essa não der nada, em inglês.
+- No máximo exa_pesquisas por pedido, contando as em inglês (7.2): a) se o pedido diz a marca e ela tem site na lista,
+  só esse site; b) os sites dos fabricantes; c) por fim, as lojas. Uma pesquisa só poupa a seguinte se tiver dado
+  uma linha comparada: Igual, Falta confirmar com o código ou Muito parecido (7.10).
 - A Exa só dá os links: as páginas lê-as a app, com o leitor de sempre (só os sites da lista, com o robots.txt), no
   máximo exa_paginas por pesquisa e exa_tempo_s por pedido. Pára na primeira página que dê uma referência Igual.
 - A referência tem de estar escrita na página. Uma página de série, um PDF ou uma página que não se leu ficam no máximo
@@ -20,9 +22,9 @@ from typing import Callable
 from ..dominio import parametros
 
 from ..dominio.descoberta_web import (CATEGORIA, CODIGO_NO_TITULO, LISTA, PDF, SERIE, SERIE_ESCOLHA,
-                                      VARIANTE_NAO_LIDA, chave_da_pesquisa, escolher_variantes,
-                                      codigo_no_titulo, contador_texto,
-                                      em_ingles, ordenar_links, sem_lingua)
+                                      VARIANTE_NAO_LIDA, PassoDaExa, chave_da_pesquisa, escolher_variantes,
+                                      codigo_no_titulo, contador_texto, em_ingles, linha_comparada,
+                                      ordenar_links, passos_da_exa, sem_lingua)
 from ..dominio.caracteristicas import outra_versao
 from ..dominio.dominios_web import host_of, matching_domain, url_allowed
 from ..dominio.modelos import FALTA_CONFIRMAR, IGUAL, LinkWeb, PaginaFabricante, Site
@@ -141,55 +143,31 @@ class PesquisaWeb:
             out.avisos.append("Exa: não há sites na lista (config.json, secção \"exa\"). A pesquisa continuou sem a Exa.")
             return
         en = em_ingles(pedido)
-        textos = [("português", pedido)] + ([("inglês", en)] if en else [])
         cands: list[dict] = []
         nao_lidas: list[tuple[str, str]] = []
         vistos: set[str] = set()
         refs: set[str] = set()
-        series = feitas = 0
-        for i, (lingua, texto) in enumerate(textos[:parametros.v().exa_pesquisas]):
-            if i and (cands or series):
-                out.processo.append(f"Pesquisa em {lingua}: não feita, porque a primeira já deu resultados.")
-                break
+        feitas = 0
+        anterior: list[dict] = []  # os candidatos da pesquisa anterior
+        for i, passo in enumerate(passos_da_exa(pedido, self.sites, en)):
+            if i:  # 7.10: só se poupa a seguinte se a anterior deu uma linha comparada
+                boa = self._comparada(anterior, pedido, rejeitadas)
+                if boa is not None:
+                    out.processo.append(f"Pesquisa {passo.nome}: não feita, porque a anterior já deu uma linha comparada "
+                                        f"({boa['referencia']}, {boa['confianca']}).")
+                    break
+                out.processo.append("A pesquisa anterior não deu nenhuma linha comparada (Igual, Falta confirmar com o "
+                                    f"código ou Muito parecido): segue-se a pesquisa {passo.nome}.")
             if restante() < 1:
-                out.avisos.append(f"Exa: passaram {parametros.v().exa_tempo_s:g} s; a pesquisa em {lingua} não se fez.")
+                out.avisos.append(f"Exa: passaram {parametros.v().exa_tempo_s:g} s; a pesquisa {passo.nome} não se fez.")
                 break
-            links = self._descobrir(texto, lingua, out, ex, restante)
+            links = self._descobrir(passo, out, ex, restante)
             if links is None:
-                break  # falhou ou chegou ao limite: a segunda falhava da mesma forma
+                break  # falhou ou chegou ao limite: a seguinte falhava da mesma forma
             feitas += 1
-            parar, n = False, 0
-            for link in ordenar_links([x for x in links if url_allowed(x.url, self.sites)]):
-                if n >= parametros.v().exa_paginas:
-                    break
-                chave = sem_lingua(link.url)
-                if chave in vistos:
-                    continue
-                vistos.add(chave)
-                n += 1
-                if restante() < 0.5:
-                    out.avisos.append(f"Exa: passaram {parametros.v().exa_tempo_s:g} s; as outras páginas ficaram por abrir.")
-                    parar = True
-                    break
-                pag = self._ler(link.url, ex, min(TEMPO_PAGINA_S, restante()))
-                site = matching_domain(link.url, self.sites) or pag.dominio
-                cand = self._uma_pagina(out, pedido, quantidade, en, link, pag, site, ja, rejeitadas, refs, nao_lidas)
-                series += pag.tipo == SERIE and not pag.erro
-                if pag.tipo == SERIE and not pag.erro and pag.variantes:
-                    das_variantes, parar = self._variantes(out, pedido, quantidade, en, pag, site, ja, rejeitadas, refs,
-                                                           nao_lidas, ex, restante)
-                    cands += das_variantes
-                    if parar:
-                        break
-                if cand is None:
-                    continue
-                cands.append(cand)
-                sozinha = rank_candidates([dict(cand)], pedido, 0, None, PREFIXO)
-                if sozinha and sozinha[0]["confianca"] in BONS:
-                    out.processo.append(f"Parou aqui: esta página deu uma referência {sozinha[0]['confianca']}; "
-                                        "não se abriram mais.")
-                    parar = True
-                    break
+            anterior, parar = self._paginas(out, pedido, quantidade, en, passo, links, ja, rejeitadas, refs, vistos,
+                                            nao_lidas, ex, restante)
+            cands += anterior
             if parar:
                 break
         out.linhas = rank_candidates(cands, pedido, max_alt, rejeitadas, PREFIXO) if cands else []
@@ -203,22 +181,68 @@ class PesquisaWeb:
         if feitas and not out.linhas and not out.opcoes:
             out.avisos.append("Exa: não encontrou nos sites da lista páginas que sirvam para este pedido.")
 
-    def _descobrir(self, texto: str, lingua: str, out: ResultadoWeb, ex: ThreadPoolExecutor,
+    def _paginas(self, out: ResultadoWeb, pedido: str, quantidade, en: str | None, passo: PassoDaExa,
+                 links: list[LinkWeb], ja: set[str], rejeitadas: set[str], refs: set[str], vistos: set[str],
+                 nao_lidas: list, ex: ThreadPoolExecutor, restante: Callable[[], float]) -> tuple[list[dict], bool]:
+        """As páginas dos links de uma pesquisa, até exa_paginas (o mesmo artigo noutra língua só uma vez). (candidatos,
+        parar): pára na primeira que dê Igual, ou sem tempo."""
+        cands: list[dict] = []
+        n = 0
+        for link in ordenar_links([x for x in links if url_allowed(x.url, list(passo.sites))]):
+            if n >= parametros.v().exa_paginas:
+                break
+            chave = sem_lingua(link.url)
+            if chave in vistos:
+                continue
+            vistos.add(chave)
+            n += 1
+            if restante() < 0.5:
+                out.avisos.append(f"Exa: passaram {parametros.v().exa_tempo_s:g} s; as outras páginas ficaram por abrir.")
+                return cands, True
+            pag = self._ler(link.url, ex, min(TEMPO_PAGINA_S, restante()))
+            site = matching_domain(link.url, self.sites) or pag.dominio
+            cand = self._uma_pagina(out, pedido, quantidade, en, link, pag, site, ja, rejeitadas, refs, nao_lidas)
+            if pag.tipo == SERIE and not pag.erro and pag.variantes:
+                das_variantes, parar = self._variantes(out, pedido, quantidade, en, pag, site, ja, rejeitadas, refs,
+                                                       nao_lidas, ex, restante)
+                cands += das_variantes
+                if parar:
+                    return cands, True
+            if cand is None:
+                continue
+            cands.append(cand)
+            sozinha = rank_candidates([dict(cand)], pedido, 0, None, PREFIXO)
+            if sozinha and sozinha[0]["confianca"] in BONS:
+                out.processo.append(f"Parou aqui: esta página deu uma referência {sozinha[0]['confianca']}; "
+                                    "não se abriram mais.")
+                return cands, True
+        return cands, False
+
+    @staticmethod
+    def _comparada(cands: list[dict], pedido: str, rejeitadas: set[str]) -> dict | None:
+        """A primeira linha comparada destes candidatos (7.10), ou None."""
+        if not cands:
+            return None
+        linhas = rank_candidates([dict(c) for c in cands], pedido, 0, rejeitadas, PREFIXO)
+        return next((r for r in linhas if linha_comparada(r)), None)
+
+    def _descobrir(self, passo: PassoDaExa, out: ResultadoWeb, ex: ThreadPoolExecutor,
                    restante: Callable[[], float]) -> list[LinkWeb] | None:
-        """Os links desta pesquisa: os guardados, se for igual a uma de há menos de 7 dias, ou os da Exa (conta para o
-        limite). None se falhou ou se chegou ao limite do mês."""
-        uso, sites = self.lig.uso_descoberta, self.sites
+        """Os links desta pesquisa: os guardados, se for igual a uma de há menos de exa_cache_dias dias, ou os da Exa
+        (conta para o limite). None se falhou ou se chegou ao limite do mês."""
+        uso, sites, texto = self.lig.uso_descoberta, list(passo.sites), passo.texto
         chave = chave_da_pesquisa(texto, sites, PAIS)
         guardada = uso.guardada(chave)
         if guardada is not None:
-            out.processo.append(f"Pesquisa em {lingua} «{texto}»: igual a uma de há menos de 7 dias, não se pagou outra "
-                                f"vez ({_links(len(guardada))}).")
+            out.processo.append(f"Pesquisa {passo.nome} «{texto}» em {', '.join(sites)}: igual a uma de há menos de "
+                                f"{parametros.v().exa_cache_dias:g} dias, não se pagou outra vez "
+                                f"({_links(len(guardada))}).")
             return guardada
         usadas, limite = uso.usadas(), self.opcoes.limite_mensal
         if usadas >= limite:
             out.avisos.append(f"Exa: chegou ao limite do mês ({usadas} de {limite}, neste computador). A pesquisa "
                               "continuou sem a Exa.")
-            out.processo.append(f"Pesquisa em {lingua}: não feita, limite do mês atingido.")
+            out.processo.append(f"Pesquisa {passo.nome}: não feita, limite do mês atingido.")
             return None
         self.progress(f"Pesquisa na Web (Exa): {texto}")
         espera = max(0.1, min(parametros.v().exa_espera_s, restante()))
@@ -226,23 +250,23 @@ class PesquisaWeb:
         try:
             links = futuro.result(timeout=espera)
         except ErroDescoberta as e:
-            return self._falhou(out, lingua, str(e), e.contou)
+            return self._falhou(out, passo, str(e), e.contou)
         except TimeoutError:
-            return self._falhou(out, lingua, f"não respondeu em {_s(espera)}", True)
+            return self._falhou(out, passo, f"não respondeu em {_s(espera)}", True)
         except Exception as e:  # um erro inesperado não estraga a resposta das lojas
-            return self._falhou(out, lingua, f"erro inesperado ({type(e).__name__})", False)
+            return self._falhou(out, passo, f"erro inesperado ({type(e).__name__})", False)
         uso.contar()
         out.pesquisas += 1
         uso.guardar(chave, links)
-        out.processo.append(f"Pesquisa em {lingua} «{texto}» em {', '.join(sites)}: {_links(len(links))}.")
+        out.processo.append(f"Pesquisa {passo.nome} «{texto}» em {', '.join(sites)}: {_links(len(links))}.")
         return links
 
-    def _falhou(self, out: ResultadoWeb, lingua: str, motivo: str, contou: bool) -> None:
+    def _falhou(self, out: ResultadoWeb, passo: PassoDaExa, motivo: str, contou: bool) -> None:
         if contou:  # o pedido chegou à Exa: pode ter sido cobrado
             self.lig.uso_descoberta.contar()
             out.pesquisas += 1
         out.avisos.append(f"Exa: {motivo}. A pesquisa continuou sem a Exa.")
-        out.processo.append(f"Pesquisa em {lingua}: falhou ({motivo}).")
+        out.processo.append(f"Pesquisa {passo.nome}: falhou ({motivo}).")
         return None
 
     def _ler(self, url: str, ex: ThreadPoolExecutor, espera: float) -> PaginaFabricante:

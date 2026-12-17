@@ -901,6 +901,32 @@ def o_que_se_pede(pedido: str) -> str | None:
     return next(iter(palavras_em_falta(pedido, "")), None)
 
 
+def contexto_da_telemecanique(pedido: str) -> str | None:
+    """3.22: "comando" se o pedido for de um aparelho de comando (aí a Telemecanique é Schneider Electric), "sensor" se
+    for de um sensor (a marca própria Telemecanique Sensors); None nos outros."""
+    regras = parametros.atual()
+    o_que = sem_acentos(o_que_se_pede(pedido) or pedido).lower()
+    if any(re.search(rf"\b{re.escape(w)}", o_que) for w in regras.telemecanique_comando):
+        return "comando"
+    if any(re.search(rf"\b{re.escape(w)}", o_que) for w in regras.telemecanique_sensores):
+        return "sensor"
+    return None
+
+
+def marcas_de_hoje(pedido: str, marcas: Collection[str] = MARCAS_COMUNS) -> list[str]:
+    """As marcas que o pedido diz, pelo nome de hoje e sem repetidas (3.20, 3.22): "Merlin Gerin" -> "schneider";
+    "Telemecanique" num aparelho de comando -> "schneider"."""
+    antigas = {chave_marca(k): chave_marca(v) for k, v in parametros.atual().marcas_antigas.items()}
+    comando = contexto_da_telemecanique(pedido) == "comando"
+    out: list[str] = []
+    for m in marcas_em(pedido, {*marcas, *antigas}):
+        m = antigas.get(m, m)
+        m = "schneider" if comando and m == "telemecanique" else m
+        if m not in out:
+            out.append(m)
+    return out
+
+
 def palavras_em_falta(pedido: str, produto: str, minimo: int = 4) -> list[str]:
     """Palavras do pedido que não estão no produto, nem por outras formas ("tomada" e "tom"). Sem medidas nem marcas.
     minimo: letras que uma palavra precisa de ter para contar (3 conta "fio")."""
@@ -1376,9 +1402,8 @@ def comparar(pedido: str, produto: str, pagina: str = "", marca: str | None = No
 
     # 3.20 e 3.22: os nomes antigos de uma marca e a Telemecanique
     antigas = {chave_marca(k): (k.title(), v) for k, v in regras.marcas_antigas.items()}  # "merlin": ("Merlin Gerin", ..)
-    o_que = sem_acentos(o_que_se_pede(pedido) or pedido).lower()
-    comando = any(re.search(rf"\b{re.escape(w)}", o_que) for w in regras.telemecanique_comando)
-    sensor = not comando and any(re.search(rf"\b{re.escape(w)}", o_que) for w in regras.telemecanique_sensores)
+    contexto = contexto_da_telemecanique(pedido)
+    comando, sensor = contexto == "comando", contexto == "sensor"
 
     def hoje(m: str) -> str:
         m = chave_marca(antigas[m][1]) if m in antigas else m

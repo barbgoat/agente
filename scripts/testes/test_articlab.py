@@ -104,9 +104,10 @@ from app.ui.settings_dialog import SettingsDialog
 from main import definicoes, ligacoes, nova_janela, pasta_dos_projetos
 import app.servicos.pesquisa_web as pesquisa_web
 from app.dominio.descoberta_web import (ARTIGO, BOTAO, CATEGORIA, CHAMAR, contador_texto, DESLIGADA, em_ingles,
-                                        lingua_do_link, MENSAGEM_A_CONFIRMAR, NAO, ordenar_links, PESQUISAR_NA_MESMA,
-                                        PROCURAR_TAMBEM, quando_chamar, referencia_na_pagina, referencia_no_endereco,
-                                        SERIE, SERIE_ESCOLHA, serie_no_nome)
+                                        linha_comparada, lingua_do_link, mensagem_a_confirmar, NAO, ordenar_links,
+                                        passos_da_exa, PESQUISAR_NA_MESMA, PROCURAR_TAMBEM, quando_chamar,
+                                        referencia_na_pagina, referencia_no_endereco, SERIE, SERIE_ESCOLHA,
+                                        serie_no_nome)
 from app.dominio.essenciais import o_que_falta
 from app.dominio.modelos import LinkWeb
 from app.dominio.regras import codigo_trocado, not_found
@@ -6086,7 +6087,7 @@ def test_exa__com_resposta_das_lojas_nao_se_gasta_nenhuma(store, project, chave_
     s._na_web(res)
     assert pedidos == [] and res.web.get("botao") == botao and len(res.resultados) == 1
     if botao:  # "Procurar também na web": só com o clique, e conta para o limite
-        assert res.web["mensagem"] == MENSAGEM_A_CONFIRMAR
+        assert res.web["mensagem"] == mensagem_a_confirmar() and "gasta até 3 pesquisas" in res.web["mensagem"]
         r = s.procurar_na_web(res.pedido, None, {norm_ref("PUN-12X2-BL")})
         assert len(pedidos) == 1 and r.resultados[0]["referencia"] == "QSL-10H"
         assert r.web["contador"] == "Exa: 1 de 1000 este mês, neste computador."
@@ -6225,7 +6226,7 @@ def test_exa__pagina_de_serie_e_opcao_sem_referencia(store, project, chave_exa):
     assert (r["confianca"], r["referencia"], r["duvida"], r["descricao"]) == (
         FALTA_CONFIRMAR, "", SERIE_ESCOLHA, "Cilindro padronizado DSBC") and r["opcao"]  # regra 4.5
     assert not can_validate(r) and "DSBC-32-100-PPVA-N3" not in json.dumps(res.resultados)  # nunca se monta o código
-    assert len(pedidos) == 1 and res.n_opcoes == 1  # a série chegou: não se pesquisa em inglês
+    assert len(pedidos) == 2 and res.n_opcoes == 1  # a série não é uma linha comparada: pesquisa-se em inglês (7.10)
 
 
 @pytest.mark.parametrize("url, motivo", [
@@ -6333,13 +6334,88 @@ def test_exa__em_ingles_so_se_o_portugues_nao_der_nada(store, project, chave_exa
     assert res.resultados[0]["referencia"] == "QSL-10H"
 
 
-def test_exa__no_maximo_2_pesquisas_por_pedido(store, project, chave_exa):
+def test_exa__no_maximo_3_pesquisas_por_pedido(store, project, chave_exa):
+    """No máximo exa_pesquisas (3) por pedido, contando a em inglês: os fabricantes em português e em inglês e, por fim,
+    as lojas (regra 7.2)."""
     pedidos = []
-    s = com_exa(store, project, [[], [], [FESTO_PT]], pedidos)
+    s = com_exa(store, project, [[], [], [], [FESTO_PT]], pedidos)
+    s.cfg.exa.sites = [*SITES_EXA, "pt.rs-online.com"]
     res = sem_resposta("racor cotovelo 10mm")
     s._na_web(res)
-    assert len(pedidos) == 2 and res.resultados[0]["confianca"] == NAO_ENCONTRADO
+    assert [p[0]["query"] for p in pedidos] == ["racor cotovelo 10mm", "fitting elbow 10mm", "racor cotovelo 10mm"]
+    assert pedidos[-1][0]["includeDomains"] == ["pt.rs-online.com"]
+    assert res.resultados[0]["confianca"] == NAO_ENCONTRADO
     assert "Exa: não encontrou nos sites da lista páginas que sirvam para este pedido." in res.avisos
+
+
+def test_exa__ordem_site_da_marca_fabricantes_e_lojas(store, project, chave_exa, monkeypatch):
+    """A ordem das pesquisas na Exa: a) a marca que o pedido diz, só no site dela (a ligação está no regras.toml); b) os
+    outros fabricantes; c) por fim, as lojas. Sem marca com site na lista (Telemecanique num contactor é Schneider
+    Electric, 3.22), começa nos fabricantes. A em inglês só ocupa uma pesquisa que sobre, antes das lojas. As lojas da
+    lista (pt.rs-online.com) estão no regras.toml; os outros sites são de fabricantes (regras 7.1, 7.2)."""
+    sites = [*SITES_EXA, "pt.rs-online.com"]
+    assert [(p.passo, p.lingua, p.sites) for p in passos_da_exa("racor Festo 8mm", sites, "fitting festo 8mm")] == [
+        ("a", "português", ("festo.com",)), ("b", "português", ("smc.eu", "fabricante3.com")),
+        ("c", "português", ("pt.rs-online.com",))]  # as 3 já se gastam: o inglês não tira o lugar à loja
+    assert [(p.passo, p.lingua, p.texto) for p in passos_da_exa("racor cotovelo 10mm", sites, "fitting elbow 10mm")] == [
+        ("b", "português", "racor cotovelo 10mm"), ("b", "inglês", "fitting elbow 10mm"),
+        ("c", "português", "racor cotovelo 10mm")]
+    assert [p.passo for p in passos_da_exa("racor Festo 8mm", ["festo.com", "pt.rs-online.com"], "fitting festo 8mm")] \
+        == ["a", "a", "c"]  # sem outros fabricantes, o inglês fica no site da marca
+    tele = ["telemecaniquesensors.com", "smc.eu"]
+    assert [p.sites for p in passos_da_exa("sensor indutivo Telemecanique M12", tele)] == [
+        ("telemecaniquesensors.com",), ("smc.eu",)]
+    assert [p.sites for p in passos_da_exa("contactor Telemecanique 9A", tele)] == [tuple(tele)]
+    # a ligação entre a marca e o site vem do regras.toml
+    with monkeypatch.context() as m:
+        m.setattr(parametros, "_atual", replace(parametros.atual(), exa_marcas={"festo": "smc.eu"}))
+        assert passos_da_exa("racor Festo 8mm", sites)[0].sites == ("smc.eu",)
+    texto = (RAIZ / "regras.toml").read_text(encoding="utf-8")
+    with pytest.raises(regras_mod.RegrasInvalidas, match="exa.marcas"):
+        regras_mod.interpretar(texto.replace('festo = "festo.com"', "festo = 3"))
+    # na pesquisa: cada uma só nos sites do seu passo (um link de outro site não se abre), e no máximo 3
+    pedidos, log = [], []
+    s = com_exa(store, project, [[DSBC], [FESTO_PT], [], [FESTO_PT]], pedidos, log)
+    s.cfg.exa.sites = sites
+    res = sem_resposta("cilindro pneumático Festo, diâmetro 32, curso 100")
+    s._na_web(res)
+    assert [p[0]["includeDomains"] for p in pedidos] == [["festo.com"], ["smc.eu", "fabricante3.com"],
+                                                         ["pt.rs-online.com"]]
+    assert DSBC in log and FESTO_PT not in log
+    assert any(x.startswith("Pesquisa c) nas lojas, em português") for x in res.processo["exa"])
+
+
+def test_exa__so_poupa_a_seguinte_uma_linha_comparada(store, project, chave_exa, tmp_path):
+    """Uma pesquisa só poupa a seguinte se deu uma linha comparada: Igual, Muito parecido ou Falta confirmar com o
+    código. Uma série, um PDF, uma página ou uma variante que não se leu e um código só no título não contam, nem um
+    Não serve (regra 7.10)."""
+    base = {"referencia": "MN1H-2-3/8-MS", "confianca": FALTA_CONFIRMAR}
+    assert linha_comparada(base) and linha_comparada({**base, "confianca": IGUAL})
+    assert linha_comparada({**base, "confianca": MUITO_PARECIDO})
+    assert not linha_comparada({**base, "referencia": ""})  # série, PDF, página que não se leu: só o link
+    assert not linha_comparada({**base, "opcao": True})  # variante não lida, código no título: não se comparou
+    assert not linha_comparada({**base, "confianca": NAO_SERVE, "excluido": True})
+    # Falta confirmar com o código (outro código que o pedido): não se faz a seguinte
+    pedidos = []
+    s = com_exa(store, project, [["https://www.festo.com/us/en/a/161727"], [FESTO_PT]], pedidos)
+    res = sem_resposta("Festo MNH1H-2-3/8-MS")
+    s._na_web(res)
+    assert len(pedidos) == 1 and res.resultados[0]["confianca"] == FALTA_CONFIRMAR
+    assert any("não feita, porque a anterior já deu uma linha comparada (MN1H-2-3/8-MS, Falta confirmar)" in x
+               for x in res.processo["exa"])
+    # uma série sem variantes, e uma variante que deu Não serve (a página do artigo diz 3/8 NPT): faz-se a seguinte
+    for respostas, pedido, feitas in (([[DSBC], []], "cilindro diâmetro 32 curso 100", 2),
+                                      ([[URL_MN2H]], "eletroválvula Festo 2/2 vias G3/8 latão", 3)):
+        pedidos = []
+        res = com_exa(store, project, respostas, pedidos, tmp=tmp_path / str(feitas)).procurar_na_web(pedido)
+        assert len(pedidos) == feitas, pedido
+        assert any(x.startswith("A pesquisa anterior não deu nenhuma linha comparada") for x in res.processo["exa"])
+    # um código só no título de uma página que não se leu (HTTP 403) também não conta
+    s = com_exa_titulos(store, project, [("https://www.festo.com/pt/pt/a/999999", "QSL-10H - Racor rápido em L | Festo PT")],
+                        tmp=tmp_path / "titulo")
+    res = sem_resposta("racor cotovelo 10mm")
+    s._na_web(res)
+    assert res.resultados[0]["referencia"] == "QSL-10H" and s.lig.uso_descoberta.usadas() == 2
 
 
 @pytest.mark.parametrize("url, lingua", [
@@ -6589,7 +6665,9 @@ def test_codigos__exa_modelo_no_nome_e_pagina_da_serie(store, project, chave_exa
     [r] = res.resultados
     assert (r["confianca"], r["referencia"], r["duvida"]) == (FALTA_CONFIRMAR, "", SERIE_ESCOLHA)
     assert "(DSBC)" in r["porque"] and "1463254" not in r["referencia"]
-    assert len(pedidos) == 1  # a série chegou: não se pesquisa em inglês
+    # a série não é uma linha comparada (7.10): a) festo.com, b) os outros fabricantes, em português e em inglês (7.2)
+    assert [p[0]["includeDomains"] for p in pedidos] == [["festo.com"], ["smc.eu", "fabricante3.com"],
+                                                         ["smc.eu", "fabricante3.com"]]
 
 
 def test_codigos__exa_codigo_diferente_do_pedido_e_alternativa(store, project, chave_exa):
@@ -6710,7 +6788,7 @@ def test_tipos__nenhum_do_tipo_segue_para_a_web(store, project, monkeypatch, cha
     s = com_exa(store, project, [[DSBC]], pedidos)
     _so_tampas(s, monkeypatch)
     res = s.search_without_engine(CILINDRO)
-    assert len(pedidos) == 1
+    assert len(pedidos) == 3  # a série não é uma linha comparada: seguem-se os outros fabricantes (regras 7.2, 7.10)
     [r] = [x for x in res.resultados if x.get("origem") == "exa"]
     assert (r["confianca"], r["referencia"], r["descricao"]) == (FALTA_CONFIRMAR, "", "Cilindro padronizado DSBC")
     assert not any(x["referencia"] in ("201430", "201437") for x in res.resultados)
@@ -6744,7 +6822,7 @@ def test_tipos__motor_falhou_e_a_web_continua(store, project, chave_exa):
     res = sem_resposta("cilindro diâmetro 32 curso 100")
     res.erro = "Google Gemini: sem ligação ao endpoint (ReadTimeout)."
     s._na_web(res)
-    assert len(pedidos) == 1 and res.resultados[0]["confianca"] == FALTA_CONFIRMAR
+    assert len(pedidos) == 2 and res.resultados[0]["confianca"] == FALTA_CONFIRMAR  # a série não poupa a seguinte (7.10)
     assert res.erro is None and res.motor is None
     assert [a for a in res.avisos if a.startswith("O motor falhou: Google Gemini: sem ligação ao endpoint "
                                                   "(ReadTimeout). Os resultados")]
@@ -7510,12 +7588,34 @@ def test_exa__serie_pistas_so_escolhem_o_que_abrir():
     2 empatadas, nenhuma; nenhuma pista no código, nenhuma."""
     from app.dominio.descoberta_web import escolher_variantes, pistas_do_pedido
     v = [("MN1H-2-1/4-MS", "a"), ("MN1H-2-3/8-MS", "b"), ("MN1H-2-1 1/2-MS", "c")]
-    assert pistas_do_pedido("eletroválvula Festo 2/2 vias G3/8 latão") == {"3/8", "MS"}
+    assert pistas_do_pedido("eletroválvula Festo 2/2 vias G3/8 latão") == {"3/8", "G38", "MS"}
     assert pistas_do_pedido("cilindro pneumático 32x100") == {"32", "100"}
     assert escolher_variantes(v, "eletroválvula Festo 2/2 vias G3/8 latão")[:2] == ([("MN1H-2-3/8-MS", "b")], [])
     assert escolher_variantes(v, "eletroválvula Festo 3/8 NPT")[0] == [("MN1H-2-3/8-MS", "b")]  # escolhe; não confirma
     assert escolher_variantes(v, "eletroválvula Festo 2/2 latão")[:2] == ([], v)  # 3 empatadas
     assert escolher_variantes(v, "eletroválvula Festo 24 V")[:2] == ([], [])
+
+
+def test_exa__serie_rosca_escrita_no_codigo():
+    """"G38" num código é G3/8 e "N38" é 3/8 NPT, e o mesmo para 1/8, 1/4, 1/2 e 3/4. Só escolhe que variantes abrir, e
+    nunca uma de outra família: um pedido de G (ou "rosca 3/8", que aceita G) nunca abre NPT, nem 3/8 NPT abre G. Quem
+    confirma é a página do artigo (regras 7.5, 3.17)."""
+    from app.dominio.descoberta_web import escolher_variantes, pistas_do_pedido
+    assert pistas_do_pedido("eletroválvula 1/4 NPT") == {"1/4", "N14"}
+    assert pistas_do_pedido("eletroválvula rosca 1/2") == {"1/2", "G12"}
+    assert pistas_do_pedido("eletroválvula 3/4 BSP") == {"3/4", "G34"}
+    assert pistas_do_pedido("válvula R1/8") == {"1/8"}  # R (cónica): nem G nem NPT
+    g38, n38, g14 = (("VZWM-L-M22C-G38-150-1P4-6", "g38"), ("VZWM-L-M22C-N38-150-1P4-6", "n38"),
+                     ("VZWM-L-M22C-G14-150-1P4-6", "g14"))
+    assert escolher_variantes([g38, n38, g14], "eletroválvula 2/2 vias G3/8 24 V")[:2] == ([g38], [])
+    assert escolher_variantes([g38, n38, g14], "eletroválvula 2/2 vias rosca 3/8")[:2] == ([g38], [])
+    assert escolher_variantes([g38, n38, g14], "eletroválvula 2/2 vias 3/8 NPT")[:2] == ([n38], [])
+    # a de outra família nunca se escolhe, mesmo que tenha outras pistas, e nem fica empatada
+    n38_ms = ("VZWM-L-M22C-N38-MS", "n38_ms")
+    assert escolher_variantes([n38_ms, g14], "eletroválvula G3/8 latão")[:2] == ([], [])
+    assert escolher_variantes([n38_ms, ("MN1H-2-3/8-MS", "ms")], "eletroválvula G3/8 latão")[:2] == (
+        [("MN1H-2-3/8-MS", "ms")], [])
+    assert escolher_variantes([g38], "eletroválvula 3/8 NPT")[:2] == ([], [])
 
 
 def test_exa__serie_abre_a_variante_e_confirma_na_pagina_do_artigo(store, project, chave_exa, tmp_path):
@@ -8094,9 +8194,9 @@ def test_regras_ficheiro__sem_ficheiro_vale_a_copia_boa_e_avisa(tmp_path):
     try:
         regras, aviso = regras_mod.carregar(ficheiro, copia)
         assert aviso is None and copia.read_text(encoding="utf-8") == texto  # a cópia boa grava-se
-        ficheiro.write_text(texto.replace("exa_pesquisas = 2", "exa_pesquisas = dois"), encoding="utf-8")
+        ficheiro.write_text(re.sub(r"exa_pesquisas = \d+", "exa_pesquisas = dois", texto), encoding="utf-8")
         regras, aviso = regras_mod.carregar(ficheiro, copia)
-        assert regras.valores.exa_pesquisas == 2 and "última versão boa" in aviso
+        assert regras.valores.exa_pesquisas == REGRAS.valores.exa_pesquisas and "última versão boa" in aviso
         ficheiro.unlink()
         regras, aviso = regras_mod.carregar(ficheiro, copia)
         assert "não existe" in aviso

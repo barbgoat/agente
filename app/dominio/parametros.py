@@ -82,6 +82,8 @@ class Regras:
     medidas_de_comprimento: dict[str, tuple[str, ...]]
     estado: dict[str, tuple[str, ...]]        # recondicionado, usado, outlet -> palavras; nao_contam; campos
     fornecedores_habituais: tuple[str, ...]
+    exa_lojas: tuple[str, ...]                # 7.1: os sites da lista da Exa que são lojas (os outros: fabricantes)
+    exa_marcas: dict[str, str]                # 7.2 a): marca (a primeira palavra, minúsculas, sem acentos) -> site
 
     def valor(self, nome: str) -> float:
         return getattr(self.valores, nome)

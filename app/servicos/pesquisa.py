@@ -25,7 +25,7 @@ from typing import Callable
 
 from ..dominio.confirmacao import comparar_preco
 from ..dominio import parametros
-from ..dominio.descoberta_web import (BOTAO, DESLIGADA, MENSAGEM_A_CONFIRMAR, mensagem_do_vago, NAO, PESQUISAR_NA_MESMA,
+from ..dominio.descoberta_web import (BOTAO, DESLIGADA, mensagem_a_confirmar, mensagem_do_vago, NAO, PESQUISAR_NA_MESMA,
                                       PROCURAR_TAMBEM, quando_chamar, sem_resultado_bom)
 from ..dominio.essenciais import o_que_falta
 from ..dominio.dominios_web import matching_domain
@@ -576,7 +576,7 @@ class Searcher:
         if decisao == NAO:
             return
         if decisao == BOTAO:
-            res.web = {"botao": PROCURAR_TAMBEM, "mensagem": MENSAGEM_A_CONFIRMAR}
+            res.web = {"botao": PROCURAR_TAMBEM, "mensagem": mensagem_a_confirmar()}
             return
         falta = o_que_falta(res.pedido)
         if falta is not None and falta.falta:

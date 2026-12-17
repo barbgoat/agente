@@ -26,7 +26,7 @@ base_espera_s = 8             # espera pela loja para confirmar uma referência 
 motor_termos = 4              # termos de pesquisa que o motor propõe (6.5)
 toda_a_web_pesquisas = 1      # pesquisas por clique em "Procurar em toda a web" (6.7)
 # 7. Exa
-exa_pesquisas = 2             # pesquisas por pedido (7.2)
+exa_pesquisas = 3             # pesquisas por pedido, contando as em inglês (7.2)
 exa_paginas = 4               # páginas abertas por pesquisa (7.2)
 exa_variantes = 2             # variantes de uma série abertas (7.2, 7.5)
 exa_tempo_s = 20              # tempo total da Exa por pedido (7.2)
@@ -120,3 +120,15 @@ campos = ["estado", "condicao", "condition"]
 # 5.3 Fornecedores habituais, pela ordem de preferência
 [ordem]
 fornecedores_habituais = ["loja.sonepar.pt"]
+
+# 7.1 e 7.2 Pesquisa na Web (Exa): os sites da lista (config.json) que são lojas pesquisam-se por fim; os outros são de
+# fabricantes. "marcas": a marca (a primeira palavra do nome, em minúsculas e sem acentos) e o site dela. Uma marca
+# cujo site está na lista pesquisa-se primeiro só nesse site.
+[exa]
+lojas = ["pt.rs-online.com"]
+
+[exa.marcas]
+festo = "festo.com"
+smc = "smc.eu"
+siemens = "siemens.com"
+telemecanique = "telemecaniquesensors.com"

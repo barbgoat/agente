@@ -2,7 +2,9 @@
 
 - Quando se chama: só quando a base local, os catálogos e as lojas não dão exato, provável nem a confirmar. Se só dão
   "a confirmar", não se chama sozinha: fica o botão "Procurar também na web".
-- Em que línguas: primeiro o pedido em português e, só se esse não der nada, em inglês (glossário fixo, sem motor).
+- Por que ordem se pesquisa (7.2): a) o site da marca que o pedido diz, b) os sites dos fabricantes, c) por fim, as
+  lojas; em português, e em inglês (glossário fixo, sem motor) só numa pesquisa que sobre. Uma pesquisa só poupa a
+  seguinte se tiver dado uma linha comparada (7.10).
 - Por que ordem se abrem os links: português, inglês, sem língua conhecida e, no fim, as outras línguas (espanhol,
   francês...). O mesmo artigo em vários países conta uma vez.
 - O que se lê de uma página de fabricante: a referência escrita no nome da página (nunca montada), ou a série.
@@ -11,10 +13,11 @@
 from __future__ import annotations
 
 import re
+from dataclasses import dataclass
 from urllib.parse import parse_qsl, unquote, urlencode, urlparse
 
-from .dominios_web import normalize_domain
-from .modelos import FALTA_CONFIRMAR, IGUAL, nivel
+from .dominios_web import domain_allowed, normalize_domain
+from .modelos import FALTA_CONFIRMAR, IGUAL, MUITO_PARECIDO, nivel
 from .regras import code_in_text
 from .texto import codigo_modelo, codigo_no_pedido, norm_ref, sem_acentos
 from . import parametros
@@ -24,9 +27,13 @@ ARTIGO, SERIE, CATEGORIA, PDF, LISTA = "artigo", "série", "categoria", "pdf", "
 CODIGO_NO_TITULO = "Código no título; página não verificada"
 PROCURAR_TAMBEM = "Procurar também na web"
 PESQUISAR_NA_MESMA = "Pesquisar na mesma"
-MENSAGEM_A_CONFIRMAR = ("As lojas só deram resultados com características por confirmar. Pode procurar também na Web (Exa): gasta até 2 "
-                        "pesquisas do limite do mês.")
 DESLIGADA = "A pesquisa na Web (Exa) está desligada: liga-se no botão Web (Exa), na barra de cima."
+
+
+def mensagem_a_confirmar() -> str:
+    """O texto do botão "Procurar também na web", com as pesquisas que pode gastar (exa_pesquisas, 7.2)."""
+    return ("As lojas só deram resultados com características por confirmar. Pode procurar também na Web (Exa): gasta "
+            f"até {parametros.v().exa_pesquisas} pesquisas do limite do mês.")
 
 
 def sem_resultado_bom(pedido: str) -> str:
@@ -170,6 +177,66 @@ def ordenar_links(links: list) -> list:
 def chave_da_pesquisa(texto: str, sites: list[str], pais: str) -> str:
     """O que torna duas pesquisas iguais (para a cache): o texto, os sites e o país."""
     return f"{' '.join(texto.lower().split())}|{','.join(sorted(sites))}|{pais}"
+
+
+# ========================================================================================== a ordem das pesquisas
+_ONDE = {"a": "no site da marca", "b": "nos sites dos fabricantes", "c": "nas lojas"}
+
+
+@dataclass(frozen=True)
+class PassoDaExa:
+    """Uma pesquisa na Exa (7.2): o passo (a: o site da marca, b: os sites dos fabricantes, c: as lojas), a língua, o
+    texto e os sites."""
+    passo: str
+    lingua: str
+    texto: str
+    sites: tuple[str, ...]
+
+    @property
+    def nome(self) -> str:
+        return f"{self.passo}) {_ONDE[self.passo]}, em {self.lingua}"
+
+
+def _na_lista(site: str, dominios) -> bool:
+    return domain_allowed(site, [normalize_domain(d) for d in dominios])
+
+
+def sites_da_marca(pedido: str, sites: list[str]) -> list[str]:
+    """7.2 a): os sites da lista das marcas que o pedido diz, pelo nome de hoje (3.20, 3.22: "Telemecanique" num
+    aparelho de comando é Schneider Electric). A ligação entre a marca e o site está no regras.toml ([exa.marcas])."""
+    from .caracteristicas import marcas_de_hoje  # aqui: caracteristicas importa este módulo
+    marcas = parametros.atual().exa_marcas
+    alvos = [marcas[m] for m in marcas_de_hoje(pedido) if m in marcas]
+    return [s for s in sites if alvos and _na_lista(s, alvos)]
+
+
+def passos_da_exa(pedido: str, sites: list[str], en: str | None = None) -> list[PassoDaExa]:
+    """7.2: as pesquisas pela ordem, no máximo exa_pesquisas (as em inglês contam). a) Se o pedido diz a marca e ela tem
+    site na lista, só esse site; b) os sites dos fabricantes, sem o de a); c) por fim, as lojas (os sites da lista que
+    estão em [exa] lojas, no regras.toml). Todas em português; a em inglês só ocupa uma pesquisa que sobre, a seguir à
+    última dos fabricantes, e nunca tira o lugar às lojas. Quando cada uma se faz: linha_comparada (7.10)."""
+    r = parametros.atual()
+    lojas = [s for s in sites if _na_lista(s, r.exa_lojas)]
+    fabricantes = [s for s in sites if s not in lojas]
+    da_marca = sites_da_marca(pedido, fabricantes)
+    outros = [s for s in fabricantes if s not in da_marca]
+    passos = [PassoDaExa(p, "português", pedido, tuple(ss))
+              for p, ss in (("a", da_marca), ("b", outros), ("c", lojas)) if ss]
+    maximo = int(r.valores.exa_pesquisas)
+    dos_fabricantes = [i for i, p in enumerate(passos) if p.passo != "c"]
+    if en and dos_fabricantes and len(passos) < maximo:
+        i = dos_fabricantes[-1]
+        passos.insert(i + 1, PassoDaExa(passos[i].passo, "inglês", en, passos[i].sites))
+    return passos[:maximo]
+
+
+def linha_comparada(linha: dict) -> bool:
+    """7.10: uma linha que poupa a pesquisa seguinte: um produto comparado com o pedido que deu Igual, Muito parecido ou
+    Falta confirmar, com o código. Uma opção (série, PDF, categoria, página ou variante que não se leu, código no
+    título: só o link ou um código que não se verificou) e um Não serve não contam."""
+    if linha.get("opcao") or linha.get("excluido") or not linha.get("referencia"):
+        return False
+    return nivel(linha.get("confianca")) in (IGUAL, FALTA_CONFIRMAR, MUITO_PARECIDO)
 
 
 def e_pdf(url: str) -> bool:
@@ -337,6 +404,17 @@ def serie_no_nome(nome: str, marca: str | None = None) -> str | None:
 VARIANTE_NAO_LIDA = "Variante da série; página do artigo não lida."
 # a abreviatura do material que os fabricantes escrevem no código (Festo: "MS" = Messing, latão)
 _MATERIAL_NO_CODIGO = {"latao": ("MS",), "inox": ("V", "VA", "SS"), "aluminio": ("AL",)}
+# a rosca como os fabricantes a escrevem num pedaço do código (7.5): "G38" é G3/8 e "N38" é 3/8 NPT
+_FRACAO_NO_CODIGO = {"1/8": "18", "1/4": "14", "3/8": "38", "1/2": "12", "3/4": "34"}
+_ROSCA_NO_CODIGO = re.compile(r"([GN])(18|14|38|12|34)")
+_SEM_FAMILIA = re.compile(r'^[GR]|"|\s?NPT$')
+
+
+def _roscas_em_polegadas(c: dict) -> list[tuple[str, str]]:
+    """As roscas em polegadas do pedido: (a fração, a família). A família (3.17): N (NPT), R (R, Rc, Rp, BSPT) ou G
+    (G, BSP, BSPP, e "rosca 3/8" sem família, que aceita G)."""
+    return [(_SEM_FAMILIA.sub("", r), "N" if r.endswith("NPT") else "R" if r.startswith("R") else "G")
+            for r in c.get("rosca", ()) if not re.match(r"M\d", r)]
 
 
 def variantes_da_serie(links: list[tuple[str, str]], serie: str) -> list[tuple[str, str]]:
@@ -356,12 +434,14 @@ def variantes_da_serie(links: list[tuple[str, str]], serie: str) -> list[tuple[s
 
 
 def pistas_do_pedido(pedido: str) -> set[str]:
-    """O que do pedido se pode reconhecer num pedaço de código: a rosca sem a família ("3/8", "M12"), os diâmetros e
-    cursos ("32", "100") e a abreviatura do material ("MS" para latão). Só servem para escolher que variantes abrir:
-    a página do artigo é que confirma (o "3/8" de um código não diz se a rosca é G ou NPT)."""
+    """O que do pedido se pode reconhecer num pedaço de código: a rosca sem a família ("3/8", "M12") e como os
+    fabricantes a escrevem no código ("G38" para G3/8, "N38" para 3/8 NPT), os diâmetros e cursos ("32", "100") e a
+    abreviatura do material ("MS" para latão). Só servem para escolher que variantes abrir: a página do artigo é que
+    confirma (o "3/8" de um código não diz se a rosca é G ou NPT)."""
     from .caracteristicas import caracteristicas  # aqui: caracteristicas importa este módulo
     c = caracteristicas(pedido)
-    out = {re.sub(r'^[GR]|"|\s?NPT$', "", r) for r in c.get("rosca", ())}
+    out = {_SEM_FAMILIA.sub("", r) for r in c.get("rosca", ())}
+    out |= {f + _FRACAO_NO_CODIGO[x] for x, f in _roscas_em_polegadas(c) if f != "R" and x in _FRACAO_NO_CODIGO}
     for k in ("diâmetro", "curso"):
         out |= {f"{v[0]:g}" for v in c.get(k, ()) if v[0] == v[1]}
     t = sem_acentos(pedido.lower())
@@ -375,8 +455,16 @@ def escolher_variantes(variantes: list[tuple[str, str]], pedido: str, maximo: in
                        ) -> tuple[list[tuple[str, str]], list[tuple[str, str]], set[str]]:
     """(as que se abrem, as empatadas que não se abrem, as pistas). As variantes com mais pistas do pedido nos pedaços
     do código ("MN1H-2-3/8-MS": "MN1H", "2", "3/8", "MS"); abrem-se se forem até `maximo`. Mais do que isso empatadas:
-    nenhuma se abre (ficam opções). Nenhuma pista em nenhuma: nada."""
+    nenhuma se abre (ficam opções). Nenhuma pista em nenhuma: nada. Uma variante com a rosca de outra família no código
+    ("N38" num pedido de G3/8, "G38" num de 3/8 NPT) nunca se escolhe (7.5)."""
+    from .caracteristicas import caracteristicas  # aqui: caracteristicas importa este módulo
     pistas = pistas_do_pedido(pedido)
+    familias = {f for _, f in _roscas_em_polegadas(caracteristicas(pedido))}
+
+    def outra_familia(cod: str) -> bool:
+        return any((m := _ROSCA_NO_CODIGO.fullmatch(x.upper())) and m[1] not in familias for x in cod.split("-"))
+
+    variantes = [(cod, url) for cod, url in variantes if not (familias and outra_familia(cod))]
     if not pistas or not variantes:
         return [], [], pistas
     pontos = [(len(pistas & {x.upper() for x in re.split(r"-", cod)}), cod, url) for cod, url in variantes]

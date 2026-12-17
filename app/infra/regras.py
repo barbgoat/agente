@@ -11,7 +11,9 @@ from dataclasses import fields
 from pathlib import Path
 
 from ..dominio import parametros
+from ..dominio.dominios_web import normalize_domain
 from ..dominio.parametros import Excecao, FIXA, FLEXIVEL, MINIMA, Regras, Valores
+from ..dominio.texto import sem_acentos
 from .config import DATA_DIR, ROOT
 
 log = logging.getLogger(__name__)
@@ -75,6 +77,10 @@ def interpretar(texto: str) -> Regras:
     tele = marcas.get("telemecanique") or {}
     pedido = d.get("pedido") or {}
     estado = d.get("estado") or {}
+    exa = d.get("exa") or {}
+    exa_marcas = exa.get("marcas") or {}
+    if not isinstance(exa_marcas, dict) or not all(isinstance(s, str) and s.strip() for s in exa_marcas.values()):
+        raise RegrasInvalidas("exa.marcas: cada marca tem de ter um site (um texto)")
     return Regras(
         valores=valores, tipos=_tipos(d.get("tipos") or {}, "tipos"), limites=limites, excecoes=tuple(excecoes),
         marcas_antigas={k.lower(): v for k, v in (marcas.get("antigas") or {}).items()},
@@ -85,7 +91,9 @@ def interpretar(texto: str) -> Regras:
                                 for k, x in (pedido.get("medidas_de_comprimento") or {}).items()},
         estado={k: _tuplo(x, f"estado.{k}") for k, x in estado.items()},
         fornecedores_habituais=_tuplo((d.get("ordem") or {}).get("fornecedores_habituais", []),
-                                      "ordem.fornecedores_habituais"))
+                                      "ordem.fornecedores_habituais"),
+        exa_lojas=tuple(normalize_domain(s) for s in _tuplo(exa.get("lojas", []), "exa.lojas")),
+        exa_marcas={sem_acentos(k).strip().lower(): normalize_domain(s) for k, s in exa_marcas.items()})
 
 
 def carregar(caminho: Path = REGRAS_PATH, copia: Path = COPIA_BOA) -> tuple[Regras, str | None]:

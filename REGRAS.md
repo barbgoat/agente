@@ -356,13 +356,18 @@ Falta confirmar (4.5).
 
 ## 7. Pesquisa na Web (Exa) nos sites de fabricantes
 
-7.1 Só nos sites da lista (hoje: festo.com, smc.eu, siemens.com, telemecaniquesensors.com, pt.rs-online.com). A Exa só
-dá os links; as páginas lê-as a app, com as mesmas regras (robots.txt, HTTP 403, só sites permitidos).
+7.1 Só nos sites da lista (hoje: festo.com, smc.eu, siemens.com, telemecaniquesensors.com, pt.rs-online.com). Os que
+são lojas (hoje: pt.rs-online.com) estão no regras.toml, em [exa] lojas; os outros são de fabricantes, e a marca de cada
+um está em [exa.marcas]. A Exa só dá os links; as páginas lê-as a app, com as mesmas regras (robots.txt, HTTP 403, só
+sites permitidos).
 
-7.2 No máximo `exa_pesquisas` pesquisas por pedido: em português e, só se essa não der nada, em inglês. Até
-`exa_paginas` páginas por pesquisa (mais até `exa_variantes` de variantes de uma série) e `exa_tempo_s` por pedido;
-pára na primeira página que dê Igual. Primeiro as páginas em português, depois em inglês, as outras línguas no fim; o
-mesmo artigo noutro país só uma vez.
+7.2 No máximo `exa_pesquisas` pesquisas por pedido, contando as em inglês, por esta ordem: a) se o pedido diz a marca
+(o nome de hoje, 3.20 e 3.22) e ela tem site na lista, só esse site; b) os sites dos fabricantes, sem o de a); c) por
+fim, as lojas. Todas em português; uma em inglês só se sobrar uma pesquisa, a seguir à última dos fabricantes, e nunca
+no lugar das lojas. Cada pesquisa só se faz se a anterior não deu uma linha comparada (7.10); pára na primeira página
+que dê Igual. Até `exa_paginas` páginas por pesquisa (mais até `exa_variantes` de variantes de uma série) e
+`exa_tempo_s` por pedido. Primeiro as páginas em português, depois em inglês, as outras línguas no fim; o mesmo artigo
+noutro país só uma vez.
 
 7.3 A referência tem de estar escrita na página (no nome ou no endereço, e também no texto). Os dados escondidos da
 página (JSON-LD) não contam. As medidas só se confirmam na zona do produto (o texto corta-se em "produtos
@@ -371,11 +376,13 @@ relacionados", "acessórios", "related products"...).
 7.4 Uma página que compara ou lista vários produtos não se abre: fica Falta confirmar, só com o link.
 
 7.5 Página de série: fica Falta confirmar ("Página da série; escolha o modelo."). Se listar as variantes com o código
-escrito, abrem-se até `exa_variantes`, escolhidas pelo que o pedido diz: a rosca sem a família ("3/8"), diâmetros,
-cursos, e o material no código (MS = latão; V, VA ou SS = inox; AL = alumínio). Isto só escolhe o que abrir: é a página
-do artigo que confirma (o "3/8" de um código não diz se é G ou NPT). Mais empatadas do que `exa_variantes`, ou um artigo
-que não se lê: Falta confirmar com o código, "Variante da série; página do artigo não lida.". Não gasta pesquisas a mais
-na Exa.
+escrito, abrem-se até `exa_variantes`, escolhidas pelo que o pedido diz: a rosca sem a família ("3/8") ou como os
+fabricantes a escrevem no código ("G38" = G3/8 e "N38" = 3/8 NPT; o mesmo para 1/8, 1/4, 1/2 e 3/4), diâmetros, cursos,
+e o material no código (MS = latão; V, VA ou SS = inox; AL = alumínio). Uma variante com a rosca de outra família no
+código nunca se escolhe: "N38" num pedido de G3/8 (ou de "rosca 3/8", que aceita G, 3.17), "G38" num de 3/8 NPT. Isto
+só escolhe o que abrir: é a página do artigo que confirma (o "3/8" de um código não diz se é G ou NPT). Mais empatadas
+do que `exa_variantes`, ou um artigo que não se lê: Falta confirmar com o código, "Variante da série; página do artigo
+não lida.". Não gasta pesquisas a mais na Exa.
 
 7.6 Um PDF, uma categoria ou uma página que não se leu (só com JavaScript, robots.txt, HTTP 403, certificado): Falta
 confirmar, só com o link. Com um código no título, mostra-o ("Código no título; página não verificada") e procura-o
@@ -390,6 +397,11 @@ com o motivo.
 limite de `exa_limite_mensal` pesquisas por mês, contado em cada PC. Com mais de `exa_limite_botao_pct` do limite
 gasto, a Exa só corre com o botão "Procurar na web". Sem chave, sem créditos, sem rede ou mais de `exa_espera_s` de
 espera: um aviso, e a pesquisa continua sem a Exa.
+
+7.10 Uma pesquisa só poupa a seguinte (7.2) se tiver dado pelo menos uma linha comparada: um produto cuja página se
+leu, com o código escrito, comparado com o pedido, que deu Igual, Falta confirmar ou Muito parecido. Não contam: uma
+página de série, um PDF, uma categoria, uma página ou uma variante que não se leu, um código só no título (7.5, 7.6), e
+os Não serve.
 
 ---
 
@@ -505,7 +517,7 @@ mão.
 | `base_espera_s` | 8 s | 6.2 |
 | `motor_termos` | 4 | 6.5 |
 | `toda_a_web_pesquisas` | 1 | 6.7 |
-| `exa_pesquisas` | 2 | 7.2 |
+| `exa_pesquisas` | 3 | 7.2 |
 | `exa_paginas` | 4 | 7.2 |
 | `exa_variantes` | 2 | 7.2, 7.5 |
 | `exa_tempo_s` | 20 s | 7.2 |

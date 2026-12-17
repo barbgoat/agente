@@ -264,8 +264,13 @@ Quando se procura:
   inversor (aparelhagem de parede ou comutador de fontes). Um pedido com código ou com o nome de uma série nunca fica
   bloqueado (`app/dominio/essenciais.py`).
 
-Como se procura:
-- no máximo 2 pesquisas por pedido: em português e, só se essa não der nada, em inglês;
+Como se procura (REGRAS.md 7.2 e 7.10):
+- no máximo 3 pesquisas por pedido, contando as em inglês, por esta ordem: a) se o pedido diz a marca e ela tem site
+  na lista, só esse site; b) os sites dos fabricantes; c) por fim, as lojas (RS). As lojas da lista e o site de cada
+  marca estão no `regras.toml`, na secção `[exa]`. Todas em português; uma em inglês só se sobrar uma pesquisa, a
+  seguir à última dos fabricantes;
+- uma pesquisa só poupa a seguinte se tiver dado uma linha comparada (Igual, Falta confirmar com o código ou Muito
+  parecido). Uma página de série, um PDF ou uma página que não se leu não contam;
 - para a Exa vai só o texto do material, os sites e o país (nunca o projeto nem o cliente). A Exa só dá os links;
 - as páginas lê-as o programa, com o leitor de sempre (só os sites da lista, com o robots.txt): primeiro as páginas em
   português, depois em inglês, as outras línguas no fim, e o mesmo artigo noutro país só uma vez. Até 4 páginas por
@@ -277,7 +282,8 @@ Como se procura:
   (`?MLFB1=...&MLFB2=...`, `/compare/`) nem se abre: fica opção, só com o link;
 - uma página de série fica **opção**, com "Página da série; escolha o modelo." (o código nunca se monta). Se a página
   listar as variantes (o código escrito em cada link, como na Festo), abrem-se as páginas de artigo das que têm no
-  código o que o pedido diz (a rosca sem a família, "3/8"; diâmetros e cursos; "MS" para latão), no máximo 2, e cada
+  código o que o pedido diz (a rosca sem a família, "3/8", ou como no código, "G38" para G3/8 e "N38" para 3/8 NPT,
+  nunca a de outra família; diâmetros e cursos; "MS" para latão), no máximo 2, e cada
   uma compara-se como um produto: é a página do artigo que confirma (o "3/8" de um código não diz se é G ou NPT). Mais
   de 2 empatadas, ou um artigo que não se lê: ficam opção com o código, "Variante da série; página do artigo não
   lida.", e só se guardam com confirmação. Não se gasta nenhuma pesquisa a mais na Exa: até 2 páginas a mais por
@@ -471,7 +477,7 @@ e também antes de cada commit.
 | `interface` | `ui`, `janela`, `conversa`, `pesquisa_guiada`, `questionario`, `instancia_unica` |
 | `dados` | `copias`, `fase3_validacao_bd`, `fase4_orcamento_emails`, `fase5_fotos`, `fase6_sync`, `logs`, `arquitetura`, `dependencias` |
 
-891 testes, todos em `scripts\testes\test_articlab.py`, com os sites e motores falsos que usam. O ficheiro está dividido
+895 testes, todos em `scripts\testes\test_articlab.py`, com os sites e motores falsos que usam. O ficheiro está dividido
 por áreas, e o nome de cada teste começa pela área (`test_<área>__…`), por isso `correr_testes.bat niveis` corre só essa:
 
 | Área | Testa |
