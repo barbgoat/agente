@@ -30,6 +30,7 @@ from ..dominio.medidas import (_variantes, _variantes_sem_virgula, chave_marca, 
                                MARCAS_COMUNS,
                                partes, PENAL_OUTRA_MARCA, PESO_MARCA_DESCONHECIDA, pontuar, ref_norm, termos_de,
                                tokens)
+from ..dominio import parametros
 from ..dominio.regras import code_in_text
 
 CATALOGOS_DIR = DATA_DIR / "catalogos"
@@ -54,6 +55,7 @@ class Catalogo:
         pasta.mkdir(parents=True, exist_ok=True)
         self.path = pasta / (re.sub(r"[^a-z0-9.\-]", "_", dominio.lower()) + ".db")
         self._marcas: set[str] | None = None  # marcas conhecidas (cache)
+        self._comuns: dict[str, bool] = {}  # primeira palavra de uma marca -> é uma palavra comum (2.7)
         self.conn = sqlite3.connect(self.path, check_same_thread=False)
         self.conn.row_factory = sqlite3.Row
         self._lock = threading.Lock()
@@ -125,7 +127,7 @@ class Catalogo:
                 progress(f"Catálogo {self.dominio}: {len(linhas)} produtos lidos…")
         if not linhas:
             raise RuntimeError(f"O catálogo de {self.dominio} veio vazio; mantive o anterior.")
-        self._marcas = None
+        self._marcas, self._comuns = None, {}
         for url, a in antigos.items():  # vistos nas listagens mas que a lista completa não traz
             if url not in vistos and a["estado"] == EXISTE:
                 linhas.append((url, a["nome"], a["codigo_loja"], a["categoria"], a["marca"],
@@ -182,7 +184,7 @@ class Catalogo:
     def guardar_listagem(self, cat: str, pagina: int, entradas: list, tem_mais: bool) -> int:
         """Guarda uma página da listagem de uma categoria. Na última página, os produtos da categoria que não
         apareceram em nenhuma página desta passagem ficam marcados como inexistentes."""
-        self._marcas = None  # pode haver marcas novas
+        self._marcas, self._comuns = None, {}  # pode haver marcas novas
         agora = time.time()
         n = 0
         with self._lock, self.conn:
@@ -241,8 +243,27 @@ class Catalogo:
 
     def marcas_em(self, texto: str) -> list[str]:
         """Marcas nomeadas no texto ("contactor 9A Schneider" -> ["schneider"]), também com um pequeno erro."""
-        marcas = self.marcas()
+        marcas = self.marcas_para(texto)
         return [m for t in tokens(texto) if (m := marca_reconhecida(t, marcas))]
+
+    def marcas_para(self, texto: str) -> set[str]:
+        """As marcas conhecidas, sem as que o texto só nomeia por uma palavra comum (2.7): "LED" em "projetor LED" não
+        é a marca Led Group."""
+        marcas = self.marcas()
+        comuns = {t for t in tokens(texto) if t in marcas and t not in MARCAS_COMUNS and self._palavra_comum(t)}
+        return marcas - comuns if comuns else marcas
+
+    def _palavra_comum(self, chave: str) -> bool:
+        """A primeira palavra de uma marca está no nome de muitos produtos de outras marcas (regras.toml,
+        marca_palavra_comum)."""
+        if chave not in self._comuns:
+            limite = parametros.v().marca_palavra_comum
+            with self._lock:
+                rows = self.conn.execute(
+                    "SELECT p.marca FROM produtos_fts JOIN produtos p ON p.rowid = produtos_fts.rowid "
+                    "WHERE produtos_fts MATCH ? LIMIT ?", (f'"{chave}"', limite * 50)).fetchall()
+            self._comuns[chave] = sum(1 for r in rows if chave_marca(r[0]) != chave) >= limite
+        return self._comuns[chave]
 
     def marcar_inexistente(self, url: str) -> None:
         """A página do produto já não existe (ex: HTTP 404): deixa de aparecer nas pesquisas."""
@@ -268,7 +289,7 @@ class Catalogo:
         pt = tokens(texto)
         if not pt:
             return []
-        marcas_pedidas = self.marcas_em(texto)
+        marcas_pedidas, marcas = self.marcas_em(texto), self.marcas_para(texto)
         o_que = o_que_se_pede(texto)  # vale o dobro: uma fonte sem tensão no nome ganha a um telerruptor de 230 V
         termos = list(dict.fromkeys(v for t in pt for v in _variantes(t) + _variantes_sem_virgula(t)))
         consulta = " OR ".join(f'"{v}"' + ("*" if len(v) >= 4 and not v[0].isdigit() else "") for v in termos)
@@ -318,7 +339,7 @@ class Catalogo:
                 vistos.add(x["url"])
                 if x["estado"] != EXISTE and com_virgula:
                     continue
-                c = comparar(texto, x["nome"], marca=x["marca"] or None, marcas=self.marcas())
+                c = comparar(texto, x["nome"], marca=x["marca"] or None, marcas=marcas)
                 if c.diferentes:
                     x["score"] = round(x["score"] * PENAL_DIFERENTE, 3)
                 # empate: primeiro o que confirma mais do pedido (E27 e 10 W, não só 10 W), depois o que muda menos (5.3)
@@ -346,7 +367,7 @@ class Catalogo:
             vs = dict.fromkeys([*(_variantes(w)), raiz] if len(w) >= 4 else _variantes(w))
             return "(" + " OR ".join(f'"{v}"' + ("*" if len(v) >= 4 else "") for v in vs) + ")"
         consulta = " AND ".join(formas(w) for w in palavras)
-        marcas = self.marcas()
+        marcas = self.marcas_para(texto)
         with self._lock:
             rows = self.conn.execute(
                 "SELECT p.*, bm25(produtos_fts) AS b FROM produtos_fts JOIN produtos p ON p.rowid = produtos_fts.rowid "

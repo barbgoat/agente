@@ -40,8 +40,8 @@ import httpx
 import httpx2
 import pytest
 from PySide6.QtCore import QPoint, QStandardPaths, Qt
-from PySide6.QtGui import QDesktopServices
-from PySide6.QtWidgets import (QAbstractButton, QApplication, QCheckBox, QComboBox, QDialog, QFileDialog, QInputDialog,
+from PySide6.QtGui import QColor, QDesktopServices
+from PySide6.QtWidgets import (QAbstractButton, QAbstractItemView, QApplication, QCheckBox, QComboBox, QDialog, QFileDialog, QInputDialog,
                                QLabel, QLineEdit, QMessageBox, QPushButton, QToolButton, QWidget)
 from openpyxl import load_workbook
 
@@ -99,7 +99,7 @@ from app.ui.conversa import Guiao, NAO_SEI, OUTRO, PainelConversa, Pergunta, Res
 from app.dominio.questionario import AEspera, GuiaoMotor, ler_questionario, pesquisa_unica, Questionario
 from app.servicos.questionario import perguntar
 from app.ui.project_view import ABAS, ProjectView
-from app.ui.results_table import COLS, ResultsTable
+from app.ui.results_table import C_DESCRICAO, C_LINKS, C_REFERENCIA, C_RESULTADO, CHAVES as COLUNAS_TABELA, COLS, ResultsTable, SO_REJEITAR
 from app.ui.settings_dialog import SettingsDialog
 from main import definicoes, ligacoes, nova_janela, pasta_dos_projetos
 import app.servicos.pesquisa_web as pesquisa_web
@@ -118,8 +118,9 @@ from app.servicos.pausa_motor import AVISO as AVISO_PAUSA, PAUSA, PausaDoMotor
 from app.dominio.texto import codigo_modelo, codigo_no_pedido
 from app.fontes.exa import Exa
 from app.fontes.fabricantes import marca_do_site, tipo_de_pagina
-from app.infra import uso_exa
+from app.infra import uso_exa, uso_motores
 from app.infra.uso_exa import UsoExa
+from app.infra.uso_motores import UsoMotores
 from app.ui.processo import ProcessoDialog
 from app.dominio import parametros
 from app.infra import regras as regras_mod
@@ -145,10 +146,11 @@ ALLOWED = ["fornecedor1.pt", "fabricante2.com"]
 @pytest.fixture(autouse=True)
 def config_verdadeira_intocada(tmp_path, monkeypatch):
     """Nenhum teste grava no config.json do programa (ex: ao mudar de nível na janela), nem lê ou grava as chaves, as
-    fichas técnicas ou as pesquisas na Web guardadas."""
+    fichas técnicas, as pesquisas na Web guardadas ou o uso dos motores."""
     monkeypatch.setattr(segredos, "DATA_DIR", tmp_path / "chaves")
     monkeypatch.setattr(cache_fichas, "PASTA", tmp_path / "fichas")
     monkeypatch.setattr(uso_exa, "PASTA", tmp_path / "exa")  # as pesquisas na Web guardadas e o contador do mês
+    monkeypatch.setattr(uso_motores, "PASTA", tmp_path / "motores")  # pedidos e tokens dos motores (página Uso)
     monkeypatch.delenv("EXA_API_KEY", raising=False)  # os testes nunca chamam a Exa: sem chave, nem sairia daqui
     gravar = Config.save
     monkeypatch.setattr(Config, "save", lambda self, path=tmp_path / "config.json": gravar(self, path))
@@ -1532,6 +1534,31 @@ def _indice_do_mapa(tmp_path) -> Catalogo:
                     for p, (_, _, c) in PRODUTOS.items()])
     return cat
 
+
+
+def test_catalogo_fontes__marca_com_palavra_comum_nao_se_reconhece_por_ela(tmp_path, monkeypatch):
+    """ "LED" está no nome de muitos produtos de outras marcas: não é a marca Led Group, e os projetores LED de outras
+    marcas não descem por isso (regra 2.7)."""
+    valores(monkeypatch, marca_palavra_comum=3)
+    cat = Catalogo("loja.teste", tmp_path)
+    cat.substituir([EntradaCatalogo(f"{S}p/{i}", nome, str(i), "Iluminação", marca) for i, (nome, marca) in enumerate((
+        ("Projetor LED 30W 6000K IP65", "Opple"),
+        ("Holofote LED 50W 4000K", "Philips"),
+        ("Sinalizador LED verde 230V AC", "Hager"),
+        ("Fita LED 5 m 24V", "Ledvance"),
+        ("Painel 60x60 40W", "Led Group"),
+        ("Contactor 9A 230V AC", "Schneider Electric"),
+        ("Botão Grupo Fusion", "Fusion"),
+    ))])
+    assert cat.marcas_em("projetor led 30W 6000K 230V AC") == []
+    assert cat.marcas_em("contactor 9A schneider") == ["schneider"]
+    assert cat.marcas_em("botão fusion") == ["fusion"]                    # só nos produtos da marca: é a marca
+    assert cat.pesquisar("projetor led 30W 6000K", 1)[0]["marca"] == "Opple"
+    valores(monkeypatch, marca_palavra_comum=20)
+    cat2 = Catalogo("loja.teste2", tmp_path)
+    cat2.substituir([EntradaCatalogo(f"{S}q/1", "Painel 60x60 40W", "1", "", "Led Group"),
+                     EntradaCatalogo(f"{S}q/2", "Projetor LED 30W", "2", "", "Opple")])
+    assert cat2.marcas_em("painel led") == ["led"]                       # poucos produtos: ainda é a marca
 
 def test_catalogo_fontes__listing_completes_index_and_marks_missing_products(tmp_path):
     cat = _indice_do_mapa(tmp_path)
@@ -3307,7 +3334,48 @@ def test_janela__definicoes_no_menu_abrem_a_pagina_certa(janela_medida, monkeypa
     motores.trigger()
     acao(w, "Definições", "Sites permitidos…").trigger()
     acao(w, "Definições", "Rede local…").trigger()
-    assert abertas == [0, 1, 2]
+    acao(w, "Definições", "Uso…").trigger()
+    assert abertas == [0, 1, 2, 3]
+
+
+def test_janela__exa_ligada_fica_verde_como_o_pronto(janela_niveis, tmp_path):
+    """Ligada, a Web (Exa) fica com o verde da etiqueta "Pronto" do motor (fundo e ícone); desligada, sem verde."""
+    from app.ui import theme
+    w = janela_niveis
+    w.b_exa.setStyleSheet(theme.stylesheet(tmp_path))  # nos testes, o tema não está aplicado à aplicação
+
+    def fundo() -> str:
+        img = w.b_exa.grab().toImage()
+        return img.pixelColor(4, img.height() // 2).name()
+
+    assert not w.b_exa.isChecked() and fundo() != theme.OK_FUNDO
+    assert w.b_exa.icon().cacheKey() == theme.icon("network", theme.MUTED).cacheKey()
+    w.b_exa.click()
+    assert w.b_exa.isChecked() and fundo() == theme.OK_FUNDO
+    assert w.b_exa.icon().cacheKey() == theme.icon("network", theme.OK).cacheKey()
+    assert f"#PillOk {{ background: {theme.OK_FUNDO}; border: 1px solid {theme.OK_BORDA}" in theme.stylesheet(tmp_path)
+    w.b_exa.click()
+    assert not w.b_exa.isChecked() and fundo() != theme.OK_FUNDO
+
+
+def test_janela__enviar_so_com_a_lupa(janela_medida):
+    """Menos palavras: o botão de enviar é só a lupa (o nome fica na dica e para os leitores de ecrã), com a altura da
+    caixa de texto ao lado."""
+    v = janela_medida().vista()
+    b = v.btn_send
+    assert b.text() == "" and not b.icon().isNull() and b.toolTip() == "Enviar (Enter)" and b.accessibleName() == "Enviar"
+    assert b.height() >= v.input.height() and b.width() < 60
+
+
+def test_janela__caixa_de_texto_sem_sugestao(janela_medida):
+    """A caixa de texto fica vazia, sem exemplo. Só uma pergunta que pede texto ("Outro") lá põe a sua dica, que sai
+    quando a pergunta acaba."""
+    v = janela_medida().vista()
+    assert v.input.placeholderText() == ""
+    v.conversa.chips[OUTRO].click()
+    assert v.input.placeholderText() != ""  # a pergunta pede texto: diz o quê
+    v.conversa.recomecar()
+    assert v.input.placeholderText() == ""
 
 
 def test_janela__motor_a_usar_no_menu(janela_medida):
@@ -3390,12 +3458,14 @@ def test_janela__descricao_aproveita_a_largura_livre(janela_medida):
         t = w.vista().t_main
         t.add_results([{"referencia": "R1", "confianca": "exato", "pedido": "disjuntor"}])
         processar()
-        larguras.append(t.table.columnWidth(4))
+        larguras.append(t.table.columnWidth(C_DESCRICAO))
+        if tamanho == PORTATIL_1080_150:  # menos colunas: no portátil, com a pesquisa à vista, cabem sem deslizar
+            assert t.table.horizontalHeader().length() <= t.table.viewport().width()
         w.a_painel.trigger()  # sem a barra da pesquisa, os resultados ficam com a largura dela
         processar()
-        larguras.append(t.table.columnWidth(4))
+        larguras.append(t.table.columnWidth(C_DESCRICAO))
         w.a_painel.trigger()
-    assert larguras[0] == larguras[1] == 180 and larguras[2] > 300 and larguras[3] > larguras[2] + 250
+    assert 180 <= larguras[0] and larguras[1] > larguras[0] + 250 and larguras[2] > 600 and larguras[3] > larguras[2] + 250
 
 
 def test_janela__pesquisa_a_esquerda_e_resultados_com_a_altura_toda(janela_medida, monkeypatch):
@@ -4364,7 +4434,7 @@ def test_opcoes__tabela_mostra_opcoes_e_le_as_referencias(qapp):
          "descricao": "cabo h07v k 1x4 preto", "link": "https://loja.sonepar.pt/p/1", "confianca": "opção"}
     t.add_results([r])
     col = [k for _, k in COLS].index("referencia")
-    assert t.table.item(0, col).text() == "n/d" and not (t.table.item(0, 0).flags() & Qt.ItemIsUserCheckable)
+    assert t.table.item(0, col).text() == "n/d" and t.table.item(0, 0).toolTip() == SO_REJEITAR  # só para Rejeitar
     t._open_cell(0, col)  # duas vezes na linha: lê a referência na loja
     assert lidas == [r]
     r["referencia"] = "H07VK4PT"
@@ -4558,12 +4628,41 @@ def test_conversa__voltar_e_demasiadas_pesquisas():
     assert g.atual().chave == "quantidade"
 
 
-def test_conversa__vazia_fica_ao_centro_com_saudacao(qapp):
+def test_conversa__vazia_fica_so_a_pergunta_ao_centro(qapp):
+    """Sem conversa, só a 1.ª pergunta: um título ao centro, sem a caixa à volta (parecia um campo para escrever), com as
+    opções centradas, e sem saudação nem o exemplo repetido (o exemplo está na caixa de texto). À 1.ª resposta passa a
+    mensagem normal, e as mensagens descem como num chat."""
     c = PainelConversa()
-    assert not c.boas_vindas.isHidden() and c.coluna.stretch(c.coluna.count() - 1) == 1  # ao centro
+    pergunta = c.destaque.rotulo
+    assert [x.text() for x in c.findChildren(QLabel)] == ["Que tipo de material procura?"]
+    assert pergunta.alignment() & Qt.AlignHCenter and "border" not in pergunta.styleSheet()
+    assert all(x.layout().centrado for x in c.ativo.findChildren(QWidget, "Opcoes"))
+    assert c.coluna.stretch(c.coluna.count() - 1) == 1  # um espaço em baixo igual ao de cima: ao centro
     c.chips["Pneumático"].click()
-    assert c.boas_vindas.isHidden() and c.coluna.stretch(c.coluna.count() - 1) == 0  # depois, em baixo, como num chat
+    assert c.destaque is None and c.coluna.stretch(c.coluna.count() - 1) == 0
+    assert not pergunta.alignment() & Qt.AlignHCenter and "border" in pergunta.styleSheet()
+    assert not any(x.layout().centrado for x in c.ativo.findChildren(QWidget, "Opcoes"))
     assert c.bolhas()[:2] == ["Que tipo de material procura?", "Pneumático"]
+
+
+def test_conversa__opcoes_centradas_ficam_ao_meio_de_cada_linha(qapp):
+    from PySide6.QtCore import QRect
+    from app.ui.conversa import Fluxo
+    w = QWidget()
+    f = Fluxo(w, 10, 6)
+    botoes = []
+    for _ in range(3):
+        b = QPushButton()
+        b.setFixedSize(100, 30)
+        f.addWidget(b)
+        botoes.append(b)
+    f.centrado = True
+    f.setGeometry(QRect(0, 0, 250, 100))  # cabem 2 por linha (100 + 10 + 100)
+    assert [(b.x(), b.y()) for b in botoes] == [(20, 0), (130, 0), (75, 36)]
+    f.centrado = False
+    f.setGeometry(QRect(0, 0, 250, 100))
+    assert [(b.x(), b.y()) for b in botoes] == [(0, 0), (110, 0), (0, 36)]
+    assert f.heightForWidth(250) == 66 and f.heightForWidth(400) == 30
 
 
 def test_conversa__painel_responde_com_cliques_e_texto(qapp):
@@ -4664,6 +4763,30 @@ def test_questionario__nao_sei_decisivo_pede_outra_ronda_no_maximo_duas():
     g.responder([])
     assert g.atual().pesquisas == ["mola de gás"]
 
+
+
+def test_questionario__sim_e_com_x_e_nao_nao_entra():
+    """Sim a uma característica é "com X"; Não não entra na pesquisa; os dois dão uma pesquisa com e outra sem
+    (regra 9.6)."""
+    from app.dominio.questionario import compor as compor_q
+    assert compor_q("projetor led", [("", ["30W"]), ("Tripé", ["Não"])]) == ["projetor led 30W"]
+    assert compor_q("projetor led", [("", ["30W"]), ("Tripé", ["Sim"])]) == ["projetor led 30W com tripé"]
+    assert compor_q("projetor led", [("Tripé", ["Sim", "Não"])]) == ["projetor led com tripé", "projetor led"]
+    assert compor_q("projetor led", [("", ["30W"])], [("tripé", ["nao"])]) == ["projetor led 30W"]
+    assert compor_q("disjuntor", [("curva", ["C"])]) == ["disjuntor curva C"]  # outras respostas ficam como estão
+    # no guião, sem prefixo, vale o nome da pergunta
+    g = GuiaoMotor()
+    g.responder(["Elétrico"])
+    g.receber(ler_questionario({"material": "projetor led", "perguntas": [
+        {"nome": "Tripé", "pergunta": "Precisa de tripé?", "opcoes": ["Sim", "Não"]}]}))
+    g.responder(["Não"])
+    g.responder([], "1")
+    assert g.atual().pesquisas == ["projetor led"]
+    g.voltar()
+    g.voltar()
+    g.responder(["Sim"])
+    g.responder([], "1")
+    assert g.atual().pesquisas == ["projetor led com tripé"]
 
 def test_questionario__o_servico_pede_ao_motor_e_falha_com_llmerror():
     prov = FakeProvider()
@@ -6542,8 +6665,8 @@ def test_exa__tabela_linhas_da_web(qapp):
     da_loja = {**linha("racor cotovelo 10mm", OPCAO, ""), "origem": "catalogo", "link": "https://www.fornecedor1.pt/p/x"}
     t.add_results([da_web, da_loja])
     assert t._por_ler(t.rows) == [da_loja]  # numa página de fabricante não se "lê a referência na loja"
-    assert t.table.item(0, 1).toolTip() == SERIE_ESCOLHA
-    assert not t.table.item(0, 0).flags() & Qt.ItemIsUserCheckable  # sem referência não se guarda
+    assert t.table.item(0, C_REFERENCIA).toolTip() == SERIE_ESCOLHA
+    assert t.table.item(0, 0).toolTip() == SO_REJEITAR  # sem referência não se guarda: a caixa só serve para Rejeitar
     t.remover([da_web])
     assert t.rows == [da_loja] and t.table.rowCount() == 1
 
@@ -6766,6 +6889,33 @@ def test_tipos__sem_motor_tira_os_de_outro_material():
                                      score=2.0, e_este=True)], "cilindro 1463254")
     assert r["referencia"] == "1463254"
 
+
+
+PROJETOR = "projetor led 30W 6000K 230V AC"
+
+
+@pytest.mark.parametrize("nome, pagina, serve", [
+    ("Relé universal encaixável - Harmony RUM - 3 C/O - 230 V AC - 10 A - com LED", "", False),  # o caso real
+    ("Sinalizador LED verde 230V AC", "", False),
+    ("Lâmpada LED multifixação 230 V CA 10 W", "", False),
+    ("Projetor de vídeo LED 3000 lm", "", False),                           # outro projetor
+    ("Suporte para projetor", "", False),                                   # destino, não o que é
+    ("6035e l510s whi proj 150w br", "", True),                             # abreviatura da loja
+    ("SPECTRA 6027E SFLOOD 500W PR", "", True),
+    ("Holofote LED 30W IP65", "", True),                                    # sinónimo
+    ("BVP167 LED36/830 30W", "Projetor LED para exterior, 30 W.", True),    # a página diz o que é
+])
+def test_tipos__projetor_e_um_tipo_e_led_nao_diz_o_material(nome, pagina, serve):
+    """Os projetores são um tipo; "LED", "sim" e "não" não chegam para ser o mesmo material (regra 3.18)."""
+    assert tipo_do_pedido("projetor led 30W 6000K · 230V AC Tripé Não").nome == "projetor"
+    assert mesmo_material(PROJETOR, nome, pagina) is serve
+
+
+def test_tipos__led_sim_e_nao_nao_sao_palavras_do_material():
+    """Sem tipo conhecido, uma palavra partilhada como "LED" ou "não" não faz o mesmo material (regra 3.18)."""
+    assert not mesmo_material("fita led 5m", "Relé com LED 230V")
+    assert mesmo_material("fita led 5m", "Fita LED 5 m 24V")
+    assert not mesmo_material("tomada não", "Botão não iluminado")
 
 def _so_tampas(s, monkeypatch):
     cands = [candidate(CILINDRO, None, ref, "Basor", "loja.sonepar.pt", f"Tampa TCPERC 100 {x}",
@@ -8632,6 +8782,319 @@ def test_avaliacao__sem_resposta_gravada_nao_e_erro(tmp_path):
     assert av.comparar(rel.estado(), antes) == {"melhorou": [], "piorou": []}
     texto = av.texto(rel, antes)
     assert "[sem resposta gravada; corra --atualizar] sem" in texto and "não encontrou: 0" in texto
+
+# ====================================================================================================================
+# USO
+# A página Uso das Definições: pedidos e tokens dos motores e pesquisas na Exa, contados por dia neste computador, para
+# haver uma referência (pastas temporárias, sem rede).
+# ====================================================================================================================
+from datetime import date
+
+from app.dominio.portas import MetricaPedido
+from app.servicos.uso import intervalo, resumir
+from app.ui.settings_dialog import PAGINAS
+
+
+def _dia_de(relogio) -> str:
+    return time.strftime("%Y-%m-%d", time.localtime(relogio()))
+
+
+def test_uso__motores_contam_pedidos_e_tokens_por_dia_e_modelo(tmp_path):
+    relogio = Relogio()
+    u = UsoMotores(tmp_path / "motores", relogio)
+    u.pedido("gemini-3.8-flash", 1000, 200, False)
+    u.pedido("gemini-3.8-flash", None, None, True)  # falhou: conta para o limite do serviço, sem tokens
+    u.pedido("gemini-3.5-flash-lite", 300, 50, False)
+    u.pesquisa()
+    hoje = _dia_de(relogio)
+    assert u.dias() == {hoje: {"pesquisas": 1, "modelos": {
+        "gemini-3.8-flash": {"pedidos": 2, "falhados": 1, "entrada": 1000, "saida": 200},
+        "gemini-3.5-flash-lite": {"pedidos": 1, "falhados": 0, "entrada": 300, "saida": 50}}}}
+    relogio.t += 86400
+    u.pedido("gemini-3.8-flash", 10, 5, False)
+    assert u.dias()[_dia_de(relogio)] == {"modelos": {"gemini-3.8-flash": {"pedidos": 1, "falhados": 0, "entrada": 10,
+                                                                            "saida": 5}}}
+    assert UsoMotores(tmp_path / "motores", relogio).dias() == u.dias()  # fica no disco
+
+
+def test_uso__ficam_so_os_ultimos_dias(tmp_path, monkeypatch):
+    monkeypatch.setattr(uso_motores, "DIAS_GUARDADOS", 2)
+    monkeypatch.setattr(uso_exa, "DIAS_GUARDADOS", 2)
+    relogio = Relogio()
+    u, exa, dias = UsoMotores(tmp_path / "motores", relogio), UsoExa(tmp_path / "exa", relogio), []
+    for _ in range(3):
+        u.pesquisa()
+        exa.contar()
+        dias.append(_dia_de(relogio))
+        relogio.t += 86400
+    assert sorted(u.dias()) == sorted(exa.dias()) == dias[1:]
+    assert exa.usadas() == 3  # o contador do mês (o do limite) não perde nada
+
+
+def test_uso__ficheiro_estragado_ou_sem_disco_nao_impede_nada(tmp_path, monkeypatch):
+    (tmp_path / "motores").mkdir()
+    (tmp_path / "motores" / "uso.json").write_text('{"2026-12-17": 3, "lixo": {}}', encoding="utf-8")
+    u = UsoMotores(tmp_path / "motores")
+    assert u.dias() == {}
+    u.pedido("m", 1, 2, False)
+    assert [d["modelos"]["m"]["pedidos"] for d in u.dias().values()] == [1]
+    (tmp_path / "motores" / "uso.json").write_text("estragado", encoding="utf-8")
+    assert u.dias() == {}
+
+    def sem_disco(*_a):
+        raise OSError("disco cheio")
+    monkeypatch.setattr(uso_motores, "gravar", sem_disco)
+    u.pedido("m", 1, 2, False)  # a pesquisa continua: só não fica contado
+    u.pesquisa()
+
+
+def test_uso__a_exa_conta_tambem_por_dia(tmp_path):
+    relogio = Relogio()
+    uso = UsoExa(tmp_path / "exa", relogio)
+    uso.contar()
+    relogio.t += 86400
+    uso.contar()
+    uso.contar()
+    assert uso.usadas() == 3 and sorted(uso.dias().values()) == [1, 2]
+    assert UsoExa(tmp_path / "vazia", relogio).dias() == {}
+
+
+def test_uso__o_registo_das_metricas_conta_cada_tentativa_e_cada_pesquisa(tmp_path, monkeypatch):
+    import app.llm.openai_compat as oc
+    monkeypatch.setattr(oc, "_CHEIO", {})
+    u = UsoMotores(tmp_path / "motores")
+
+    def responder(req):
+        if b"principal" in req.content:
+            return httpx.Response(503, text="sobrecarregado")
+        return httpx.Response(200, json={"choices": [{"message": {"content": '{"ok": true}'}}],
+                                         "usage": {"prompt_tokens": 7, "completion_tokens": 3}})
+    p = OpenAICompatProvider(OpenAIConfig(nome="X", base_url="https://x.pt/v1", modelo="principal",
+                                          modelo_reserva="reserva"), "chave",
+                             transport=httpx.MockTransport(responder), metricas=logs.RegistoMetricas(u))
+    p.complete_json("s", "u", {})
+    logs.RegistoMetricas(u).pesquisa(MetricaPesquisa("i", "low", "disjuntor"))
+    (dia,) = u.dias().values()
+    assert dia["pesquisas"] == 1
+    assert dia["modelos"]["principal"] == {"pedidos": 1, "falhados": 1, "entrada": 0, "saida": 0}
+    assert dia["modelos"]["reserva"] == {"pedidos": 1, "falhados": 0, "entrada": 7, "saida": 3}
+    logs.RegistoMetricas().pedido_motor(MetricaPedido("outro", 0.1, 5, 5))  # sem contador: só o registo
+    assert [sorted(d["modelos"]) for d in u.dias().values()] == [["principal", "reserva"]]
+
+
+def test_uso__a_app_conta_e_os_testes_nao_contam_no_verdadeiro():
+    assert uso_motores.PASTA != uso_motores.DATA_DIR / "motores"
+    assert isinstance(ligacoes().metricas.uso, UsoMotores)  # as pesquisas
+    s = definicoes(Config())
+    assert isinstance(s.lig.uso_motores, UsoMotores) and isinstance(s.lig.uso_descoberta, UsoExa)
+    for motor in ("claude", "openai"):  # cada pedido a um motor, também nas perguntas e no teste de ligação
+        assert isinstance(s.motor(motor).metricas.uso, UsoMotores)
+
+
+def test_uso__resumo_por_periodo():
+    hoje = date(2026, 12, 17)
+    motores = {
+        "2026-12-17": {"pesquisas": 2, "modelos": {
+            "gemini-a": {"pedidos": 3, "falhados": 1, "entrada": 1000, "saida": 100},
+            "gemini-b": {"pedidos": 1, "falhados": 0, "entrada": 200, "saida": 20}}},
+        "2026-12-11": {"pesquisas": 1, "modelos": {"gemini-a": {"pedidos": 2, "entrada": 500, "saida": 50}}},
+        "2026-12-10": {"pesquisas": 1, "modelos": {"gemini-a": {"pedidos": 1, "entrada": 100, "saida": 10}}},
+        "2026-11-30": {"pesquisas": 4, "modelos": {"claude-x": {"pedidos": 4, "entrada": 4000, "saida": 400}}},
+        "estragado": {"pesquisas": 9}, "2026-12-01": "x",
+    }
+    exa = {"2026-12-17": 2, "2026-12-01": 1, "2026-11-02": 5, "lixo": 7}
+    r = resumir(motores, exa, hoje, exa_mes=7, exa_limite=1000)
+    t = r.periodos["Hoje"]
+    assert (t.pedidos, t.falhados, t.entrada, t.saida, t.pesquisas, t.exa) == (4, 1, 1200, 120, 2, 2)
+    assert t.tokens == 1320 and t.por_pesquisa(t.tokens) == 660 and t.por_pesquisa(t.exa) == 1
+    t = r.periodos["Últimos 7 dias"]  # de 11 a 17: o dia 10 fica de fora
+    assert (t.pedidos, t.entrada, t.pesquisas, t.exa) == (6, 1700, 3, 2)
+    t = r.periodos["Este mês"]
+    assert (t.pedidos, t.entrada, t.pesquisas, t.exa) == (7, 1800, 4, 3)
+    t = r.periodos["Mês passado"]
+    assert (t.pedidos, t.entrada, t.saida, t.pesquisas, t.exa) == (4, 4000, 400, 4, 5)
+    assert list(r.periodos) == ["Hoje", "Últimos 7 dias", "Este mês", "Mês passado"]
+    # por modelo, só os usados este mês, o mais usado primeiro
+    assert [(u.modelo, u.hoje.pedidos, u.mes.pedidos, u.mes.tokens) for u in r.modelos] == [
+        ("gemini-a", 3, 6, 1760), ("gemini-b", 1, 1, 220)]
+    assert (r.exa_mes, r.exa_limite, r.desde) == (7, 1000, date(2026, 11, 2))
+    vazio = resumir({}, {}, hoje)
+    assert vazio.desde is None and vazio.modelos == [] and vazio.periodos["Hoje"].por_pesquisa(0) is None
+    assert intervalo("Mês passado", date(2027, 1, 5)) == (date(2026, 12, 1), date(2026, 12, 31))
+
+
+def test_uso__pagina_nas_definicoes_mostra_motores_e_exa(qapp):
+    def linha(t, i=0):
+        return [t.item(i, j).text() for j in range(t.columnCount())]
+
+    d = SettingsDialog(definicoes(Config()), aba=PAGINAS.index("Uso"))
+    assert d.tabs.tabText(d.tabs.currentIndex()) == "Uso"
+    assert d.uso_desde.text().startswith("Ainda não há nada contado")
+    assert linha(d.uso_motores) == ["Hoje", "0", "0", "0", "0", "0", "-"]
+    assert d.uso_modelos.item(0, 0).text() == "Ainda sem pedidos aos motores este mês."
+    UsoMotores().pedido("gemini-3.8-flash", 12000, 345, False)  # o contador da app (numa pasta temporária)
+    UsoMotores().pedido("gemini-3.8-flash", None, None, True)
+    UsoMotores().pesquisa()
+    UsoExa().contar()
+    d.tabs.setCurrentIndex(0)
+    d.tabs.setCurrentIndex(PAGINAS.index("Uso"))  # ao voltar à página, os números são os de agora
+    assert d.uso_desde.text().startswith(f"Contado neste computador desde {date.today():%d/%m/%Y}.")
+    assert linha(d.uso_motores) == ["Hoje", "2", "1", "12 000", "345", "1", "12 345"]
+    assert [linha(d.uso_motores, i)[0] for i in range(4)] == ["Hoje", "Últimos 7 dias", "Este mês", "Mês passado"]
+    assert linha(d.uso_modelos) == ["gemini-3.8-flash", "2", "12 345", "2", "12 345"]
+    assert d.uso_exa_limite.text() == "Exa: 1 de 1000 este mês, neste computador."
+    assert (d.uso_exa_barra.value(), d.uso_exa_barra.maximum()) == (1, 1000)
+    assert linha(d.uso_exa) == ["Hoje", "1", "1,0"]
+    d.deleteLater()
+
+
+
+def test_uso__limite_por_dia_nas_definicoes_e_no_config(qapp, tmp_path):
+    d = SettingsDialog(definicoes(Config()))
+    assert (d.o_limite.value(), d.o_limite_reserva.value()) == (0, 0) and d.o_limite.specialValueText() == "não indicado"
+    d.o_preset.setCurrentText("Google Gemini (gratuito)")  # o plano gratuito: 20 por dia ao principal
+    assert (d.o_limite.value(), d.o_limite_reserva.value()) == (20, 0)
+    d.o_limite_reserva.setValue(1000)
+    d._collect()
+    assert (d.cfg.openai.limite_dia, d.cfg.openai.limite_dia_reserva) == (20, 1000)
+    d.cfg.save(tmp_path / "c.json")
+    c = Config.load(tmp_path / "c.json")
+    assert (c.openai.limite_dia, c.openai.limite_dia_reserva) == (20, 1000)
+    (tmp_path / "c.json").write_text('{"openai": {"limite_dia": "muitos", "limite_dia_reserva": -5}}', encoding="utf-8")
+    c = Config.load(tmp_path / "c.json")  # escrito à mão e estragado: não indicado
+    assert (c.openai.limite_dia, c.openai.limite_dia_reserva) == (0, 0)
+    d.deleteLater()
+
+
+def test_uso__limites_por_dia_no_resumo():
+    hoje = date(2026, 12, 17)
+    motores = {"2026-12-17": {"modelos": {"gemini-a": {"pedidos": 5}}},
+               "2026-12-16": {"modelos": {"gemini-b": {"pedidos": 9}}}}
+    r = resumir(motores, {}, hoje, limites=[("G, modelo principal", "gemini-a", 20), ("G, modelo de reserva", "gemini-b", 50),
+                                            ("sem limite", "gemini-c", 0), ("sem modelo", "", 10)])
+    assert [(x.rotulo, x.modelo, x.usados, x.limite) for x in r.limites] == [
+        ("G, modelo principal", "gemini-a", 5, 20), ("G, modelo de reserva", "gemini-b", 0, 50)]  # os de ontem não contam
+    assert not r.limites[0].perto and not r.limites[0].atingido
+    r = resumir(motores, {}, hoje, limites=[("G", "gemini-a", 6)])
+    assert r.limites[0].perto and not r.limites[0].atingido  # 5 de 6: mais de 80%
+    r = resumir(motores, {}, hoje, limites=[("G", "gemini-a", 5)])
+    assert r.limites[0].atingido
+
+
+def test_uso__pagina_mostra_os_pedidos_de_hoje_contra_o_limite(qapp):
+    from app.ui.theme import DANGER, WARN
+    cfg = Config(openai=OpenAIConfig(nome="Google Gemini", modelo="gemini-3.8-flash",
+                                     modelo_reserva="gemini-3.5-flash-lite", limite_dia=20))
+    for _ in range(16):
+        UsoMotores().pedido("gemini-3.8-flash", 100, 10, False)
+    d = SettingsDialog(definicoes(cfg), aba=PAGINAS.index("Uso"))
+    (texto, barra), (texto_reserva, barra_reserva) = d.uso_limites
+    assert texto.text() == "Google Gemini, modelo principal (gemini-3.8-flash): 16 de 20 pedidos hoje, neste computador."
+    assert (barra.value(), barra.maximum()) == (16, 20) and WARN in texto.styleSheet()  # perto do limite
+    assert texto_reserva.isHidden() and barra_reserva.isHidden()  # reserva sem limite indicado
+    d.o_limite_reserva.setValue(1000)  # ainda por guardar: a página Uso já o usa
+    for _ in range(4):
+        UsoMotores().pedido("gemini-3.8-flash", None, None, True)  # recusados por limite: também contam
+    d.tabs.setCurrentIndex(0)
+    d.tabs.setCurrentIndex(PAGINAS.index("Uso"))
+    assert texto.text().endswith(": 20 de 20 pedidos hoje, neste computador. Chegou ao limite.")
+    assert DANGER in texto.styleSheet() and barra.value() == 20
+    assert not texto_reserva.isHidden() and texto_reserva.text() == (
+        "Google Gemini, modelo de reserva (gemini-3.5-flash-lite): 0 de 1 000 pedidos hoje, neste computador.")
+    d.deleteLater()
+
+
+# ====================================================================================================================
+# TABELA
+# Os resultados: as caixas escolhem as linhas (Guardar e Rejeitar), o resultado é uma etiqueta de cor, os links são
+# ícones e só se mostram as colunas que ajudam (as outras no menu Colunas).
+# ====================================================================================================================
+def test_tabela__caixas_servem_para_guardar_e_rejeitar(win, tmp_path):
+    """Uma só maneira de escolher linhas: as caixas. Guardar conta só as que têm referência; Rejeitar conta todas e
+    grava o motivo escolhido no botão. "Outro motivo..." cancelado não rejeita."""
+    v = win.vista()
+    v.casos_avaliacao = tmp_path / "avaliacao.csv"
+    com = linha("tubo pneumático 12 mm", "provável")
+    sem = {**not_found("tubo pneumático 12 mm"), "referencia": "", "confianca": OPCAO, "origem": "exa",
+           "link": "https://www.fabricante.pt/p/1"}
+    v.t_main.add_results([com, sem])
+    assert v.t_main.table.selectionMode() == QAbstractItemView.SingleSelection
+    for i in (0, 1):
+        v.t_main.table.item(i, 0).setCheckState(Qt.Checked)
+    assert v.b_val.text().strip() == "Guardar marcadas (1)" and v.b_rej.text().strip() == "Rejeitar marcadas (2)"
+    assert [a.text() for a in v.menu_rejeitar.actions()] == [*MOTIVOS, OUTRO_MOTIVO, "Sem motivo"]
+    v.t_main.pedir_motivo = lambda _r: ""
+    v.reject_checked(OUTRO_MOTIVO)
+    assert not com["_estado"] and not sem["_estado"]
+    next(a for a in v.menu_rejeitar.actions() if a.text() == "Outra medida").trigger()
+    assert (com["_estado"], sem["_estado"]) == ("rejeitado", "rejeitado")
+    assert {x["motivo"] for x in v.db.rejected()} == {"Outra medida"}
+    assert v.status.text().startswith("2 referência(s) rejeitada(s).") and not v.b_rej.isEnabled()
+    rejeitar = next(m for m in win.menus if m.title() == "&Resultados").actions()[1]
+    assert rejeitar.text() == "Rejeitar marcadas" and rejeitar.menu() is not None
+
+
+def test_tabela__so_as_colunas_que_ajudam(qapp):
+    """Por omissão: Resultado, Referência, Descrição, Marca, Preço, Fornecedor e Links. Material pedido só numa lista,
+    Qtd. só com quantidades, Motor ao comparar, Dúvida a pedido; o menu Colunas manda mais do que a regra."""
+    t = ResultsTable()
+    visiveis = lambda: [k for k in COLUNAS_TABELA[1:] if t.coluna_visivel(k)]
+    t.add_results([{**linha("disjuntor 16A", IGUAL), "preco": "12,50 €", "data": "2026-12-17"}])
+    assert visiveis() == ["confianca", "referencia", "descricao", "marca", "preco", "fornecedor", "link"]
+    assert t.table.item(0, COLUNAS_TABELA.index("preco")).text() == "12,50 €"  # a data fica na dica
+    assert "2026-12-17" in t.table.item(0, COLUNAS_TABELA.index("preco")).toolTip()
+    t.add_results([{**linha("cabo 3G1.5", IGUAL, "C-1"), "quantidade": 10}])
+    assert visiveis()[:3] == ["pedido", "quantidade", "confianca"]
+    t.mostrar_motor(True)
+    assert t.coluna_visivel("motor")
+    t.a_colunas["duvida"].setChecked(True)
+    t.a_colunas["pedido"].setChecked(False)
+    t.clear()
+    t.add_results([linha("a", IGUAL), linha("b", IGUAL, "X")])  # a escolha à mão fica
+    assert t.coluna_visivel("duvida") and not t.coluna_visivel("pedido")
+    t.deleteLater()
+
+
+def test_tabela__resultado_e_etiqueta_de_cor(qapp):
+    """O resultado é uma etiqueta (fundo e texto na cor dele); a dica junta o porquê e a dúvida."""
+    from app.ui import theme
+    t = ResultsTable()
+    t.resize(1000, 300)
+    t.add_results([{**linha("disjuntor 16A", IGUAL), "porque": "Tudo confere.", "duvida": "Ver a curva."}])
+    t.show()
+    processar()
+    it = t.table.item(0, C_RESULTADO)
+    assert it.text() == IGUAL and it.toolTip() == "Tudo confere.\nDúvida: Ver a curva."
+    img = t.table.viewport().grab(t.table.visualItemRect(it)).toImage()
+    alvo = QColor(theme.OK)
+    perto = [(x, y) for x in range(img.width()) for y in range(img.height())
+             if max(abs(img.pixelColor(x, y).red() - alvo.red()), abs(img.pixelColor(x, y).green() - alvo.green()),
+                    abs(img.pixelColor(x, y).blue() - alvo.blue())) < 40]
+    assert len(perto) > 10
+    t.close()
+    t.deleteLater()
+
+
+def test_tabela__links_abrem_com_um_clique(qapp):
+    """Página e datasheet são dois ícones; um clique abre (dois cliques seguidos não abrem duas vezes)."""
+    from PySide6.QtTest import QTest
+    t = ResultsTable()
+    t.resize(1000, 300)
+    abertos = []
+    t.abrir = abertos.append
+    t.add_results([{**linha("disjuntor 16A", IGUAL), "link": "https://loja.pt/p", "datasheet": "https://loja.pt/d.pdf"}])
+    t.show()
+    processar()
+    caixa = t.table.visualRect(t.table.model().index(0, C_LINKS))
+    (pag, _), (ficha, _) = t._links.alvos(caixa, t.rows[0])
+    QTest.mouseClick(t.table.viewport(), Qt.LeftButton, Qt.NoModifier, ficha.center())
+    for _ in range(2):  # dois cliques seguidos (um duplo clique): abre uma vez
+        QTest.mouseClick(t.table.viewport(), Qt.LeftButton, Qt.NoModifier, pag.center())
+    processar()
+    assert abertos.count("https://loja.pt/d.pdf") == 1 and abertos.count("https://loja.pt/p") == 1
+    assert "Datasheet: https://loja.pt/d.pdf" in t.table.item(0, C_LINKS).toolTip()
+    t.close()
+    t.deleteLater()
 
 
 if __name__ == "__main__":

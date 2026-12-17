@@ -44,6 +44,21 @@ class OpenAIConfig:
     json_schema: bool = True            # endpoint suporta response_format json_schema?
     preco_input_mtok: float = 0.0
     preco_output_mtok: float = 0.0
+    # pedidos por dia que o plano da conta dá (ex: plano gratuito do Gemini), ao modelo principal e ao de reserva:
+    # só a referência da página Uso; 0 = não indicado
+    limite_dia: int = 0
+    limite_dia_reserva: int = 0
+
+    def __post_init__(self):
+        self.limite_dia, self.limite_dia_reserva = _limite(self.limite_dia), _limite(self.limite_dia_reserva)
+
+
+def _limite(v) -> int:
+    """Um limite escrito à mão no config.json: um número que não se lê, ou negativo, é "não indicado" (0)."""
+    try:
+        return max(0, int(v))
+    except (TypeError, ValueError):
+        return 0
 
 
 @dataclass

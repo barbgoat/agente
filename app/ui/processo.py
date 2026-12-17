@@ -122,8 +122,8 @@ class ProcessoDialog(QDialog):
 
         # 4. porquê esta confiança
         lay.addWidget(_titulo("4. Porque ficou com esta confiança"))
-        lay.addWidget(_texto(r.get("porque") or "Não registado (pesquisa anterior a esta versão)."
-                             + (f"\nDúvida: {r['duvida']}" if r.get("duvida") and not r.get("porque") else "")))
+        lay.addWidget(_texto((r.get("porque") or "Não registado (pesquisa anterior a esta versão).")
+                             + (f"\nDúvida: {r['duvida']}" if r.get("duvida") else "")))
         lay.addStretch()
 
         rolar = QScrollArea(widgetResizable=True)

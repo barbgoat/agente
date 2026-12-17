@@ -35,10 +35,11 @@ def ligacoes():
     from app.fontes.registo import fonte_para, Leitor
     from app.infra.logs import RegistoMetricas
     from app.infra.uso_exa import UsoExa
+    from app.infra.uso_motores import UsoMotores
     from app.llm import prompts
     from app.sync.catalogo import AtualizadorCatalogos
     return Ligacoes(novo_leitor=Leitor, fonte_para=fonte_para, catalogos=AtualizadorCatalogos(Catalogo),
-                    candidatos_das_paginas=page_candidates, prompts=prompts, metricas=RegistoMetricas(),
+                    candidatos_das_paginas=page_candidates, prompts=prompts, metricas=RegistoMetricas(UsoMotores()),
                     navegador=Google(), descoberta=Exa(), uso_descoberta=UsoExa())
 
 
@@ -48,17 +49,20 @@ def definicoes(cfg):
     from app.fontes.registo import Leitor
     from app.infra import segredos
     from app.infra.logs import RegistoMetricas
+    from app.infra.uso_exa import UsoExa
+    from app.infra.uso_motores import UsoMotores
     from app.llm.motor import Engine, make_provider
     from app.servicos.definicoes import ServicoDefinicoes
 
     def novo_motor(cfg, motor):
-        return make_provider(cfg, motor, metricas=RegistoMetricas())
+        return make_provider(cfg, motor, metricas=RegistoMetricas(UsoMotores()))  # cada pedido conta na página Uso
 
     def nova_partilha(*args, **kw):
         from app.sync.lan import SyncService  # só se carrega com a rede local ligada
         return SyncService(*args, **kw)
     return ServicoDefinicoes(cfg, LigacoesDefinicoes(novo_motor=novo_motor, com_alternativa=Engine, chaves=segredos,
-                                                     novo_leitor=Leitor, nova_partilha=nova_partilha))
+                                                     novo_leitor=Leitor, nova_partilha=nova_partilha,
+                                                     uso_motores=UsoMotores(), uso_descoberta=UsoExa()))
 
 
 def main() -> int:

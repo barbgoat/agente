@@ -51,6 +51,7 @@ _CONTACTOR = r"\bcontact(?:or|eur)|\bcontator|\bcont(?=\d|\.|\s)"
 _ABREV_SENSOR = r"\b(?:det|sen|sens)\.?\s+(?:ind|cap|ult|fot|mag|prox)\b"  # "DET ULT", "SEN CAP" (lojas)
 _SENSOR = (r"\bsensor|\bdetet|\bdetect|\bproximity|\bfotocelula|\bbarreira\s+(?:fotoeletric|optic)|\bfim\s+de\s+curso|"
            rf"\binterruptor\s+de\s+posicao|{_ABREV_SENSOR}")
+_PROJETOR = r"\bproje[ct]{1,2}or|\bholofote|\bfloodlight"  # iluminação (o "proj" das lojas só no produto)
 _FONTE = r"\bfontes?\s+(?:de\s+)?alimenta|\bpower\s+supply|\bfuente\s+de\s+alimenta|\balimentacao\s+(?:comutada|regulada)"
 
 TIPOS: tuple[Tipo, ...] = (  # pela ordem: "cilindro de fechadura" antes de "cilindro"
@@ -71,6 +72,8 @@ TIPOS: tuple[Tipo, ...] = (  # pela ordem: "cilindro de fechadura" antes de "cil
     Tipo("contactor", _p(_CONTACTOR), _p(_CONTACTOR)),
     Tipo("sensor", _p(rf"\bsensor|\bdetet|\bdetect|{_ABREV_SENSOR}"), _p(_SENSOR)),
     Tipo("fonte de alimentação", _p(_FONTE + r"|\bfontes?\b.{0,30}\b\d+\s*v"), _p(_FONTE + r"|\bfontes?\b")),
+    Tipo("projetor", _p(_PROJETOR), _p(_PROJETOR + r"|\bproj\b|flood"),
+         _p(r"\bvideo\s*-?proje|\bproje[ct]{1,2}or(?:es)?\s+(?:de\s+)?(?:video|multimedia|dados|slides)")),
 )
 
 
@@ -141,7 +144,8 @@ def e_do_tipo(tipo: Tipo, nome: str, pagina: str = "", marca: str | None = None)
 _GENERICAS = frozenset((
     "branco", "branca", "preto", "preta", "cinzento", "cinzenta", "cinza", "vermelho", "vermelha", "azul", "verde",
     "amarelo", "amarela", "castanho", "castanha", "novo", "nova", "tipo", "pack", "conjunto", "unidade", "unidades",
-    "peca", "pecas", "metro", "metros", "alta", "baixa", "grande", "pequeno", "pequena", "standard", "normal"))
+    "peca", "pecas", "metro", "metros", "alta", "baixa", "grande", "pequeno", "pequena", "standard", "normal",
+    "led", "leds", "sim", "nao", "com", "sem"))  # LED: há-o em relés, botões e sinalizadores (3.18)
 
 
 _FEMININOS = ("eletroválvula", "fonte de alimentação")

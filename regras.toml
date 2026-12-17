@@ -6,6 +6,7 @@
 # 2. Perceber o pedido
 perguntas_de_escrita = 2      # perguntas sobre palavras mal escritas, por pedido (2.6)
 marca_letras = 6              # letras de uma marca para se reconhecer com um pequeno erro (2.7)
+marca_palavra_comum = 20      # produtos de outras marcas com a 1.ª palavra de uma marca: é uma palavra comum (2.7)
 tolerancia_psi_pct = 2        # tolerância quando um dos lados está em psi (2.9)
 # 3. Características
 fonte_max_vezes = 2           # corrente ou potência de uma fonte: até este número de vezes a pedida (3.2)

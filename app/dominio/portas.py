@@ -405,6 +405,24 @@ class UsoDescoberta(Protocol):
     def contar(self) -> int:
         """Mais uma pesquisa este mês; devolve quantas vão."""
 
+    def dias(self) -> dict[str, int]:
+        """Pesquisas feitas por dia ("2026-12-17": 3), para a página Uso das Definições."""
+
+
+class UsoMotores(Protocol):
+    """Os pedidos aos motores (com os tokens) e as pesquisas feitas na aplicação, contados por dia neste computador:
+    a referência da página Uso das Definições. Nunca lança exceções."""
+
+    def pedido(self, modelo: str, entrada: int | None, saida: int | None, falhou: bool) -> None:
+        """Mais um pedido (cada tentativa conta, também as que falham). entrada, saida: tokens (None: não se sabe)."""
+
+    def pesquisa(self) -> None:
+        """Mais uma pesquisa feita na aplicação."""
+
+    def dias(self) -> dict[str, dict]:
+        """Por dia: {"2026-12-17": {"pesquisas": 3, "modelos": {modelo: {"pedidos", "falhados", "entrada",
+        "saida"}}}}."""
+
 
 @dataclass(frozen=True)
 class Ligacoes:
@@ -447,3 +465,5 @@ class LigacoesDefinicoes:
     chaves: Chaves
     novo_leitor: Callable[[DefinicoesPrograma], LeitorWeb]
     nova_partilha: Callable[..., Partilha]
+    uso_motores: UsoMotores | None = None        # para a página Uso (sem ele, os motores aparecem a zero)
+    uso_descoberta: UsoDescoberta | None = None  # idem, para a pesquisa na Web (Exa)

@@ -33,7 +33,9 @@ Primeira utilização: menu **Definições** (em cima, à esquerda, ou `Ctrl+,`)
      sozinho quando o principal está sobrecarregado (erro 503, comum no plano gratuito) ou não responde em 30 s;
      durante os 2 minutos seguintes vai logo à reserva. O plano gratuito dá poucos pedidos por dia ao modelo
      principal (20 em dezembro de 2026); quando acabam, a app passa sozinha para a reserva, que tem um limite à
-     parte. Crie a chave em <https://aistudio.google.com/apikey>
+     parte. Esses limites escrevem-se em **Pedidos por dia, limite da conta (principal, reserva)** (a predefinição põe
+     20 no principal; 0 é "não indicado"): são só a referência da página **Uso**, a app não deixa de pedir por causa
+     deles. Crie a chave em <https://aistudio.google.com/apikey>
      (conta Google, sem cartão), cole-a em "Chave da API", Guardar e Testar ligação. No plano gratuito há
      limite de pedidos por minuto, e a Google pode usar o texto enviado para melhorar os seus produtos
      (vai o pedido, o texto das páginas lidas nas lojas e até 5 referências parecidas já guardadas nos
@@ -49,6 +51,14 @@ Primeira utilização: menu **Definições** (em cima, à esquerda, ou `Ctrl+,`)
    `data\chave_partilha.bin`, como as chaves; nunca vai para o `config.json`, que está no Git.
    Apagar um projeto vale só para esse PC: os outros ficam com a sua cópia, e ele não volta a aparecer. Se o quiser de
    volta, apague a linha dele em `data\projetos\apagados.json` e ele chega completo na sincronização seguinte.
+4. **Uso**: a referência do que se gasta, por período (hoje, últimos 7 dias, este mês, mês passado). Dos motores, os
+   pedidos (cada tentativa, também as que falham, porque contam para os limites, como os pedidos por dia do plano
+   gratuito do Gemini), os tokens de entrada e de saída, as pesquisas feitas e os tokens por pesquisa; por modelo, os
+   de hoje e os do mês. Da Exa, que conta pesquisas e não tokens, o contador do mês com o limite e as pesquisas por
+   período. Com o limite por dia indicado em **Motores**, mostra os pedidos de hoje a cada modelo contra esse limite,
+   com uma barra (o texto fica amarelo a partir de 80% e vermelho no limite). Conta-se por dia neste PC (`data\motores\uso.json` e `data\exa\uso.json`), desde a versão que trouxe
+   esta página: noutro PC com as mesmas chaves, o uso da conta é a soma dos dois. A página lê os números de novo
+   sempre que se abre.
 
 ## Níveis de pesquisa: LOW, MEDIUM, HIGH
 
@@ -251,7 +261,8 @@ Quando a base local, os catálogos e as lojas não chegam, o programa pode procu
 [Exa](https://exa.ai) (`app/servicos/pesquisa_web.py`). **Vem desligada.** Para a ligar:
 
 1. guardar a chave na variável de ambiente `EXA_API_KEY` (nunca no `config.json`, e nunca aparece nos registos);
-2. marcar o botão **Web (Exa)** na barra de cima (ou Pesquisa > **Pesquisa na Web (Exa)**). Desmarcado, desliga. Fica
+2. marcar o botão **Web (Exa)** na barra de cima (ou Pesquisa > **Pesquisa na Web (Exa)**): ligado, fica verde, como o
+   **Pronto** do motor. Desmarcado, desliga. Fica
    guardado no `config.json`, na secção `"exa"` (`"ativo": true` ou `false`). Lá estão também os sites (por omissão `festo.com`,
    `smc.eu`, `siemens.com` e `telemecaniquesensors.com`) e o limite do mês (`"limite_mensal": 1000`).
 
@@ -299,7 +310,8 @@ Como se procura (REGRAS.md 7.2 e 7.10):
 Custos e falhas:
 - uma pesquisa igual (texto, sites e país) feita há menos de 7 dias não se paga outra vez (`data\exa\cache.json`);
 - o resumo mostra `Exa: X de 1000 este mês, neste computador.` No limite, não se chama e aparece um aviso.
-  **O contador é de cada PC** (`data\exa\uso.json`): com vários PCs e a mesma chave, o limite real é a soma de todos;
+  **O contador é de cada PC** (`data\exa\uso.json`): com vários PCs e a mesma chave, o limite real é a soma de todos.
+  Conta também por dia, para **Definições > Uso**;
 - sem chave, chave recusada, sem créditos, sem rede ou mais de 8 s: um aviso, e a pesquisa continua sem a Exa.
 
 ## Funcionalidades
@@ -307,16 +319,17 @@ Custos e falhas:
 | | |
 |---|---|
 | Projetos | Cada projeto fica na sua pasta. Os projetos ficam em `Documentos\ArticLab\Projetos`, que o programa cria ao abrir. **Novo projeto** abre o explorador de ficheiros nessa pasta: escolha a pasta da obra, ou crie uma com **Nova pasta**. Escolher a própria pasta dos projetos (ou uma acima dela, como Documentos) pede o nome e cria lá dentro a pasta do projeto. Um projeto também pode ficar noutro sítio (ex: numa pasta de rede): basta escolher essa pasta. A base de dados do programa fica em `<pasta do projeto>\ArticLab\projeto.db`; os orçamentos, as fotos e as exportações abrem nessa pasta. O projeto aberto aparece no botão ao lado dos menus (clicar mostra os outros, por ordem alfabética) e no título da janela; também em **Ficheiro > Projetos**. **Abrir projeto** (`Ctrl+Shift+O`) abre o de uma pasta: uma pasta mudada de nome ou de sítio no explorador volta a abrir-se assim, e uma cópia da pasta passa a ser um projeto à parte. Só o projeto aberto prende a pasta: as dos outros podem mudar de nome com o programa aberto. **Apagar projeto** tira só a base de dados do programa: a pasta e os seus outros ficheiros ficam. Os projetos de antes (em `data\projetos\<id>`) continuam a abrir; **Ficheiro > Mudar o projeto de pasta** passa-os para uma pasta sua. Numa pasta de rede, não abra o mesmo projeto em dois PCs ao mesmo tempo (para isso há a rede local) |
-| Pesquisa | Na barra à esquerda, como num chat: em cima o nível (LOW, MEDIUM, HIGH), **Orçamento**, **Foto** e **Opções**; ao meio a conversa; em baixo a caixa de texto e **Enviar**. Os resultados ficam à direita, com a altura toda; pesquisar com outro separador à frente traz os resultados para a frente. `Ctrl+B` esconde a barra, para os resultados ficarem com a largura toda; arrastar a beira alarga-a |
-| Conversa | O programa pergunta um passo de cada vez e responde-se com um clique. Primeiro o tipo de material (Automação, Elétrico, Mecânico, Pneumático); depois, **com motor**, é ele que decide o que falta perguntar para aquele material (até 6 perguntas num só pedido: medidas, tensão, polos, rosca, norma, marca...), com as opções escritas como as lojas escrevem; o que o pedido já diz não se pergunta. Escrever o que procura (ex: `10 x cilindro Festo`) também começa as perguntas; um código (ex: `5SY4116-7`) pesquisa logo. Todas as perguntas têm **Não sei** e **Outro** (escreve-se a resposta na caixa por baixo); um **Não sei** numa pergunta que decide o resto (ex: que material é) faz o motor perguntar de outra maneira, no máximo 2 pedidos por material. Enganou-se? Clique na resposta já dada (ex: `Elétrico`) para voltar a essa pergunta, ou em **Voltar**; **Recomeçar** (`Ctrl+G`) volta ao início. Nas características e na marca pode escolher várias (cada uma dá uma pesquisa, até 12 de uma vez). No fim mostra o que vai pesquisar, com o nome de cada medida (`cilindro pneumático Festo diâmetro 32 mm curso 100 mm`), para a verificação saber o que é cada número, e só pesquisa ao carregar em **Pesquisar**. Se o pedido foi escrito, as respostas vão depois de ` · ` (`caixa para raspberry pi 5 · Plástico ABS`): as respostas contam como o resto do pedido (`REGRAS.md`, 2.14). **Ver no Google** abre no navegador uma pesquisa normal do Google já com essas especificações (as várias opções juntas com `OR`, com as páginas de Portugal primeiro). O programa não lê esses resultados, e é a pessoa que confirma se a loja entrega em Portugal continental. **Sem motor** (ou se ele falhar: sem quota, sem rede) seguem as perguntas fixas dos materiais habituais, e o que se escreve pesquisa logo. As respostas e os resultados ficam na conversa; o histórico completo fica no separador Histórico. Com uma marca pedida, um produto de outra marca não serve (`REGRAS.md`, 3.2) |
+| Pesquisa | Na barra à esquerda, como num chat: em cima o nível (LOW, MEDIUM, HIGH), **Orçamento**, **Foto** e **Opções**; ao meio a conversa; em baixo a caixa de texto e a lupa, que envia (o `Enter` também). Os resultados ficam à direita, com a altura toda; pesquisar com outro separador à frente traz os resultados para a frente. `Ctrl+B` esconde a barra, para os resultados ficarem com a largura toda; arrastar a beira alarga-a |
+| Conversa | Sem conversa, só a primeira pergunta, ao centro, com as opções por baixo. O programa pergunta um passo de cada vez e responde-se com um clique. Primeiro o tipo de material (Automação, Elétrico, Mecânico, Pneumático); depois, **com motor**, é ele que decide o que falta perguntar para aquele material (até 6 perguntas num só pedido: medidas, tensão, polos, rosca, norma, marca...), com as opções escritas como as lojas escrevem; o que o pedido já diz não se pergunta. Escrever o que procura (ex: `10 x cilindro Festo`) também começa as perguntas; um código (ex: `5SY4116-7`) pesquisa logo. Todas as perguntas têm **Não sei** e **Outro** (escreve-se a resposta na caixa por baixo); um **Não sei** numa pergunta que decide o resto (ex: que material é) faz o motor perguntar de outra maneira, no máximo 2 pedidos por material. Enganou-se? Clique na resposta já dada (ex: `Elétrico`) para voltar a essa pergunta, ou em **Voltar**; **Recomeçar** (`Ctrl+G`) volta ao início. Nas características e na marca pode escolher várias (cada uma dá uma pesquisa, até 12 de uma vez). No fim mostra o que vai pesquisar, com o nome de cada medida (`cilindro pneumático Festo diâmetro 32 mm curso 100 mm`), para a verificação saber o que é cada número, e só pesquisa ao carregar em **Pesquisar**. Se o pedido foi escrito, as respostas vão depois de ` · ` (`caixa para raspberry pi 5 · Plástico ABS`): as respostas contam como o resto do pedido (`REGRAS.md`, 2.14). **Ver no Google** abre no navegador uma pesquisa normal do Google já com essas especificações (as várias opções juntas com `OR`, com as páginas de Portugal primeiro). O programa não lê esses resultados, e é a pessoa que confirma se a loja entrega em Portugal continental. **Sem motor** (ou se ele falhar: sem quota, sem rede) seguem as perguntas fixas dos materiais habituais, e o que se escreve pesquisa logo. As respostas e os resultados ficam na conversa; o histórico completo fica no separador Histórico. Com uma marca pedida, um produto de outra marca não serve (`REGRAS.md`, 3.2) |
 | Todas as opções | Cada pesquisa procura no catálogo completo de todos os sites (feito com o mapa de cada site e mantido em dia em segundo plano) e mostra, a seguir à resposta, **todos os produtos que correspondem ao pedido**, com a confiança **opção** (as alternativas, diferentes do pedido, ficam no fim). Ex: "cabo" dá todos os cabos da Sonepar e da kaiserkraft; "disjuntor 16A" dá todos os disjuntores de 16 A. Um produto cuja referência a loja ainda não mostrou aparece com n/d: clique duas vezes na linha (ou botão direito > **Ler a referência na loja**) e o programa lê-a na página. Um pedido com código não leva opções; a comparação de motores também não. Com um tipo de material conhecido no pedido (ex: cilindro pneumático), as opções de outro tipo escondem-se ("12 opções de outro tipo escondidas", com **Mostrar**), e as que não dizem o tipo vão para o fim. **Filtrar** ajuda a escolher numa lista grande |
-| Menus e atalhos | Barra no topo, à esquerda, como no VS Code: **Ficheiro** (novo, abrir, projetos, pasta do projeto, importar orçamento, exportar), **Pesquisa** (nova pesquisa, foto, opções), **Resultados** (guardar, rejeitar, pedidos de preço), **Ver** (separadores, barra da pesquisa, ecrã inteiro), **Definições** (motores, sites, rede local, motor a usar) e **Ajuda**. Atalhos: `Ctrl+N` novo projeto, `Ctrl+Shift+O` abrir projeto, `Ctrl+O` importar orçamento, `Ctrl+E` exportar, `Ctrl+F` nova pesquisa, `Ctrl+G` recomeçar as perguntas, `Ctrl+S` guardar marcadas, `Ctrl+1` a `Ctrl+5` separadores, `Ctrl+Shift+1` a `Ctrl+Shift+3` nível de pesquisa, `Ctrl+B` barra da pesquisa, `F11` ecrã inteiro, `Ctrl+,` Definições, `F1` lista de atalhos. `Alt` abre os menus pelo teclado |
+| Menus e atalhos | Barra no topo, à esquerda, como no VS Code: **Ficheiro** (novo, abrir, projetos, pasta do projeto, importar orçamento, exportar), **Pesquisa** (nova pesquisa, foto, opções), **Resultados** (guardar, rejeitar, pedidos de preço), **Ver** (separadores, barra da pesquisa, ecrã inteiro), **Definições** (motores, sites, rede local, uso, motor a usar) e **Ajuda**. Atalhos: `Ctrl+N` novo projeto, `Ctrl+Shift+O` abrir projeto, `Ctrl+O` importar orçamento, `Ctrl+E` exportar, `Ctrl+F` nova pesquisa, `Ctrl+G` recomeçar as perguntas, `Ctrl+S` guardar marcadas, `Ctrl+1` a `Ctrl+5` separadores, `Ctrl+Shift+1` a `Ctrl+Shift+3` nível de pesquisa, `Ctrl+B` barra da pesquisa, `F11` ecrã inteiro, `Ctrl+,` Definições, `F1` lista de atalhos. `Alt` abre os menus pelo teclado |
 | Ecrã | Abre maximizada; `F11` ecrã inteiro. Cabe em 1278 x 661 (portátil Full HD a 150%), com a primeira pergunta inteira à vista; quando a conversa não cabe, desliza (fica sempre à vista a última mensagem) em vez de esmagar as linhas |
 | Mensagens | Os avisos e a resposta da última pesquisa aparecem por cima dos resultados; tudo o que foi dito fica no separador **Histórico** |
 | Opções | O botão **Opções** junta comparar motores e procurar sempre nos sites; mostra quantas estão ligadas |
 | Motor | Seletor sempre visível na barra superior; com o rato em cima, o modelo, se lê fotos e o motor de reserva (também em **Definições > Motor a usar**). Fallback opcional para o outro motor, com aviso nos resultados |
+| Uso | **Definições > Uso**: pedidos e tokens dos motores e pesquisas na Exa, por período e por modelo, contados neste PC. Serve de referência para os limites de cada conta |
 | Comparação | Ligue **Opções > Comparar os dois motores**: correm lado a lado, com tempo e custo. O registo e a taxa de acerto ficam no separador **Comparações** |
-| Validação | Caixa por linha → **Guardar marcadas**. **Filtrar** procura nos resultados. **Rejeitar selecionadas** (ou botão direito) impede que voltem a ser sugeridas neste projeto; nos outros aparecem no fim, com a nota. Uma linha sem código (página que não se leu) guarda-se com **Guardar, escrevendo a referência...**: escreve-se o código visto na página; rejeita-se pelo link. No botão direito, **Rejeitar** pede o motivo (outro modelo ou versão, outro material, outra medida, não é o produto pedido, outro motivo); fica na base de dados e, se o pedido já está na avaliação, entra no caso como errada |
+| Validação | Caixa por linha: **Guardar marcadas** grava as que têm referência; **Rejeitar marcadas** pede o motivo e impede (também no botão direito). A tabela mostra o Resultado como etiqueta de cor, Referência, Descrição, Marca, Preço, Fornecedor e Links (ícones da página e da datasheet, um clique abre); Material pedido e Qtd. aparecem numa lista, Motor ao comparar, e **Colunas** mostra ou esconde as outras (Dúvida também está na dica do resultado e no **Porquê?**). **Filtrar** procura nos resultados. A rejeição impede que voltem a ser sugeridas neste projeto; nos outros aparecem no fim, com a nota. Uma linha sem código (página que não se leu) guarda-se com **Guardar, escrevendo a referência...**: escreve-se o código visto na página; rejeita-se pelo link. No botão direito, **Rejeitar** pede o motivo (outro modelo ou versão, outro material, outra medida, não é o produto pedido, outro motivo); fica na base de dados e, se o pedido já está na avaliação, entra no caso como errada |
 | orçamento.txt | Uma linha por material. Quantidade opcional: `10 x tubo 12 mm`, `disjuntor 16A ; 4`, `tubo - 3 un`, `1.000 x abraçadeira`. Medidas não são quantidades (`3x2,5 cabo RV-K`). Linhas iguais juntam-se, com as quantidades somadas. Guardar uma referência que já estava no projeto soma as quantidades (a não ser que seja o mesmo pedido com a mesma quantidade) e avisa; corrige-se no separador **Base de dados** |
 | Fotos | Último recurso: só fica ativo depois de uma pesquisa falhar e se o motor tiver visão. A descrição da foto volta à pesquisa normal |
 | Pedidos | Separador **Pedidos a fornecedores**: um rascunho de email por fornecedor para os itens validados sem preço. Só copiar, nunca enviar |
@@ -347,7 +360,9 @@ Cada parte é um módulo independente; a pesquisa só os coordena. Dependências
 | `app/servicos/pesquisa_web.py` | Pesquisa na Web (Exa): as pesquisas, as páginas lidas, os limites de tempo e o que fica opção. |
 | `app/dominio/descoberta_web.py`, `app/dominio/essenciais.py` | Quando se procura na Web, as línguas e a ordem dos links, o que se lê de uma página de fabricante; o mínimo que cada material tem de dizer. |
 | `app/fontes/exa.py`, `app/fontes/fabricantes.py` | O pedido à Exa (chave em `EXA_API_KEY`) e a leitura das páginas de fabricantes; a marca e o tipo de página (artigo, série, categoria) de cada site. |
-| `app/infra/uso_exa.py` | Pesquisas na Web guardadas 7 dias e o contador do mês, neste PC (`data\exa\`). |
+| `app/infra/uso_exa.py` | Pesquisas na Web guardadas 7 dias e o contador do mês e de cada dia, neste PC (`data\exa\`). |
+| `app/infra/uso_motores.py` | Pedidos aos motores (com os tokens) e pesquisas feitas, por dia e por modelo, neste PC (`data\motores\uso.json`). |
+| `app/servicos/uso.py` | O resumo da página **Uso**: somas por período (hoje, 7 dias, este mês, mês passado) e por modelo. |
 | `app/llm/` | Motores (Claude, compatível OpenAI). |
 | `app/dominio/niveis.py` | O que muda em LOW, MEDIUM e HIGH (só dados: para afinar um nível basta mexer aqui). |
 | `app/servicos/pesquisa.py` | Coordena: base local → catálogo/site → (motor) → resultados. |
@@ -358,7 +373,7 @@ Cada parte é um módulo independente; a pesquisa só os coordena. Dependências
 | `app/infra/config.py`, `segredos.py` | Definições (`config.json`) e, encriptados, as chaves e o token da rede local. |
 | `app/infra/logs.py` | Registo de erros e métricas: ficheiro, máscara de chaves e exceções não tratadas. |
 | `app/servicos/projetos.py` | Projetos: listar, criar numa pasta, abrir o de uma pasta, mudar de pasta, mudar o nome, apagar e chegar aos dados de cada um. |
-| `app/servicos/definicoes.py` | Guardar definições e chaves, escolher o motor, testes de ligação e rede local. |
+| `app/servicos/definicoes.py` | Guardar definições e chaves, escolher o motor, testes de ligação, rede local e o uso. |
 | `app/servicos/` (`orcamento.py`, `validacao.py`, `pedidos.py`, `exportacao.py`) | orçamento.txt, validar e rejeitar, rascunhos, exportação. |
 | `app/sync/` | `catalogo.py`: quando atualizar e completar o índice de cada site. `lan.py`: rede local. |
 | `app/ui/familias.py` | Perguntas da conversa: tipos, materiais e as suas medidas, requisitos e marcas (só dados; para juntar um material novo basta acrescentar aqui). |
@@ -421,6 +436,9 @@ esteve à espera do motor; parte da leitura dos sites acontece enquanto o motor 
 respondeu o outro motor; o uso do modelo de reserva vê-se em `modelo`. `falhou=sim` quer dizer que nenhum motor
 analisou as páginas: o resultado, se houver, foi lido sem motor.
 
+Os pedidos ao motor (com os tokens) e as pesquisas contam-se também em `data\motores\uso.json`, só com números e o nome
+do modelo, para **Definições > Uso**.
+
 **Contém os materiais pesquisados**: tenha isso em conta antes de enviar o ficheiro a alguém. Não contém chaves, cabeçalhos
 de autorização, páginas, respostas dos motores nem as mensagens de erro deles. Uma máscara tapa ainda o que pareça uma
 chave, mas é só uma segurança extra. Se não for possível escrever o ficheiro, o programa funciona na mesma.
@@ -474,10 +492,10 @@ e também antes de cada commit.
 |---|---|
 | `regras` | `caracteristicas`, `regras`, `texto`, `fase2_comparacao`, `referencia_certa`, `codigos`, `tipos`, `escrita`, `fichas`, `paginas`, `confirmacao`, `fontes_pode_servir`, `regras_ficheiro`, `leituras`, `resultado` |
 | `pesquisa` | `fase1_pesquisa`, `exa`, `catalogo_fontes`, `robustez`, `local_confirmado`, `opcoes`, `niveis`, `motor_falha`, `motor_pausa`, `avisos_motor`, `teste_ligacao`, `servicos`, `avaliacao` |
-| `interface` | `ui`, `janela`, `conversa`, `pesquisa_guiada`, `questionario`, `instancia_unica` |
-| `dados` | `copias`, `fase3_validacao_bd`, `fase4_orcamento_emails`, `fase5_fotos`, `fase6_sync`, `logs`, `arquitetura`, `dependencias` |
+| `interface` | `ui`, `janela`, `tabela`, `conversa`, `pesquisa_guiada`, `questionario`, `instancia_unica` |
+| `dados` | `copias`, `fase3_validacao_bd`, `fase4_orcamento_emails`, `fase5_fotos`, `fase6_sync`, `logs`, `uso`, `arquitetura`, `dependencias` |
 
-895 testes, todos em `scripts\testes\test_articlab.py`, com os sites e motores falsos que usam. O ficheiro está dividido
+926 testes, todos em `scripts\testes\test_articlab.py`, com os sites e motores falsos que usam. O ficheiro está dividido
 por áreas, e o nome de cada teste começa pela área (`test_<área>__…`), por isso `correr_testes.bat niveis` corre só essa:
 
 | Área | Testa |
@@ -489,7 +507,7 @@ por áreas, e o nome de cada teste começa pela área (`test_<área>__…`), por
 | `confirmacao`, `local_confirmado` | Preço, marca e descrição confirmados na página; referências guardadas confirmadas na loja |
 | `paginas`, `fichas`, `fontes_pode_servir` | Medidas só no que é do produto na página da loja (excertos da página real da Sonepar) e na ficha técnica (excertos de fichas reais); fontes com mais corrente que servem |
 | `regras_ficheiro`, `leituras`, `resultado` | O `regras.toml` e a tabela do `REGRAS.md`; as leituras da versão 3 (temperatura, cor da luz, altura, máximos, intervalos, opções, marcas antigas, estado do produto); os resultados, a ordem e os exemplos obrigatórios (secções 4, 5 e 11) |
-| `ui`, `janela`, `pesquisa_guiada`, `conversa`, `instancia_unica`, `teste_ligacao` | Interface, ecrãs de portátil, menus, uma só janela, testes de ligação e arranque rápido |
+| `ui`, `janela`, `tabela`, `pesquisa_guiada`, `conversa`, `instancia_unica`, `teste_ligacao` | Interface, ecrãs de portátil, menus, tabela de resultados, uma só janela, testes de ligação e arranque rápido |
 | `motor_pausa`, `opcoes` | Motor sobrecarregado: limites de tempo, dois 503 seguidos, pausa de 5 minutos e "Tentar agora"; opções do catálogo por tipo de material |
 | `codigos`, `tipos`, `questionario` | Códigos-modelo, código diferente do pedido e variantes; o tipo de material sem motor; o que o pedido já diz não se pergunta |
 | `exa` | Pesquisa na Web com uma Exa e sites de fabricantes falsos: quando se chama, pedido vago, línguas, páginas, séries, cache, limite do mês e falhas (nunca chamam a Exa) |
@@ -497,6 +515,7 @@ por áreas, e o nome de cada teste começa pela área (`test_<área>__…`), por
 | `escrita` | Números por extenso, milímetros quadrados, palavras mal escritas: sugestões, pergunta na conversa e na janela |
 | `avaliacao` | Casos da avaliação, contas e causas dos erros (Igual errado e Certa excluída têm de ser 0), reservados, comparação com a anterior, respostas gravadas, "Juntar à avaliação" |
 | `arquitetura`, `dependencias`, `servicos`, `logs` | Camadas e as suas dependências, serviços, registo de erros e métricas |
+| `uso` | A página **Uso**: pedidos e tokens por dia e por modelo, pesquisas na Exa por dia, somas por período, o limite por dia de cada modelo, ficheiros estragados e sem disco, e que os testes nunca contam no uso verdadeiro |
 
 Usam sites e motores simulados, por isso não gastam créditos nem precisam de rede. Um teste é instável:
 `test_avisos_motor__time_limit_covers_the_retries` mede tempos reais num servidor local, e cada pedido ao motor abre

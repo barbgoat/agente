@@ -2,8 +2,9 @@
 
 - Uma pesquisa igual (o mesmo texto, os mesmos sites e o mesmo país) feita há menos de exa_cache_dias (regras.toml) não se volta a
   pagar: usam-se os links guardados.
-- Conta-se cada pesquisa feita à Exa, por mês. O contador é deste computador: noutro PC com a mesma chave, o limite
-  real é a soma dos dois.
+- Conta-se cada pesquisa feita à Exa, por mês (é o que conta para o limite) e por dia (para a página Uso das
+  Definições; ficam os últimos DIAS_GUARDADOS dias). O contador é deste computador: noutro PC com a mesma chave, o
+  limite real é a soma dos dois.
 - Guarda-se só o texto pesquisado e os links (nunca a chave).
 """
 from __future__ import annotations
@@ -21,6 +22,7 @@ from .ficheiros import gravar, ler
 
 PASTA = DATA_DIR / "exa"
 MAX_GUARDADAS = 500  # pesquisas guardadas no máximo (saem as mais antigas)
+DIAS_GUARDADOS = 400  # dias com o número de pesquisas, para a página Uso
 
 
 def _num(v) -> float:
@@ -87,5 +89,15 @@ class UsoExa:
             d = self._ler("uso.json")
             mes = self._mes()
             d[mes] = int(_num(d.get(mes))) + 1
+            dias = d.get("dias") if isinstance(d.get("dias"), dict) else {}
+            dia = time.strftime("%Y-%m-%d", time.localtime(self._relogio()))
+            dias[dia] = int(_num(dias.get(dia))) + 1
+            d["dias"] = dict(sorted(dias.items())[-DIAS_GUARDADOS:])
             self._gravar("uso.json", d)
             return d[mes]
+
+    def dias(self) -> dict[str, int]:
+        """Pesquisas por dia (só as contadas desde que há esta contagem: o mês conta-se desde sempre)."""
+        with self._lock:
+            dias = self._ler("uso.json").get("dias")
+        return {str(k): int(_num(v)) for k, v in dias.items()} if isinstance(dias, dict) else {}

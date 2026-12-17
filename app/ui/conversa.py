@@ -155,6 +155,7 @@ class Fluxo(QLayout):
         super().__init__(parent)
         self._itens = []
         self._h, self._v = espaco_h, espaco_v
+        self.centrado = False  # cada linha ao meio (a 1.ª pergunta de uma conversa vazia); senão, encostada à esquerda
         self.setContentsMargins(0, 0, 0, 0)
 
     def addItem(self, item) -> None:
@@ -196,18 +197,27 @@ class Fluxo(QLayout):
     def _arrumar(self, r: QRect, so_medir: bool) -> int:
         m = self.contentsMargins()
         area = r.adjusted(m.left(), m.top(), -m.right(), -m.bottom())
-        x, y, alt = area.x(), area.y(), 0
+        linhas, linha, largura = [], [], 0  # largura: a da linha que se está a encher, com os espaços
         for it in self._itens:
             if it.isEmpty():  # escondido
                 continue
             s = it.sizeHint()
-            if x + s.width() > area.x() + area.width() and alt > 0:
-                x, y, alt = area.x(), y + alt + self._v, 0
+            if linha and largura + self._h + s.width() > area.width():
+                linhas.append((linha, largura))
+                linha, largura = [], 0
+            largura += (self._h if linha else 0) + s.width()
+            linha.append((it, s))
+        if linha:
+            linhas.append((linha, largura))
+        y = area.y()
+        for i, (linha, largura) in enumerate(linhas):
+            x = area.x() + (max(0, area.width() - largura) // 2 if self.centrado else 0)
             if not so_medir:
-                it.setGeometry(QRect(QPoint(x, y), s))
-            x += s.width() + self._h
-            alt = max(alt, s.height())
-        return y + alt - r.y() + m.bottom()
+                for it, s in linha:
+                    it.setGeometry(QRect(QPoint(x, y), s))
+                    x += s.width() + self._h
+            y += max(s.height() for _, s in linha) + (self._v if i < len(linhas) - 1 else 0)
+        return y - r.y() + m.bottom()
 
 
 def _fluxo(widgets, espaco_h: int = 6, espaco_v: int = 6, nome: str = "") -> QWidget:
@@ -239,15 +249,31 @@ class _Resposta(QLabel):
             self.clicada.emit()
 
 
+# a 1.ª pergunta de uma conversa vazia: um título ao centro, sem caixa à volta (não parece um campo para escrever)
+ESTILO_TITULO = f"font-size: 17px; font-weight: 600; color: {TEXT}; padding: 0 6px;"
+
+
+def _estilo_bolha(de_quem: str, cor: str = TEXT) -> str:
+    fundo = ACCENT_SOFT if de_quem == "pessoa" else SURFACE_2
+    return f"background: {fundo}; border: 1px solid {BORDER}; border-radius: 9px; padding: 6px 10px; color: {cor};"
+
+
+def _ao_centro(caixa: QWidget, on: bool) -> None:
+    """A pergunta (caixa.rotulo) e as suas opções: título e opções ao centro (on) ou uma mensagem normal."""
+    caixa.rotulo.setStyleSheet(ESTILO_TITULO if on else _estilo_bolha("programa"))
+    caixa.rotulo.setAlignment(Qt.AlignCenter if on else Qt.AlignLeft | Qt.AlignVCenter)
+    for linha in caixa.findChildren(QWidget, "Opcoes"):
+        linha.layout().centrado = on
+        linha.layout().invalidate()
+
+
 def _bolha(texto: str, de_quem: str = "programa", cor: str = TEXT, resposta: bool = False) -> QWidget:
     """Uma mensagem: as do programa à esquerda, as da pessoa à direita. resposta: a resposta a uma pergunta, que se
     pode clicar para a mudar (fica em w.rotulo)."""
     lb = _Resposta(texto) if resposta else QLabel(texto, wordWrap=True, textFormat=Qt.PlainText)
     if not resposta:
         lb.setTextInteractionFlags(Qt.TextSelectableByMouse)
-    fundo = ACCENT_SOFT if de_quem == "pessoa" else SURFACE_2
-    lb.setStyleSheet(f"background: {fundo}; border: 1px solid {BORDER}; border-radius: 9px; padding: 6px 10px;"
-                     f" color: {cor};")
+    lb.setStyleSheet(_estilo_bolha(de_quem, cor))
     w = QWidget()
     lay = QHBoxLayout(w)
     lay.setContentsMargins(0, 0, 0, 0)
@@ -296,6 +322,7 @@ class PainelConversa(QWidget):
         self.b_continuar: QPushButton | None = None
         self.b_pesquisar: QPushButton | None = None
         self.b_na_web: QPushButton | None = None
+        self.destaque: QWidget | None = None       # a 1.ª pergunta, ao centro, enquanto a conversa estiver vazia
 
         self.area = QScrollArea()
         self.area.setObjectName("AreaConversa")
@@ -308,20 +335,7 @@ class PainelConversa(QWidget):
         self.coluna.setContentsMargins(0, 0, 6, 0)
         self.coluna.setSpacing(8)
         self.coluna.addStretch(1)  # as mensagens ficam em baixo, junto da caixa de texto, como num chat
-        # sem conversa ainda, a saudação e a 1.ª pergunta ficam ao centro (um espaço em baixo, igual ao de cima)
-        self.boas_vindas = QWidget(objectName="BoasVindas")
-        bv = QVBoxLayout(self.boas_vindas)
-        bv.setContentsMargins(4, 0, 4, 10)
-        bv.setSpacing(4)
-        titulo = QLabel("O que procura hoje?", alignment=Qt.AlignCenter)
-        titulo.setStyleSheet(f"font-size: 19px; font-weight: 600; color: {TEXT};")
-        sub = QLabel("Escolha uma opção ou escreva o pedido na caixa em baixo (ex: disjuntor 16A).", wordWrap=True,
-                     alignment=Qt.AlignCenter)
-        sub.setStyleSheet(f"color: {MUTED};")
-        bv.addWidget(titulo)
-        bv.addWidget(sub)
-        self.coluna.addWidget(self.boas_vindas)
-        self.coluna.addStretch(1)
+        self.coluna.addStretch(0)  # sem conversa, um espaço em baixo igual ao de cima: a 1.ª pergunta fica ao centro
         self.area.setWidget(corpo)
         # como num chat, fica sempre à vista a última mensagem (a altura só se sabe depois de o Qt arrumar tudo)
         barra = self.area.verticalScrollBar()
@@ -336,16 +350,22 @@ class PainelConversa(QWidget):
         """Junta uma mensagem no fim (ou antes da pergunta à espera, para ela continuar a ser a última)."""
         i = self.coluna.indexOf(self.ativo) if antes_da_pergunta and self.ativo is not None else -1
         self.coluna.insertWidget(i if i >= 0 else self.coluna.count() - 1, w)  # o último é o espaço em baixo
-        while self.coluna.count() - 3 > MAX_BOLHAS:  # o espaço em cima, a saudação e o espaço em baixo
-            velho = self.coluna.takeAt(2).widget()
+        while self.coluna.count() - 2 > MAX_BOLHAS:  # o espaço em cima e o espaço em baixo
+            velho = self.coluna.takeAt(1).widget()
             if velho is not None:
                 velho.deleteLater()
         self._centrar_se_vazia()
 
+    def _mensagens(self) -> int:
+        return self.coluna.count() - 2  # sem os espaços em cima e em baixo
+
     def _centrar_se_vazia(self) -> None:
-        """Só com a pergunta à espera: saudação à vista e tudo ao centro; depois, as mensagens descem como num chat."""
-        vazia = self.coluna.count() - 3 <= 1
-        self.boas_vindas.setVisible(vazia)
+        """Só com a 1.ª pergunta: ela fica ao centro, como título. À primeira mensagem passa a mensagem normal, e as
+        mensagens descem como num chat."""
+        vazia = self.destaque is not None and self._mensagens() <= 1
+        if self.destaque is not None and not vazia:
+            _ao_centro(self.destaque, False)
+            self.destaque = None
         self.coluna.setStretch(self.coluna.count() - 1, 1 if vazia else 0)
 
     def nota(self, texto: str, papel: str = "programa") -> None:
@@ -515,7 +535,9 @@ class PainelConversa(QWidget):
         if isinstance(p, Resumo):
             self._mostrar_resumo(p, lay)
         else:
-            lay.addWidget(_bolha(p.texto))
+            bolha = _bolha(p.texto)
+            caixa.rotulo = bolha.rotulo
+            lay.addWidget(bolha)
             botoes = []
             for op in p.opcoes:
                 b = self.chips[op] = _chip(op, p.varias)
@@ -545,6 +567,9 @@ class PainelConversa(QWidget):
             if fundo:
                 lay.addWidget(_fluxo(fundo, nome="Opcoes"))
         self.ativo = caixa
+        if isinstance(p, Pergunta) and self._mensagens() == 0:  # conversa vazia: só a pergunta, ao centro
+            _ao_centro(caixa, True)
+            self.destaque = caixa
         self._juntar(caixa)
         if isinstance(p, Pergunta) and p.aberta:
             self._pedir_texto(p)

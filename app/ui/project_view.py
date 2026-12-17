@@ -8,7 +8,7 @@ import threading
 import time
 from pathlib import Path
 
-from PySide6.QtCore import Qt, QUrl
+from PySide6.QtCore import QSize, Qt, QUrl
 from PySide6.QtGui import QAction, QColor, QDesktopServices, QGuiApplication
 from PySide6.QtWidgets import (QAbstractItemView, QFileDialog, QFrame, QHBoxLayout, QHeaderView, QLabel,
                                QLineEdit, QListWidget, QListWidgetItem, QMenu, QMessageBox, QPlainTextEdit, QPushButton,
@@ -33,7 +33,7 @@ from ..servicos.validacao import can_reject, can_validate, chave_rejeitada, reje
 from .nivel import SeletorNivel
 from .conversa import PainelConversa
 from .processo import ProcessoDialog
-from .results_table import ResultsTable
+from .results_table import encher_motivos, ResultsTable, SEM_MOTIVO
 from .theme import ACCENT, ACCENT_HOVER, DANGER, MUTED, TEXT, WARN, icon
 from .worker import Worker
 
@@ -42,8 +42,7 @@ log = logging.getLogger("articlab.ui")
 EXPORT_FILTER = "Excel (*.xlsx);;CSV (*.csv);;PDF (*.pdf)"
 ABAS = ("Resultados", "Base de dados", "Pedidos a fornecedores", "Comparações", "Histórico")
 
-DICA_TEXTO = "Ex: disjuntor 16A"
-PAINEL_LARGURA, PAINEL_MINIMO = 380, 290  # barra da pesquisa, à esquerda (arrasta-se para a alargar)
+PAINEL_LARGURA, PAINEL_MINIMO = 350, 290  # barra da pesquisa, à esquerda (arrasta-se para a alargar)
 
 
 def _fmt_cost(c) -> str:
@@ -125,13 +124,18 @@ class ProjectView(QWidget):
         self.nivel = SeletorNivel(self.cfg.nivel)
         self.nivel.escolhido.connect(self.main.mudar_nivel)
         lay.addWidget(self.nivel)
-        self.input = QLineEdit(objectName="BigInput", placeholderText=DICA_TEXTO)
+        self.input = QLineEdit(objectName="BigInput")  # vazia: só uma pergunta que pede texto lá põe a sua dica
         self.input.setToolTip("Responda à pergunta ou escreva o que procura (ex: tubo pneumático 1/2 polegada). "
                               "Enter envia.")
         self.input.returnPressed.connect(self.send)
-        self.btn_send = QPushButton(" Enviar", objectName="Primary")
+        # só a lupa, com a altura da caixa de texto (menos palavras: o Enter também envia)
+        self.btn_send = QPushButton(objectName="Primary", toolTip="Enviar (Enter)", accessibleName="Enviar")
         self.btn_send.setIcon(icon("search", "#ffffff"))
+        self.btn_send.setIconSize(QSize(18, 18))
+        self.btn_send.setStyleSheet("padding: 0px; border-radius: 10px;")  # o canto da caixa de texto
+        self.btn_send.setFixedWidth(46)
         self.btn_send.setMinimumHeight(38)
+        self.btn_send.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Preferred)
         self.btn_send.clicked.connect(self.send)
 
         ferramentas = QHBoxLayout()
@@ -222,6 +226,8 @@ class ProjectView(QWidget):
             t.engine_name = self.main.engine_name
             t.mudou.connect(self._atualizar_acoes)
             self.res_split.addWidget(t)
+        for t, outra in ((self.t_main, self.t_cmp), (self.t_cmp, self.t_main)):  # "Porquê?": a linha onde clicou
+            t.selection_changed.connect(lambda t=t, o=outra: t.selected() and o.table.clearSelection())
         self.t_cmp.hide()
         rl.addWidget(self.res_split, 1)
         self.barra_acoes = QWidget()  # só aparece quando há resultados
@@ -231,10 +237,12 @@ class ProjectView(QWidget):
         b_val.setIcon(icon("check", "#ffffff"))
         b_val.setToolTip("Grava na base de dados as referências com a caixa marcada")
         b_val.clicked.connect(self.validate_checked)
-        b_rej = QPushButton(" Rejeitar selecionadas", objectName="Danger")
+        b_rej = QPushButton(" Rejeitar marcadas", objectName="Danger")
         b_rej.setIcon(icon("x"))
-        b_rej.setToolTip("As linhas selecionadas deixam de ser sugeridas")
-        b_rej.clicked.connect(self.reject_selected)
+        b_rej.setToolTip("As linhas com a caixa marcada deixam de ser sugeridas: escolha porque não servem")
+        self.menu_rejeitar = QMenu(b_rej)
+        encher_motivos(self.menu_rejeitar, self.reject_checked)
+        b_rej.setMenu(self.menu_rejeitar)
         b_clear = QPushButton(" Limpar", objectName="Ghost")
         b_clear.setIcon(icon("reset", MUTED))
         b_clear.clicked.connect(self.clear_results)
@@ -243,7 +251,7 @@ class ProjectView(QWidget):
         b_exp.clicked.connect(self.export_results)
         b_porque = QPushButton(" Porquê?", objectName="Ghost")
         b_porque.setIcon(icon("eye", MUTED))
-        b_porque.setToolTip("Como se chegou à linha selecionada: o que se entendeu do pedido, onde se procurou, cada "
+        b_porque.setToolTip("Como se chegou à linha onde clicou: o que se entendeu do pedido, onde se procurou, cada "
                             "medida e porque ficou com aquela confiança")
         b_porque.clicked.connect(self._ver_processo_selecionada)
         for b in (b_val, b_rej, b_clear, b_porque):
@@ -303,10 +311,13 @@ class ProjectView(QWidget):
         if not hasattr(self, "b_rej"):
             return
         tabelas = (self.t_main, self.t_cmp)
-        n = sum(len(t.checked()) for t in tabelas)
+        marcadas = [r for t in tabelas for r in t.checked()]
+        n = sum(1 for r in marcadas if can_validate(r))
+        n_rej = sum(1 for r in marcadas if can_reject(r))
         self.b_val.setEnabled(n > 0)
         self.b_val.setText(f" Guardar marcadas ({n})" if n else " Guardar marcadas")
-        self.b_rej.setEnabled(any(not r.get("_estado") and can_reject(r) for t in tabelas for r in t.selected()))
+        self.b_rej.setEnabled(n_rej > 0)
+        self.b_rej.setText(f" Rejeitar marcadas ({n_rej})" if n_rej else " Rejeitar marcadas")
         self.b_porque.setEnabled(sum(len(t.selected()) for t in tabelas) == 1)
         self.barra_acoes.setVisible(any(t.rows for t in tabelas))
 
@@ -440,7 +451,7 @@ class ProjectView(QWidget):
     # ------------------------------------------------------------------ conversa
     def _dica_da_conversa(self, dica: str) -> None:
         """Uma pergunta pede texto ("Outro" ou pergunta aberta): a caixa diz o quê e fica pronta a escrever."""
-        self.input.setPlaceholderText(dica or DICA_TEXTO)
+        self.input.setPlaceholderText(dica)
         if dica:
             self.input.setFocus()
 
@@ -888,34 +899,47 @@ class ProjectView(QWidget):
         self._run(job, done)
 
     def _reject(self, table: ResultsTable, rows: list[dict]) -> None:
-        avaliadas = []
-        for r in rows:
-            reject(self.db, r)
-            table.mark(r, "rejeitado")
-            if r.get("motivo") and r.get("pedido"):  # com motivo e o pedido na avaliação: entra como errada
-                try:
-                    if feito := avaliacao.juntar_errada(pedido_inicial(r["pedido"]), chave_rejeitada(r), r["motivo"],
-                                                        self.casos_avaliacao):
-                        avaliadas.append(feito)
-                except OSError as e:
-                    avaliadas.append(f"Não se juntou à avaliação: {e.strerror or e}.")
+        self._rejeitar_linhas([(table, rows)])
+
+    def _rejeitar_linhas(self, grupos: list[tuple[ResultsTable, list[dict]]]) -> None:
+        avaliadas, rows = [], [r for _, linhas in grupos for r in linhas]
+        for table, linhas in grupos:
+            for r in linhas:
+                reject(self.db, r)
+                table.mark(r, "rejeitado")
+                if r.get("motivo") and r.get("pedido"):  # com motivo e o pedido na avaliação: entra como errada
+                    try:
+                        if feito := avaliacao.juntar_errada(pedido_inicial(r["pedido"]), chave_rejeitada(r), r["motivo"],
+                                                            self.casos_avaliacao):
+                            avaliadas.append(feito)
+                    except OSError as e:
+                        avaliadas.append(f"Não se juntou à avaliação: {e.strerror or e}.")
         if rows:
             self._status(" ".join([f"{len(rows)} referência(s) rejeitada(s).", *avaliadas]))
 
     def validate_checked(self) -> None:
         any_ = False
         for t in (self.t_main, self.t_cmp):
-            rows = t.checked()
+            rows = [r for r in t.checked() if can_validate(r)]
             if rows:
                 any_ = True
                 self._validate(t, rows)
         if not any_:
             QMessageBox.information(self, "Validar", "Marque a checkbox das referências a gravar.")
 
-    def reject_selected(self) -> None:
-        for t in (self.t_main, self.t_cmp):
-            rows = [r for r in t.selected() if not r.get("_estado") and can_reject(r)]
-            self._reject(t, rows)
+    def reject_checked(self, escolhido: str = SEM_MOTIVO) -> None:
+        """Rejeita as linhas marcadas (nas duas tabelas), todas com o motivo escolhido."""
+        grupos = [(t, [r for r in t.checked() if can_reject(r)]) for t in (self.t_main, self.t_cmp)]
+        if not any(rows for _, rows in grupos):
+            QMessageBox.information(self, "Rejeitar", "Marque a caixa das linhas a rejeitar.")
+            return
+        motivo = self.t_main.motivo(escolhido)
+        if motivo is None:
+            return  # cancelou o "Outro motivo..."
+        for _, rows in grupos:
+            for r in rows:
+                r["motivo"] = motivo
+        self._rejeitar_linhas(grupos)
 
     def clear_results(self) -> None:
         self.t_main.clear()

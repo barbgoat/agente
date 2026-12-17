@@ -1,12 +1,14 @@
-"""Definições do programa: guardar, chaves, motor a usar, testes de ligação e rede local."""
+"""Definições do programa: guardar, chaves, motor a usar, testes de ligação, rede local e uso (motores e Exa)."""
 from __future__ import annotations
 
 import copy
+from datetime import date
 from typing import Callable
 
 from ..dominio.modelos import MOTORES, Site, outro_motor
 from ..dominio.portas import (DefinicoesPrograma, LigacoesDefinicoes, LLMResult, Motor, MotorLLM, Partilha,
                               Repositorio)
+from .uso import resumir, ResumoUso
 
 
 class ServicoDefinicoes:
@@ -108,6 +110,20 @@ class ServicoDefinicoes:
             finally:
                 web.close()
         return testar
+
+    # ------------------------------------------------------------------ uso
+    def uso(self, cfg: DefinicoesPrograma | None = None, hoje: date | None = None) -> ResumoUso:
+        """Os pedidos aos motores (com os tokens) e as pesquisas na Exa, por período, para a página Uso.
+        cfg: as definições de onde vêm os limites (as da janela, mesmo ainda por guardar); sem ela, as guardadas."""
+        cfg = cfg or self.cfg
+        motores, exa = self.lig.uso_motores, self.lig.uso_descoberta
+        o = getattr(cfg, "openai", None)
+        nome = getattr(o, "nome", "") or "Compatível OpenAI"
+        limites = [(f"{nome}, modelo principal", getattr(o, "modelo", ""), getattr(o, "limite_dia", 0)),
+                   (f"{nome}, modelo de reserva", getattr(o, "modelo_reserva", ""), getattr(o, "limite_dia_reserva", 0))]
+        return resumir(motores.dias() if motores is not None else {}, exa.dias() if exa is not None else {},
+                       hoje or date.today(), exa_mes=exa.usadas() if exa is not None else 0,
+                       exa_limite=getattr(getattr(cfg, "exa", None), "limite_mensal", 0), limites=limites)
 
     # ------------------------------------------------------------------ rede local
     def partilha_ligada(self) -> bool:

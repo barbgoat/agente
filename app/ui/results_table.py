@@ -1,30 +1,145 @@
-"""Tabela de resultados com checkbox por linha, filtros e cores por estado."""
+"""Tabela de resultados: uma caixa por linha (Guardar e Rejeitar trabalham com as marcadas), o resultado como etiqueta
+de cor, os links como ícones e só as colunas que ajudam (as outras no menu Colunas)."""
 from __future__ import annotations
 
-from PySide6.QtCore import Qt, QUrl, Signal
-from PySide6.QtGui import QAction, QColor, QDesktopServices, QGuiApplication
-from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QHBoxLayout, QHeaderView, QLabel, QInputDialog, QLineEdit, QMenu,
-                               QPushButton, QSizePolicy, QStackedWidget, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
+import time
+
+from PySide6.QtCore import QEvent, QRect, QRectF, Qt, QUrl, Signal
+from PySide6.QtGui import (QAction, QBrush, QColor, QDesktopServices, QFont, QFontMetrics, QGuiApplication, QIcon,
+                           QPainter, QPen)
+from PySide6.QtWidgets import (QAbstractItemView, QApplication, QComboBox, QHBoxLayout, QHeaderView, QLabel, QInputDialog,
+                               QLineEdit, QMenu, QPushButton, QSizePolicy, QStackedWidget, QStyle, QStyledItemDelegate,
+                               QStyleOptionViewItem, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
 
 from ..dominio.modelos import FALTA_CONFIRMAR, IGUAL, MUITO_PARECIDO, NAO_ENCONTRADO, NAO_SERVE, nivel
 from ..servicos.validacao import MOTIVOS, OUTRO_MOTIVO, can_reject, can_validate, escrever_referencia, pode_escrever_referencia
 from .theme import ACCENT_HOVER, DANGER, MUTED, OK, VIOLET, WARN, icon
 
-# ordem fixa do output
+# a ordem das colunas. Material pedido e Qtd. só aparecem numa lista de materiais; Dúvida e Motor, a pedido (menu
+# Colunas) ou ao comparar os motores. A dúvida vê-se também na dica do resultado e no "Porquê?".
 COLS = [
-    ("", None), ("Referência", "referencia"), ("Marca", "marca"), ("Fornecedor", "fornecedor"),
-    ("Descrição", "descricao"), ("Preço", "preco"), ("Datasheet", "datasheet"), ("Página", "link"),
-    ("Resultado", "confianca"), ("Qtd.", "quantidade"), ("Material pedido", "pedido"), ("Motor", "motor"),
-    ("Dúvida", "duvida"),
+    ("", None), ("Material pedido", "pedido"), ("Qtd.", "quantidade"), ("Resultado", "confianca"),
+    ("Referência", "referencia"), ("Descrição", "descricao"), ("Marca", "marca"), ("Preço", "preco"),
+    ("Fornecedor", "fornecedor"), ("Links", "link"), ("Dúvida", "duvida"), ("Motor", "motor"),
 ]
-C_DESCRICAO, L_DESCRICAO, L_DUVIDA = 4, 180, 150  # a descrição cresce com a janela; mínimos em px
-C_MOTOR = [k for _, k in COLS].index("motor")
+CHAVES = [k for _, k in COLS]
+C_RESULTADO, C_REFERENCIA, C_DESCRICAO, C_LINKS, C_MOTOR = (
+    CHAVES.index(k) for k in ("confianca", "referencia", "descricao", "link", "motor"))
+# larguras em px; a da descrição é o mínimo (fica com o espaço livre). Por omissão cabem num portátil com a pesquisa à vista
+LARGURAS = [36, 160, 48, 118, 130, 180, 96, 80, 104, 56, 220, 100]
+L_DESCRICAO = LARGURAS[C_DESCRICAO]
+NO_MENU = ("pedido", "quantidade", "marca", "preco", "fornecedor", "link", "duvida", "motor")  # menu Colunas
 LARANJA = "#f0883e"
 CONF_COLORS = {IGUAL: OK, FALTA_CONFIRMAR: LARANJA, MUITO_PARECIDO: VIOLET, NAO_ENCONTRADO: DANGER}
 # os resultados que a tabela mostra e filtra (os Não serve não aparecem: ficam para "N excluídos")
 RESULTADOS = (IGUAL, FALTA_CONFIRMAR, MUITO_PARECIDO, NAO_ENCONTRADO)
 POR_LER = "A loja ainda não mostrou a referência deste produto: clique duas vezes na linha para a ler na página."
+SO_REJEITAR = "Sem referência: marcada, conta só para Rejeitar"
+SEM_MOTIVO = "Sem motivo"
+MOTIVOS_MENU = (*MOTIVOS, OUTRO_MOTIVO, SEM_MOTIVO)
 STATE_BG = {"validado": QColor("#12301d"), "rejeitado": QColor("#3a1a1d")}
+
+
+def encher_motivos(m: QMenu, escolher) -> None:
+    """Os motivos para rejeitar: iguais no botão direito, no botão por baixo da tabela e no menu Resultados."""
+    for motivo in MOTIVOS_MENU:
+        a = QAction(motivo, m)
+        a.triggered.connect(lambda _=False, mo=motivo: escolher(mo))
+        m.addAction(a)
+
+
+def _cor(idx) -> QColor:
+    b = idx.data(Qt.ForegroundRole)
+    return b.color() if isinstance(b, QBrush) else QColor(b) if b else QColor(MUTED)
+
+
+class _Celula(QStyledItemDelegate):
+    def _fundo(self, p, opt, idx) -> QStyleOptionViewItem:
+        """Desenha o fundo da célula (estado, seleção) sem texto nem ícone; devolve as opções com o texto e o ícone."""
+        o = QStyleOptionViewItem(opt)
+        self.initStyleOption(o, idx)
+        limpo = QStyleOptionViewItem(o)
+        limpo.text = ""
+        limpo.icon = QIcon()
+        estilo = o.widget.style() if o.widget else QApplication.style()
+        estilo.drawControl(QStyle.CE_ItemViewItem, limpo, p, o.widget)
+        return o
+
+
+class Etiqueta(_Celula):
+    """O resultado como etiqueta de cor: Igual a verde, Falta confirmar a laranja, Muito parecido a violeta, Não
+    encontrado a vermelho (com o olho, se o pedido pode estar errado)."""
+
+    def paint(self, p, opt, idx) -> None:
+        o = self._fundo(p, opt, idx)
+        if not o.text:
+            return
+        cor = _cor(idx)
+        f = QFont(o.font)
+        if f.pointSizeF() > 0:
+            f.setPointSizeF(max(7.0, f.pointSizeF() - 1))
+        f.setWeight(QFont.DemiBold)
+        fm = QFontMetrics(f)
+        area = o.rect.adjusted(6, 0, -6, 0)
+        h = min(area.height() - 8, fm.height() + 6)
+        lado = 0 if o.icon.isNull() else 14
+        largura = min(area.width(), fm.horizontalAdvance(o.text) + 16 + (lado + 4 if lado else 0))
+        caixa = QRectF(area.x(), area.center().y() - h / 2 + 1, largura, h)
+        p.save()
+        p.setRenderHint(QPainter.Antialiasing)
+        fundo, borda = QColor(cor), QColor(cor)
+        fundo.setAlpha(40)
+        borda.setAlpha(140)
+        p.setPen(QPen(borda, 1))
+        p.setBrush(fundo)
+        p.drawRoundedRect(caixa.adjusted(0.5, 0.5, -0.5, -0.5), h / 2, h / 2)
+        x = caixa.x() + 8
+        if lado:
+            o.icon.paint(p, QRect(int(x), int(caixa.center().y() - lado / 2), lado, lado))
+            x += lado + 4
+        resto = int(caixa.right() - 8 - x)
+        p.setFont(f)
+        p.setPen(cor)
+        p.drawText(QRectF(x, caixa.y(), resto, h), Qt.AlignLeft | Qt.AlignVCenter,
+                   fm.elidedText(o.text, Qt.ElideRight, resto))
+        p.restore()
+
+
+class Links(_Celula):
+    """Página e datasheet: um ícone cada, sempre no mesmo sítio; um clique abre."""
+    ALVOS = (("link", "link"), ("datasheet", "file"))  # (chave, ícone)
+    LADO, PASSO = 16, 24
+
+    def __init__(self, tabela: "ResultsTable"):
+        super().__init__(tabela.table)
+        self.tabela = tabela
+        self._ultimo = ("", 0.0)
+        self._icones = {k: icon(nome, ACCENT_HOVER) for k, nome in self.ALVOS}
+
+    def alvos(self, rect: QRect, r: dict) -> list[tuple[QRect, str]]:
+        y = rect.center().y() - self.LADO // 2 + 1
+        return [(QRect(rect.x() + 8 + i * self.PASSO, y, self.LADO, self.LADO), k)
+                for i, (k, _) in enumerate(self.ALVOS) if r.get(k)]
+
+    def paint(self, p, opt, idx) -> None:
+        self._fundo(p, opt, idx)
+        for caixa, k in self.alvos(opt.rect, self.tabela.rows[idx.row()]):
+            self._icones[k].paint(p, caixa)
+
+    def editorEvent(self, ev, model, opt, idx) -> bool:
+        if ev.type() not in (QEvent.MouseButtonRelease, QEvent.MouseButtonDblClick) or ev.button() != Qt.LeftButton:
+            return False
+        r = self.tabela.rows[idx.row()]
+        pos = ev.position().toPoint()
+        chave = next((k for caixa, k in self.alvos(opt.rect, r) if caixa.adjusted(-4, -8, 4, 8).contains(pos)), None)
+        if chave is None:
+            return False
+        agora = time.monotonic()
+        repetido = r[chave] == self._ultimo[0] and agora - self._ultimo[1] < QApplication.doubleClickInterval() / 1000
+        if ev.type() == QEvent.MouseButtonRelease and not repetido:  # o duplo clique não abre duas vezes
+            self._ultimo = (r[chave], agora)
+            self.tabela.abrir(r[chave])
+        return True
 
 
 class ResultsTable(QWidget):
@@ -34,16 +149,31 @@ class ResultsTable(QWidget):
     def __init__(self, titulo: str = "", parent=None):
         super().__init__(parent)
         self.rows: list[dict] = []
+        self._escolha: dict[str, bool] = {}  # colunas mostradas ou escondidas à mão (menu Colunas)
+        self._comparar = False
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(8)
         self.header = QLabel(titulo, objectName="CardTitle")
         self.header.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)  # um título comprido não alarga a janela
+        self.b_colunas = QPushButton("Colunas", objectName="Ghost")
+        self.b_colunas.setToolTip("Mostrar ou esconder colunas (Material pedido, Dúvida, Motor...)")
+        self.menu_colunas = QMenu(self.b_colunas)
+        self.a_colunas: dict[str, QAction] = {}
+        for nome, k in COLS:
+            if k in NO_MENU:
+                a = QAction(nome, self.menu_colunas, checkable=True)
+                a.toggled.connect(lambda on, k=k: self._escolher_coluna(k, on))
+                self.menu_colunas.addAction(a)
+                self.a_colunas[k] = a
+        self.menu_colunas.aboutToShow.connect(self._marcar_menu_colunas)
+        self.b_colunas.setMenu(self.menu_colunas)
         self.b_filtros = QPushButton("Filtrar", objectName="Ghost", checkable=True)
         self.b_filtros.setToolTip("Mostrar ou esconder os filtros (ao esconder, voltam a ver-se todas as linhas)")
         self.b_filtros.toggled.connect(self._mostrar_filtros)
         topo = QHBoxLayout()
         topo.addWidget(self.header, 1)
+        topo.addWidget(self.b_colunas)
         topo.addWidget(self.b_filtros)
         lay.addLayout(topo)
 
@@ -75,6 +205,7 @@ class ResultsTable(QWidget):
         self.table = QTableWidget(0, len(COLS))
         self.table.setHorizontalHeaderLabels([c[0] for c in COLS])
         self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
+        self.table.setSelectionMode(QAbstractItemView.SingleSelection)  # escolher várias: com as caixas
         self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
         self.table.setAlternatingRowColors(True)
         self.table.setShowGrid(False)
@@ -85,22 +216,26 @@ class ResultsTable(QWidget):
         h.setSectionResizeMode(QHeaderView.Interactive)
         h.setStretchLastSection(True)
         h.setDefaultAlignment(Qt.AlignLeft | Qt.AlignVCenter)
-        for i, w in enumerate([36, 130, 100, 112, 180, 158, 88, 76, 96, 48, 170, 90]):
+        h.setContextMenuPolicy(Qt.CustomContextMenu)
+        h.customContextMenuRequested.connect(lambda pos: self.menu_colunas.exec(h.mapToGlobal(pos)))
+        for i, w in enumerate(LARGURAS):
             self.table.setColumnWidth(i, w)
+        self._etiqueta = Etiqueta(self.table)
+        self._links = Links(self)
+        self.table.setItemDelegateForColumn(C_RESULTADO, self._etiqueta)
+        self.table.setItemDelegateForColumn(C_LINKS, self._links)
         self.table.setContextMenuPolicy(Qt.CustomContextMenu)
         self.table.customContextMenuRequested.connect(self._menu)
         self.table.cellDoubleClicked.connect(self._open_cell)
         self.table.itemSelectionChanged.connect(self.selection_changed)
         self.table.itemSelectionChanged.connect(self.mudou)
         self.table.itemChanged.connect(lambda it: it.column() == 0 and self.mudou.emit())
-        self.table.setColumnHidden(C_MOTOR, True)  # só interessa ao comparar
         self.vazio = QLabel("Os resultados aparecem aqui.\nResponda às perguntas à esquerda ou escreva o que procura.",
                             objectName="Hint", alignment=Qt.AlignCenter)
         self.pilha = QStackedWidget()
         self.pilha.addWidget(self.vazio)
         self.pilha.addWidget(self.table)
         lay.addWidget(self.pilha, 1)
-        self._atualizar_vazio()
         self.on_validate = None   # callbacks definidos pela vista do projeto
         self.on_reject = None
         self.on_ler = None        # lê na loja a referência das opções que ainda não a têm
@@ -108,17 +243,57 @@ class ResultsTable(QWidget):
         self.on_processo = None   # mostra como se chegou a uma linha (o que se entendeu, onde se procurou, cada medida)
         self.pedir_referencia = self._pedir_referencia  # nos testes, substitui-se a caixa de texto
         self.pedir_motivo = self._pedir_motivo
+        self.abrir = lambda url: QDesktopServices.openUrl(QUrl(url))  # nos testes, não abre o navegador
         self.engine_name = None   # motor -> nome legível (ex: "openai" -> "OpenRouter")
+        self._aplicar_colunas()
+        self._atualizar_vazio()
+
+    # ------------------------------------------------------------------ colunas
+    def _automatica(self, k: str) -> bool:
+        """Sem escolha à mão: as colunas que ajudam com estas linhas."""
+        if k == "pedido":
+            return len({r.get("pedido") for r in self.rows}) > 1  # uma lista de materiais
+        if k == "quantidade":
+            return any(r.get("quantidade") is not None for r in self.rows)
+        if k == "motor":
+            return self._comparar
+        return k != "duvida"
+
+    def coluna_visivel(self, k: str) -> bool:
+        return not self.table.isColumnHidden(CHAVES.index(k))
+
+    def _aplicar_colunas(self) -> None:
+        for k in NO_MENU:
+            self.table.setColumnHidden(CHAVES.index(k), not self._escolha.get(k, self._automatica(k)))
+        self._marcar_menu_colunas()  # o menu mostra sempre o que se vê
+        self._alargar_descricao()
+
+    def _escolher_coluna(self, k: str, on: bool) -> None:
+        if self.coluna_visivel(k) != on:
+            self._escolha[k] = on
+            self._aplicar_colunas()
+
+    def _marcar_menu_colunas(self) -> None:
+        for k, a in self.a_colunas.items():
+            a.blockSignals(True)
+            a.setChecked(self.coluna_visivel(k))
+            a.blockSignals(False)
+
+    def mostrar_motor(self, on: bool) -> None:
+        self._comparar = on
+        self._aplicar_colunas()
 
     # ------------------------------------------------------------------ dados
     def clear(self) -> None:
         self.rows = []
         self.table.setRowCount(0)
+        self._aplicar_colunas()
         self._atualizar_vazio()
 
     def _atualizar_vazio(self) -> None:
         self.pilha.setCurrentWidget(self.table if self.rows else self.vazio)
         self.b_filtros.setVisible(bool(self.rows))
+        self.b_colunas.setVisible(bool(self.rows))
         if not self.rows:
             self.b_filtros.setChecked(False)
         self.mudou.emit()
@@ -137,14 +312,12 @@ class ResultsTable(QWidget):
         self._alargar_descricao()
 
     def _alargar_descricao(self) -> None:
-        """Em ecrãs largos, o espaço livre vai para a descrição (a última coluna fica com o que precisa)."""
-        outras = sum(self.table.columnWidth(c) for c in range(len(COLS) - 1)
-                     if c != C_DESCRICAO and not self.table.isColumnHidden(c))
-        self.table.setColumnWidth(C_DESCRICAO, max(L_DESCRICAO, self.pilha.width() - outras - L_DUVIDA))
-
-    def mostrar_motor(self, on: bool) -> None:
-        self.table.setColumnHidden(C_MOTOR, not on)
-        self._alargar_descricao()
+        """O espaço livre vai para a descrição. A última coluna à vista estica-se: conta com a largura dela."""
+        visiveis = [c for c in range(len(COLS)) if not self.table.isColumnHidden(c)]
+        ultima = visiveis[-1]
+        outras = sum(LARGURAS[c] if c == ultima else self.table.columnWidth(c) for c in visiveis if c != C_DESCRICAO)
+        reserva = self.table.verticalScrollBar().sizeHint().width() + 2 * self.table.frameWidth()
+        self.table.setColumnWidth(C_DESCRICAO, max(L_DESCRICAO, self.pilha.width() - outras - reserva))
 
     def add_results(self, results: list[dict]) -> None:
         for r in results:
@@ -152,6 +325,7 @@ class ResultsTable(QWidget):
             self.rows.append(r)
             self._add_row(r)
         self.apply_filter()
+        self._aplicar_colunas()
         self._atualizar_vazio()
 
     def _add_row(self, r: dict) -> None:
@@ -169,61 +343,66 @@ class ResultsTable(QWidget):
 
     def _preencher(self, i: int, r: dict) -> None:
         chk = QTableWidgetItem()
-        if can_validate(r):
+        if can_reject(r):  # a caixa escolhe a linha: Guardar e Rejeitar trabalham com as marcadas
             chk.setFlags(Qt.ItemIsUserCheckable | Qt.ItemIsEnabled | Qt.ItemIsSelectable)
             chk.setCheckState(Qt.Unchecked)
+            if not can_validate(r):
+                chk.setToolTip(SO_REJEITAR)
         else:
             chk.setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable)
         self.table.setItem(i, 0, chk)
         for c, (_, key) in enumerate(COLS[1:], 1):
-            v = r.get(key)
-            if key == "preco" and v:
-                v = f"{v} ({r.get('data') or ''})".replace(" ()", "")
-            elif key in ("link", "datasheet") and v:
-                v = "Abrir"
-            elif key == "referencia" and not v:
-                v = "n/d"
-            elif key == "quantidade" and v is not None:
-                v = f"{v:g}"
-            elif key == "motor" and r.get("origem") == "local":
-                v = "base local"
-            elif key == "motor" and v and self.engine_name:
-                v = self.engine_name(v)
-            if key == "confianca":
-                v = nivel(v)  # os registos antigos ("provável", "alternativa"): o nome de hoje (4.12)
-            item = QTableWidgetItem("" if v is None else str(v))
-            if key in ("link", "datasheet") and r.get(key):
-                item.setToolTip(r[key])
-                item.setIcon(icon("link", ACCENT_HOVER))
-                item.setForeground(QColor(ACCENT_HOVER))
-            if key == "confianca":
-                item.setForeground(QColor(CONF_COLORS.get(nivel(r.get("confianca")), MUTED)))
-                if r.get("porque"):
-                    item.setToolTip(r["porque"])
-            if key in ("marca", "fornecedor", "descricao", "preco", "duvida", "pedido") and v:
-                item.setToolTip(str(v))
-            if r.get("alerta") and key in ("confianca", "duvida"):  # o código ou a medida do pedido pode estar errado
-                item.setForeground(QColor(DANGER))
-                item.setToolTip(r["alerta"])
-                f = item.font()
-                f.setBold(True)
-                item.setFont(f)
-                if key == "confianca":
-                    item.setIcon(icon("eye", DANGER))
-            if key == "referencia":
-                f = item.font()
-                f.setBold(True)
-                item.setFont(f)
-                if r.get("verificado") is False:
-                    item.setForeground(QColor(WARN))
-                    item.setToolTip("Código não confirmado nas fontes consultadas")
-                elif r.get("referencia") == NAO_ENCONTRADO:
-                    item.setForeground(QColor(MUTED))
-                elif not r.get("referencia"):
-                    item.setForeground(QColor(MUTED))
-                    item.setToolTip(r.get("duvida") or "" if r.get("origem") == "exa" else POR_LER)
-            self.table.setItem(i, c, item)
+            self.table.setItem(i, c, self._celula(r, key))
         self._paint(i)
+
+    def _celula(self, r: dict, key: str) -> QTableWidgetItem:
+        v = r.get(key)
+        if key == "confianca":
+            v = nivel(v)  # os registos antigos ("provável", "alternativa"): o nome de hoje (4.12)
+        elif key == "link":
+            v = None  # os ícones desenha-os o delegado Links
+        elif key == "referencia" and not v:
+            v = "n/d"
+        elif key == "quantidade" and v is not None:
+            v = f"{v:g}"
+        elif key == "motor" and r.get("origem") == "local":
+            v = "base local"
+        elif key == "motor" and v and self.engine_name:
+            v = self.engine_name(v)
+        item = QTableWidgetItem("" if v is None else str(v))
+        if key in ("marca", "fornecedor", "descricao", "duvida", "pedido") and v:
+            item.setToolTip(str(v))
+        elif key == "preco" and v:
+            item.setToolTip(f"{v}, visto em {r['data']}" if r.get("data") else str(v))
+        elif key == "link":
+            item.setToolTip("\n".join(f"{nome}: {r[k]}" for nome, k in (("Página", "link"), ("Datasheet", "datasheet"))
+                                      if r.get(k)))
+        elif key == "confianca":
+            item.setForeground(QColor(CONF_COLORS.get(v, MUTED)))
+            item.setToolTip("\n".join(x for x in (r.get("alerta"), r.get("porque"),
+                                                  r.get("duvida") and f"Dúvida: {r['duvida']}") if x))
+            if r.get("alerta"):  # o código ou a medida do pedido pode estar errado
+                item.setForeground(QColor(DANGER))
+                item.setIcon(icon("eye", DANGER))
+        if key == "duvida" and r.get("alerta"):
+            item.setForeground(QColor(DANGER))
+            item.setToolTip(r["alerta"])
+            f = item.font()
+            f.setBold(True)
+            item.setFont(f)
+        if key == "referencia":
+            f = item.font()
+            f.setBold(True)
+            item.setFont(f)
+            if r.get("verificado") is False:
+                item.setForeground(QColor(WARN))
+                item.setToolTip("Código não confirmado nas fontes consultadas")
+            elif r.get("referencia") == NAO_ENCONTRADO:
+                item.setForeground(QColor(MUTED))
+            elif not r.get("referencia"):
+                item.setForeground(QColor(MUTED))
+                item.setToolTip(r.get("duvida") or "" if r.get("origem") == "exa" else POR_LER)
+        return item
 
     def _paint(self, i: int) -> None:
         r = self.rows[i]
@@ -251,16 +430,22 @@ class ResultsTable(QWidget):
             if self.on_validate:
                 self.on_validate([r])
 
-    def _pedir_motivo(self, r: dict) -> str | None:
+    def _pedir_motivo(self, r: dict | None) -> str | None:
         texto, ok = QInputDialog.getText(self, "Rejeitar", "Porque não serve?")
         return texto if ok else None
 
-    def _rejeitar(self, r: dict, motivo: str) -> None:
-        if motivo == OUTRO_MOTIVO:
-            motivo = " ".join((self.pedir_motivo(r) or "").split())
-            if not motivo:
-                return  # cancelou: não se rejeita
-        r["motivo"] = "" if motivo == "Sem motivo" else motivo
+    def motivo(self, escolhido: str, r: dict | None = None) -> str | None:
+        """O motivo a gravar: "Outro motivo..." pede o texto (cancelado ou vazio: None, não se rejeita); "Sem motivo"
+        fica vazio."""
+        if escolhido == OUTRO_MOTIVO:
+            return " ".join((self.pedir_motivo(r) or "").split()) or None
+        return "" if escolhido == SEM_MOTIVO else escolhido
+
+    def _rejeitar(self, r: dict, escolhido: str) -> None:
+        motivo = self.motivo(escolhido, r)
+        if motivo is None:
+            return  # cancelou: não se rejeita
+        r["motivo"] = motivo
         if self.on_reject:
             self.on_reject([r])
 
@@ -277,9 +462,11 @@ class ResultsTable(QWidget):
             if i is not None:
                 self.rows.pop(i)
                 self.table.removeRow(i)
+        self._aplicar_colunas()
         self._atualizar_vazio()
 
     def checked(self) -> list[dict]:
+        """As linhas com a caixa marcada (ainda nem guardadas nem rejeitadas)."""
         return [r for i, r in enumerate(self.rows)
                 if not r.get("_estado") and self.table.item(i, 0).checkState() == Qt.Checked]
 
@@ -318,12 +505,10 @@ class ResultsTable(QWidget):
 
     # ------------------------------------------------------------------ interação
     def _open_cell(self, row: int, col: int) -> None:
+        if col == C_LINKS:
+            return  # os ícones abrem com um clique (delegado Links)
         r = self.rows[row]
-        key = COLS[col][1]
-        url = r.get(key) if key in ("link", "datasheet") else None
-        if url:
-            QDesktopServices.openUrl(QUrl(url))
-        elif self._por_ler([r]) and self.on_ler:
+        if self._por_ler([r]) and self.on_ler:
             self.on_ler([r])
 
     @staticmethod
@@ -357,16 +542,14 @@ class ResultsTable(QWidget):
             m.addAction(e)
         if can_reject(r) and not r.get("_estado"):  # com o motivo: fica registado (e vai para a avaliação)
             sub = m.addMenu(icon("x", DANGER), "Rejeitar (não voltar a sugerir)")
-            for motivo in (*MOTIVOS, OUTRO_MOTIVO, "Sem motivo"):
-                b = QAction(motivo, sub)
-                b.triggered.connect(lambda _=False, mo=motivo: self._rejeitar(r, mo))
-                sub.addAction(b)
+            encher_motivos(sub, lambda mo: self._rejeitar(r, mo))
         for label, key in (("Abrir página de origem", "link"), ("Abrir datasheet", "datasheet")):
             if r.get(key):
                 a = QAction(icon("link"), label, m)
-                a.triggered.connect(lambda _=False, u=r[key]: QDesktopServices.openUrl(QUrl(u)))
+                a.triggered.connect(lambda _=False, u=r[key]: self.abrir(u))
                 m.addAction(a)
-        por_ler = self._por_ler(self.selected() if r in self.selected() else [r])
+        marcadas = self.checked()
+        por_ler = self._por_ler(marcadas if r in marcadas else [r])
         if por_ler and self.on_ler:
             texto = "Ler a referência na loja" + (f" ({len(por_ler)})" if len(por_ler) > 1 else "")
             a = QAction(icon("search"), texto, m)

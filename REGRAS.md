@@ -93,6 +93,9 @@ pergunta antes de pesquisar: 'Não reconheço "Fetso". Queria dizer Festo?', no 
 Num orçamento com várias linhas não se pergunta: a sugestão vai para a dúvida ("Fetso (será Festo?)").
 
 2.7 As marcas reconhecem-se com pequenos erros ("Telemecanqiue", "Shneider"), só as de `marca_letras` ou mais letras.
+Uma marca vista num catálogo cuja primeira palavra é uma palavra comum (está no nome de `marca_palavra_comum` ou mais
+produtos de outras marcas, como "LED" de "Led Group") não se reconhece por essa palavra: "projetor LED" não pede a
+marca Led Group.
 
 2.8 Uma versão é um nome seguido de um número sem unidade ("Raspberry Pi 5", "cat 6"). O mesmo nome com outro número
 ("RPI4", "Pi3A+") é outro modelo.
@@ -221,6 +224,8 @@ pneumático", e um número igual nunca chega. Os subtipos são tipos diferentes 
 ultrassónico, fotoelétrico, magnético, também com as abreviaturas das lojas, "DET ULT", "SEN CAP"); um sensor que não
 diz o subtipo fica por confirmar. "Para fonte de alimentação", no nome ou na descrição da página, não faz do produto
 uma fonte. Um diferencial, um contacto auxiliar ou um acessório (tampa, suporte, bobina) não é o aparelho pedido.
+Os projetores (holofotes) são um tipo. Palavras que não dizem o material ("LED", "sim", "não", cores) não chegam
+para ser o mesmo material: um relé "com LED" não serve a um "projetor LED".
 
 3.19 Também se comparam, em português e em inglês: AC/DC, PNP/NPN, NO/NC (NA/NF), número de fios, alcance de deteção,
 comprimento do cabo, monofásico/trifásico, cor, polos e curva. As palavras técnicas sem regra própria comparam-se
@@ -439,6 +444,9 @@ maneira, no máximo `rondas_max` rondas.
 9.5 Várias opções numa característica dão várias pesquisas (até `pesquisas_max`). No fim mostra o que vai pesquisar e
 só pesquisa ao carregar em Pesquisar. Sem motor, seguem as perguntas fixas dos materiais habituais.
 
+9.6 Resposta Sim ou Não a uma característica ("Tripé?"): Sim entra como "com tripé" (3.14); Não não entra na
+pesquisa, e essa característica não se exige.
+
 ---
 
 ## 10. Aprender com o utilizador
@@ -501,6 +509,7 @@ mão.
 |---|---|---|
 | `perguntas_de_escrita` | 2 | 2.6 |
 | `marca_letras` | 6 | 2.7 |
+| `marca_palavra_comum` | 20 | 2.7 |
 | `tolerancia_psi_pct` | 2 % | 2.9 |
 | `fonte_max_vezes` | 2 | 3.2 |
 | `cor_da_luz_k` | 500 K | 3.2 |

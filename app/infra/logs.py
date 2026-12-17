@@ -19,7 +19,7 @@ from logging.handlers import RotatingFileHandler
 from pathlib import Path
 from typing import Iterator
 
-from ..dominio.portas import LLMError, MetricaPedido, MetricaPesquisa
+from ..dominio.portas import LLMError, MetricaPedido, MetricaPesquisa, UsoMotores
 
 NOME = "articlab.log"
 MAX_BYTES = 5 * 1024 * 1024
@@ -136,6 +136,10 @@ def _v(x) -> str:
 class RegistoMetricas:
     """Implementa dominio.portas.Metricas no registo. Os pedidos ao motor levam o id da pesquisa em curso."""
 
+    def __init__(self, uso: UsoMotores | None = None):
+        """uso: onde também se contam os pedidos (com os tokens) e as pesquisas, para a página Uso das Definições."""
+        self.uso = uso
+
     @contextmanager
     def em_pesquisa(self) -> Iterator[str]:
         atual = _PESQUISA.get()
@@ -152,6 +156,8 @@ class RegistoMetricas:
         log.log(logging.WARNING if m.erro else logging.INFO,
                 "motor id=%s modelo=%s t=%.2fs tin=%s tout=%s erro=%s http=%s", _v(_PESQUISA.get()),
                 _curto(_v(m.modelo), 80), m.tempo_s, _v(m.tokens_in), _v(m.tokens_out), _v(m.erro), _v(m.http))
+        if self.uso is not None:
+            self.uso.pedido(m.modelo, m.tokens_in, m.tokens_out, bool(m.erro))
 
     def pesquisa(self, m: MetricaPesquisa) -> None:
         log.info('pesquisa id=%s nivel=%s material="%s" total=%.2fs motor=%.2fs web=%.2fs modelo=%s fallback=%s falhou=%s '
@@ -160,3 +166,5 @@ class RegistoMetricas:
                  max(0.0, m.tempo_total_s - m.tempo_motor_s), _curto(_v(m.modelo), 80),
                  "sim" if m.fallback else "não", "sim" if m.motor_falhou else "não", _v(m.tokens_in), _v(m.tokens_out),
                  "-" if m.custo_usd is None else f"{m.custo_usd:.6f}", m.n_fontes, _v(m.resultado))
+        if self.uso is not None:
+            self.uso.pesquisa()

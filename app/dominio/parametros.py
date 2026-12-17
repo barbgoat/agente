@@ -19,6 +19,7 @@ class Valores:
     """[valores] do regras.toml. O sufixo diz a unidade: _s segundos, _pct percentagem, _k kelvin, _dias, _mb."""
     perguntas_de_escrita: int
     marca_letras: int
+    marca_palavra_comum: int
     tolerancia_psi_pct: float
     fonte_max_vezes: float
     cor_da_luz_k: float

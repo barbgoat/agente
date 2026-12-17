@@ -19,6 +19,8 @@ ACCENT = "#1e9bff"      # azul do "A"
 ACCENT_HOVER = "#47afff"
 ACCENT_SOFT = "#0f2d4a"
 OK = "#3fb950"
+OK_FUNDO = "#10301c"    # etiqueta "Pronto" e interruptores ligados (ex: Web (Exa))
+OK_BORDA = "#1f6f3a"
 WARN = "#e3b341"
 DANGER = "#f85149"
 VIOLET = "#a371f7"
@@ -110,7 +112,13 @@ QMenuBar::item:pressed {{ background: {ACCENT_SOFT}; color: {TEXT}; }}
 #BrandSub {{ color: {MUTED}; }}
 #FieldLabel {{ color: {MUTED}; }}
 #Pill {{ background: {SURFACE_2}; border: 1px solid {BORDER}; border-radius: 11px; padding: 2px 10px; color: {MUTED}; }}
-#PillOk {{ background: #10301c; border: 1px solid #1f6f3a; border-radius: 11px; padding: 2px 10px; color: {OK}; }}
+#PillOk {{ background: {OK_FUNDO}; border: 1px solid {OK_BORDA}; border-radius: 11px; padding: 2px 10px; color: {OK}; }}
+/* interruptor da barra de cima (Web (Exa)): ligado, fica verde como a etiqueta "Pronto" */
+QPushButton#Interruptor {{ background: transparent; border: 1px solid transparent; border-radius: 11px;
+    padding: 2px 10px; color: {MUTED}; }}
+QPushButton#Interruptor:hover {{ background: {SURFACE_2}; border-color: {BORDER}; color: {TEXT}; }}
+QPushButton#Interruptor:checked {{ background: {OK_FUNDO}; border-color: {OK_BORDA}; color: {OK}; }}
+QPushButton#Interruptor:checked:hover {{ border-color: {OK}; }}
 #PillWarn {{ background: #332611; border: 1px solid #6b4f12; border-radius: 11px; padding: 2px 10px; color: {WARN}; }}
 QToolButton#Projeto {{ background: {SURFACE_2}; border: 1px solid {BORDER}; border-radius: 8px;
     padding: 4px 24px 4px 8px; color: {TEXT}; }}
@@ -217,6 +225,9 @@ QSplitter::handle:horizontal {{ width: 10px; }}
 QGroupBox {{ border: 1px solid {BORDER}; border-radius: 10px; margin-top: 14px; padding: 12px 10px 10px 10px;
     background: {SURFACE}; }}
 QGroupBox::title {{ subcontrol-origin: margin; left: 12px; padding: 0 6px; color: {TEXT}; font-weight: 600; }}
+QProgressBar#BarraUso {{ background: {SURFACE_2}; border: 1px solid {BORDER}; border-radius: 6px; min-height: 14px;
+    max-height: 14px; text-align: center; color: {TEXT}; font-size: 8pt; }}
+QProgressBar#BarraUso::chunk {{ background: {ACCENT}; border-radius: 5px; }}
 QMenu {{ background: {SURFACE_2}; border: 1px solid {BORDER}; border-radius: 8px; padding: 4px; }}
 QMenu::item {{ padding: 6px 28px 6px 28px; border-radius: 6px; }}
 QMenu::item:selected {{ background: {ACCENT_SOFT}; }}

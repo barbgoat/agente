@@ -19,8 +19,9 @@ from PySide6.QtWidgets import (QApplication, QComboBox, QFileDialog, QHBoxLayout
 from ..dominio.modelos import MOTORES, Projeto, outro_motor
 from ..dominio.niveis import NIVEIS
 from .project_view import ABAS, ProjectView
+from .results_table import encher_motivos
 from .settings_dialog import PAGINAS, SettingsDialog
-from .theme import ACCENT, MUTED, icon
+from .theme import ACCENT, MUTED, OK, icon
 from ..dominio.portas import DefinicoesPrograma, Ligacoes, Motor
 from ..servicos.definicoes import ServicoDefinicoes
 from ..servicos.indices import Indices
@@ -114,9 +115,10 @@ class MainWindow(QMainWindow):
         self.engine_status = QLabel(objectName="Pill")
         tl.addWidget(self.engine_status, 0, Qt.AlignVCenter)
         # pesquisa na Web (Exa): liga e desliga logo, para todos os projetos (fica no config.json)
-        self.b_exa = QPushButton(" Web (Exa)", objectName="Ghost", checkable=True)
-        self.b_exa.setIcon(icon("network", MUTED))
+        self.b_exa = QPushButton(" Web (Exa)", objectName="Interruptor", checkable=True)
+        self.b_exa.toggled.connect(self._cor_exa)  # ligada: verde, como o "Pronto" do motor
         self.b_exa.setChecked(self.cfg.exa.ativo)
+        self._cor_exa(self.b_exa.isChecked())
         self.b_exa.setToolTip("Pesquisa na Web (Exa), nos sites de fabricantes. Marcado: ligada (gasta pesquisas do "
                               "limite do mês). Desmarcado: desligada.")
         self.b_exa.clicked.connect(self.mudar_exa)
@@ -241,6 +243,9 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage(NIVEIS[nivel].descricao, 8000)
         self._atualizar_menus()
 
+    def _cor_exa(self, ativo: bool) -> None:
+        self.b_exa.setIcon(icon("network", OK if ativo else MUTED))
+
     def mudar_exa(self, ativo: bool) -> None:
         """Pesquisa na Web (Exa) ligada ou desligada: vale para todos os projetos e fica guardado."""
         self.definicoes.mudar_exa(ativo)
@@ -340,8 +345,9 @@ class MainWindow(QMainWindow):
         m = menu("&Resultados")
         proj(self._acao(m, "Guardar marcadas", lambda: na(ProjectView.validate_checked, 0), "Ctrl+S",
                         "Grava na base de dados as referências com a caixa marcada"))
-        proj(self._acao(m, "Rejeitar selecionadas", lambda: na(ProjectView.reject_selected, 0),
-                        dica="As linhas selecionadas deixam de ser sugeridas"))
+        rejeitar = m.addMenu("Rejeitar marcadas")  # as linhas com a caixa marcada, com o motivo
+        proj(rejeitar.menuAction())
+        encher_motivos(rejeitar, lambda mo: na(lambda v: v.reject_checked(mo), 0))
         proj(self._acao(m, "Limpar resultados", lambda: na(ProjectView.clear_results, 0)))
         m.addSeparator()
         proj(self._acao(m, "Gerar pedidos de preço", lambda: na(ProjectView.generate_drafts, 2),

@@ -28,7 +28,7 @@ class SemCache(httpx.ConnectError):
 
 class TransporteGravado(httpx.BaseTransport):
     def __init__(self, pasta: Path = PASTA, atualizar: bool = False, rede: httpx.BaseTransport | None = None,
-                 refazer: bool = False):
+                 refazer: bool = False, registo: list | None = None):
         self.pasta = pasta
         self.refazer = refazer                  # volta a pedir à rede o que já está gravado
         self.atualizar = atualizar or refazer   # vai à rede pelo que não está gravado
@@ -37,6 +37,11 @@ class TransporteGravado(httpx.BaseTransport):
         self.sem_resposta = 0  # pedidos que não estavam gravados (sem atualizar): a avaliação diz "corra --atualizar"
         self.por_host: Counter[str] = Counter()       # pedidos por site (gravados ou da rede)
         self.por_host_rede: Counter[str] = Counter()  # só os que foram à rede
+        self.registo = registo  # se dado, recebe (método, endereço, de onde veio a resposta) de cada pedido (--detalhe)
+
+    def _registar(self, request: httpx.Request, como: str) -> None:
+        if self.registo is not None:
+            self.registo.append((request.method, str(request.url), como))
 
     def _ficheiro(self, request: httpx.Request) -> Path:
         corpo = request.read()
@@ -49,10 +54,12 @@ class TransporteGravado(httpx.BaseTransport):
         if f.exists() and not self.refazer:
             d = json.loads(f.read_text(encoding="utf-8"))
             self.da_cache += 1
+            self._registar(request, f"gravada (HTTP {d['status']})")
             return httpx.Response(d["status"], headers=d["headers"], content=base64.b64decode(d["corpo"]),
                                   request=request)
         if not self.atualizar:
             self.sem_resposta += 1
+            self._registar(request, "sem resposta gravada")
             raise SemCache(f"não está gravado (use --atualizar): {request.method} {request.url}", request=request)
         if self._rede is None:
             self._rede = httpx.HTTPTransport()
@@ -63,6 +70,7 @@ class TransporteGravado(httpx.BaseTransport):
         r.close()
         self.da_rede += 1
         self.por_host_rede[request.url.host] += 1
+        self._registar(request, f"da rede (HTTP {r.status_code})")
         if r.status_code not in NAO_GRAVAR and r.status_code < 500:
             self.pasta.mkdir(parents=True, exist_ok=True)
             f.write_text(json.dumps({"url": str(request.url), "status": r.status_code,

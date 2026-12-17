@@ -199,22 +199,48 @@ def _com_prefixo(prefixo: str, valor: str) -> str:
     return f"{prefixo} {valor}"
 
 
+_SIM, _NAO = {"sim", "yes", "s"}, {"nao", "no", "n"}
+
+
+def _sim_nao(prefixo: str, valor: str) -> str | None:
+    """Resposta Sim ou Não a uma característica (9.6): Sim é "com tripé" (3.14); Não não entra (None). Outra resposta
+    fica como está."""
+    k = _sem(valor)
+    if k in _NAO:
+        return None
+    if k in _SIM:
+        rotulo = _sem(prefixo) and prefixo.strip()
+        return (rotulo if _sem(rotulo).startswith("com ") else f"com {rotulo[:1].lower()}{rotulo[1:]}") if rotulo else None
+    return valor
+
+
+def so_sim_nao(valores: list[str]) -> bool:
+    return bool(valores) and all(_sem(v) in _SIM | _NAO for v in valores)
+
+
 def compor(material: str, partes: list[tuple[str, list[str]]], afinar: list[tuple[str, list[str]]] = ()) -> list[str]:
     """Os textos a pesquisar: o material e, pela ordem, cada característica com o seu nome. Várias opções numa
     característica dão várias pesquisas. partes: [(prefixo, [valores])]. afinar: as respostas às perguntas, que vão
     depois de SEP_AFINAR (as respostas contam como o resto do texto, 2.14; o pedido inicial é o que a avaliação testa)."""
     no_material = f" {_sem(material)} "
 
+    def valores(pre, vals):
+        if so_sim_nao(vals):  # Sim é "com X"; Não não entra (9.6); os dois: uma pesquisa com e outra sem (9.5)
+            vs = list(dict.fromkeys(x for v in vals if (x := _sim_nao(pre, v))))
+            return vs + [""] if vs and any(_sim_nao(pre, v) is None for v in vals) else vs
+        return [_com_prefixo(pre, v) for v in vals]
+
     def listas(ps):
-        return [[_com_prefixo(pre, v) for v in vals] for pre, vals in ps
-                if vals and not all(f" {_sem(v)} " in no_material for v in vals)]  # o material já o diz: não se repete
+        return [vs for pre, vals in ps
+                if vals and not all(f" {_sem(v)} " in no_material for v in vals) and (vs := valores(pre, vals))]
+        # (o material já o diz: não se repete)
     base, mais = listas(partes), listas(afinar)
     if not material and not base and not mais:
         return []
     out = []
     for combo in product(*base, *mais):
-        inicio = " ".join([material, *combo[:len(base)]]).strip()
-        resto = " ".join(combo[len(base):]).strip()
+        inicio = " ".join(" ".join([material, *combo[:len(base)]]).split())
+        resto = " ".join(" ".join(combo[len(base):]).split())
         out.append(f"{inicio}{SEP_AFINAR}{resto}" if resto and inicio else inicio or resto)
     return out
 
@@ -307,8 +333,11 @@ class GuiaoMotor:
                 return p
         if "quantidade" not in self.respondidas:
             return pergunta_da_quantidade()
-        partes = [(pre, [v]) for _n, pre, v in self.sabido]
-        respostas = [(p.prefixo, self.respostas.get(p.chave) or []) for p in self.perguntas]
+        def rotulo(nome: str, pre: str, vals: list[str]) -> str:  # Sim/Não precisam de dizer a quê (9.6)
+            return pre or (nome if so_sim_nao(vals) else "")
+        partes = [(rotulo(n, pre, [v]), [v]) for n, pre, v in self.sabido]
+        respostas = [(rotulo(p.chave, p.prefixo, vs), vs) for p in self.perguntas
+                     for vs in [self.respostas.get(p.chave) or []]]
         if not self.texto:  # começou pelas perguntas: as respostas são o pedido
             partes, respostas = partes + respostas, []
         return Resumo(compor(self.material or self.texto, partes, respostas), self.quantidade)

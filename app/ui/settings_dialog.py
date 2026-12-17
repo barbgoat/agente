@@ -1,4 +1,4 @@
-"""Definições: motores de IA (cloud), chaves, sites permitidos e sincronização."""
+"""Definições: motores de IA (cloud), chaves, sites permitidos, sincronização e uso (motores e Exa)."""
 from __future__ import annotations
 
 import copy
@@ -9,16 +9,18 @@ from typing import Callable
 
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QColor, QGuiApplication
-from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QFormLayout,
-                               QFrame, QGroupBox, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMessageBox,
-                               QPushButton, QScrollArea, QSpinBox, QTableWidget, QTableWidgetItem, QTabWidget,
-                               QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox,
+                               QFormLayout, QFrame, QGroupBox, QHBoxLayout, QHeaderView, QLabel, QLineEdit,
+                               QMessageBox, QProgressBar, QPushButton, QScrollArea, QSpinBox, QTableWidget,
+                               QTableWidgetItem, QTabWidget, QVBoxLayout, QWidget)
 
+from ..dominio import parametros
+from ..dominio.descoberta_web import contador_texto
 from ..dominio.modelos import MOTORES, Site
 from ..dominio.dominios_web import normalize_domain
 from ..dominio.portas import LLMError, LLMResult
 from ..servicos.definicoes import ServicoDefinicoes
-from .theme import DANGER, OK, WARN
+from .theme import DANGER, OK, TEXT, WARN
 
 log = logging.getLogger("articlab.ui")
 
@@ -36,8 +38,9 @@ OPENAI_PRESET_EXTRA = {
         "nome": "Google Gemini", "modelo": "gemini-3.8-flash", "modelo_reserva": "gemini-3.5-flash-lite",
         "modelo_visao": "", "visao": True,
         "json_schema": True, "precos": (0.0, 0.0),
+        "limites_dia": (20, 0),  # pedidos por dia ao principal no plano gratuito (dezembro de 2026); a reserva, à parte
         "dica": "Chave gratuita em aistudio.google.com/apikey (conta Google, sem cartão). "
-                "No plano gratuito há limite de pedidos por minuto e a Google pode usar o texto "
+                "No plano gratuito há limite de pedidos por minuto e por dia, e a Google pode usar o texto "
                 "das pesquisas para melhorar os seus produtos.",
     },
 }
@@ -94,7 +97,54 @@ def _rolavel(w: QWidget) -> QScrollArea:
     return sa
 
 
-PAGINAS = ("Motores", "Sites permitidos", "Rede local")
+def _numero(n: int) -> str:
+    """12345 -> "12 345", como se escreve em Portugal."""
+    return f"{n:,}".replace(",", " ")
+
+
+def _media(v: float | None, casas: int = 0) -> str:
+    if v is None:
+        return "-"
+    return _numero(round(v)) if casas == 0 else f"{v:.{casas}f}".replace(".", ",")
+
+
+def _tabela(colunas: list[str]) -> QTableWidget:
+    """Tabela só para ler. Fica com a altura das linhas que tiver: quem desliza é a página."""
+    t = QTableWidget(0, len(colunas))
+    t.setHorizontalHeaderLabels(colunas)
+    t.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
+    t.verticalHeader().setVisible(False)
+    t.setEditTriggers(QAbstractItemView.NoEditTriggers)
+    t.setSelectionMode(QAbstractItemView.NoSelection)
+    t.setFocusPolicy(Qt.NoFocus)
+    t.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+    t.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+    return t
+
+
+def _encher(t: QTableWidget, linhas: list[list[str]], vazia: str = "") -> None:
+    """Põe as linhas na tabela (os números à direita). Sem linhas, uma só com o texto `vazia`."""
+    t.clearSpans()
+    if not linhas:
+        linhas = [[vazia] + [""] * (t.columnCount() - 1)]
+        t.setRowCount(1)
+        t.setSpan(0, 0, 1, t.columnCount())
+    t.setRowCount(len(linhas))
+    for i, linha in enumerate(linhas):
+        for j, v in enumerate(linha):
+            it = QTableWidgetItem(v)
+            if j:
+                it.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
+            t.setItem(i, j, it)
+    t.setFixedHeight(t.horizontalHeader().sizeHint().height() + sum(t.rowHeight(i) for i in range(t.rowCount()))
+                     + 2 * t.frameWidth() + 2)
+
+
+def _nota(texto: str) -> QLabel:
+    return QLabel(texto, wordWrap=True, objectName="Hint")
+
+
+PAGINAS = ("Motores", "Sites permitidos", "Rede local", "Uso")
 
 
 class SettingsDialog(QDialog):
@@ -105,9 +155,11 @@ class SettingsDialog(QDialog):
         self.definicoes = definicoes
         self.tabs = tabs = QTabWidget()
         # cada página desliza (roda do rato, barra à direita, Page Up/Down): nunca fica maior que o ecrã
-        for construir, nome in zip((self._engines_tab, self._sites_tab, self._sync_tab), PAGINAS):
+        for construir, nome in zip((self._engines_tab, self._sites_tab, self._sync_tab, self._uso_tab), PAGINAS):
             tabs.addTab(_rolavel(construir()), nome)
         tabs.setCurrentIndex(aba)  # os menus da janela abrem logo a página pedida
+        # a página Uso lê os contadores sempre que se abre (uma pesquisa pode estar a correr)
+        tabs.currentChanged.connect(lambda i: self._mostrar_uso() if PAGINAS[i] == "Uso" else None)
         bb = QDialogButtonBox(QDialogButtonBox.Save | QDialogButtonBox.Cancel)
         bb.button(QDialogButtonBox.Save).setText("Guardar")
         bb.button(QDialogButtonBox.Save).setObjectName("Primary")
@@ -181,6 +233,10 @@ class SettingsDialog(QDialog):
         f2.addRow("", self.o_schema)
         f2.addRow("Chave da API:", KeyField("openai", self.definicoes))
         f2.addRow("Preço USD / milhão tokens (entrada, saída):", self._pair(self.o_pin, self.o_pout))
+        self.o_limite = self._limite(self.cfg.openai.limite_dia)
+        self.o_limite_reserva = self._limite(self.cfg.openai.limite_dia_reserva)
+        f2.addRow("Pedidos por dia, limite da conta (principal, reserva):",
+                  self._pair(self.o_limite, self.o_limite_reserva))
         b2 = QPushButton("Testar ligação")
         b2.clicked.connect(lambda: self._test("openai", b2))
         f2.addRow("", b2)
@@ -194,6 +250,18 @@ class SettingsDialog(QDialog):
         s.setDecimals(3)
         s.setRange(0, 1000)
         s.setValue(v)
+        return s
+
+    @staticmethod
+    def _limite(v: int) -> QSpinBox:
+        """Pedidos por dia que o plano da conta dá a um modelo (0: não indicado). Só para a página Uso."""
+        s = QSpinBox()
+        s.setRange(0, 1_000_000)
+        s.setSpecialValueText("não indicado")
+        s.setValue(v)
+        s.setToolTip("Os pedidos por dia que o plano da conta dá a este modelo (ex: plano gratuito do Gemini). "
+                     "Serve de referência na página Uso: a app não deixa de pedir por causa dele. Quando o serviço "
+                     "recusa por limite, a app já passa sozinha para o modelo de reserva.")
         return s
 
     @staticmethod
@@ -220,6 +288,8 @@ class SettingsDialog(QDialog):
             self.o_schema.setChecked(extra["json_schema"])
             self.o_pin.setValue(extra["precos"][0])
             self.o_pout.setValue(extra["precos"][1])
+            self.o_limite.setValue(extra["limites_dia"][0])
+            self.o_limite_reserva.setValue(extra["limites_dia"][1])
 
     def _collect(self) -> None:
         c = self.cfg
@@ -232,6 +302,7 @@ class SettingsDialog(QDialog):
         o.modelo_reserva = self.o_reserva.text().strip()
         o.modelo_visao, o.visao, o.json_schema = self.o_vmodel.text().strip(), self.o_vision.isChecked(), self.o_schema.isChecked()
         o.preco_input_mtok, o.preco_output_mtok = self.o_pin.value(), self.o_pout.value()
+        o.limite_dia, o.limite_dia_reserva = self.o_limite.value(), self.o_limite_reserva.value()
         sites = []
         for i in range(self.sites.rowCount()):
             dom = normalize_domain((self.sites.item(i, 0) or QTableWidgetItem("")).text())
@@ -378,6 +449,76 @@ class SettingsDialog(QDialog):
                         "Os PCs encontram-se automaticamente (mDNS). Sem servidor central e sem cloud.\n"
                         "A firewall do Windows pode pedir autorização na primeira vez."))
         return w
+
+    # ------------------------------------------------------------------ uso
+    def _uso_tab(self) -> QWidget:
+        w = QWidget()
+        lay = QVBoxLayout(w)
+        self.uso_desde = QLabel(wordWrap=True)
+        lay.addWidget(self.uso_desde)
+
+        g1 = QGroupBox("Motores: pedidos e tokens")
+        l1 = QVBoxLayout(g1)
+        # os pedidos de hoje contra o limite por dia (Definições > Motores), do modelo principal e do de reserva
+        self.uso_limites: list[tuple[QLabel, QProgressBar]] = []
+        for _ in range(2):
+            par = QLabel(wordWrap=True), QProgressBar(objectName="BarraUso")
+            for x in par:
+                l1.addWidget(x)
+            self.uso_limites.append(par)
+        self.uso_motores = _tabela(["Período", "Pedidos", "Falhados", "Tokens\nde entrada", "Tokens\nde saída",
+                                    "Pesquisas\nfeitas", "Tokens por\npesquisa"])
+        self.uso_modelos = _tabela(["Modelo", "Pedidos\nhoje", "Tokens\nhoje", "Pedidos\neste mês",
+                                    "Tokens\neste mês"])
+        l1.addWidget(self.uso_motores)
+        l1.addWidget(self.uso_modelos)
+        l1.addWidget(_nota("Cada tentativa conta, também as que falham: é o que conta para os limites do serviço (ex: "
+                           "pedidos por dia no plano gratuito do Gemini). Tokens por pesquisa: todos os tokens do "
+                           "período a dividir pelas pesquisas feitas (contam também as perguntas antes de pesquisar)."))
+        lay.addWidget(g1)
+
+        g2 = QGroupBox("Pesquisa na Web (Exa)")
+        l2 = QVBoxLayout(g2)
+        self.uso_exa_limite = QLabel()
+        self.uso_exa_barra = QProgressBar(objectName="BarraUso")
+        self.uso_exa = _tabela(["Período", "Pesquisas\nna Exa", "Por pesquisa\nfeita"])
+        for x in (self.uso_exa_limite, self.uso_exa_barra, self.uso_exa):
+            l2.addWidget(x)
+        l2.addWidget(_nota("A Exa conta pesquisas, não tokens. Uma pesquisa igual a outra de há menos de "
+                           f"{parametros.v().exa_cache_dias} dias não se paga outra vez e não conta."))
+        lay.addWidget(g2)
+        lay.addStretch()
+        self._mostrar_uso()
+        return w
+
+    def _mostrar_uso(self) -> None:
+        self._collect()  # os limites por dia como estão na página Motores, mesmo ainda por guardar
+        r = self.definicoes.uso(self.cfg)
+        for i, (texto, barra) in enumerate(self.uso_limites):
+            lim = r.limites[i] if i < len(r.limites) else None
+            texto.setVisible(lim is not None)
+            barra.setVisible(lim is not None)
+            if lim is None:
+                continue
+            texto.setText(f"{lim.rotulo} ({lim.modelo}): {_numero(lim.usados)} de {_numero(lim.limite)} pedidos hoje, "
+                          "neste computador." + (" Chegou ao limite." if lim.atingido else ""))
+            texto.setStyleSheet(f"color: {DANGER if lim.atingido else WARN if lim.perto else TEXT};")
+            barra.setRange(0, lim.limite)
+            barra.setValue(min(lim.usados, lim.limite))
+        self.uso_desde.setText(
+            f"Contado neste computador desde {r.desde:%d/%m/%Y}. Noutro PC com as mesmas chaves, o uso da conta é a "
+            "soma dos dois." if r.desde else "Ainda não há nada contado: os números aparecem depois da primeira "
+            "pesquisa.")
+        _encher(self.uso_motores, [[p, _numero(t.pedidos), _numero(t.falhados), _numero(t.entrada), _numero(t.saida),
+                                    _numero(t.pesquisas), _media(t.por_pesquisa(t.tokens))]
+                                   for p, t in r.periodos.items()])
+        _encher(self.uso_modelos, [[u.modelo, _numero(u.hoje.pedidos), _numero(u.hoje.tokens),
+                                    _numero(u.mes.pedidos), _numero(u.mes.tokens)] for u in r.modelos],
+                vazia="Ainda sem pedidos aos motores este mês.")
+        self.uso_exa_limite.setText(contador_texto(r.exa_mes, r.exa_limite))
+        self.uso_exa_barra.setRange(0, max(1, r.exa_limite))
+        self.uso_exa_barra.setValue(min(r.exa_mes, r.exa_limite))
+        _encher(self.uso_exa, [[p, _numero(t.exa), _media(t.por_pesquisa(t.exa), 1)] for p, t in r.periodos.items()])
 
     def _accept(self) -> None:
         self._collect()
