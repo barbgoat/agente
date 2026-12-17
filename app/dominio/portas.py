@@ -413,8 +413,10 @@ class UsoMotores(Protocol):
     """Os pedidos aos motores (com os tokens) e as pesquisas feitas na aplicação, contados por dia neste computador:
     a referência da página Uso das Definições. Nunca lança exceções."""
 
-    def pedido(self, modelo: str, entrada: int | None, saida: int | None, falhou: bool) -> None:
-        """Mais um pedido (cada tentativa conta, também as que falham). entrada, saida: tokens (None: não se sabe)."""
+    def pedido(self, modelo: str, entrada: int | None, saida: int | None, falhou: bool,
+               sobrecarga: bool = False) -> None:
+        """Mais um pedido (cada tentativa conta, também as que falham). entrada, saida: tokens (None: não se sabe).
+        sobrecarga: o serviço não deu conta do pedido (503, tempo esgotado), e não o limite da conta."""
 
     def pesquisa(self) -> None:
         """Mais uma pesquisa feita na aplicação."""
@@ -422,6 +424,9 @@ class UsoMotores(Protocol):
     def dias(self) -> dict[str, dict]:
         """Por dia: {"2026-12-17": {"pesquisas": 3, "modelos": {modelo: {"pedidos", "falhados", "entrada",
         "saida"}}}}."""
+
+    def horas(self) -> dict[str, dict]:
+        """Por hora UTC: {"2026-12-17T09Z": {modelo: {"pedidos": 3, "sobrecarga": 1}}}."""
 
 
 @dataclass(frozen=True)

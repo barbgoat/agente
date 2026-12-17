@@ -13,13 +13,17 @@ from pathlib import Path
 from PySide6.QtCore import QEvent, QStandardPaths, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QAction, QActionGroup, QDesktopServices, QGuiApplication, QKeySequence, QPixmap
 from PySide6.QtWidgets import (QApplication, QComboBox, QFileDialog, QHBoxLayout, QInputDialog, QLabel, QMainWindow,
-                               QMenu, QMenuBar, QMessageBox, QPushButton, QSizePolicy, QStackedWidget, QToolButton,
+                               QMenu, QMenuBar, QMessageBox, QProgressBar, QPushButton, QSizePolicy, QStackedWidget,
+                               QToolButton,
                                QVBoxLayout, QWidget)
 
 from ..dominio.modelos import MOTORES, Projeto, outro_motor
 from ..dominio.niveis import NIVEIS
 from .project_view import ABAS, ProjectView
 from .results_table import encher_motivos
+from ..dominio.descoberta_web import contador_texto
+from ..servicos.pausa_motor import PAUSA
+from ..servicos.uso import estado_do_motor
 from .settings_dialog import PAGINAS, SettingsDialog
 from .theme import ACCENT, MUTED, OK, icon
 from ..dominio.portas import DefinicoesPrograma, Ligacoes, Motor
@@ -114,6 +118,8 @@ class MainWindow(QMainWindow):
         tl.addWidget(self.engine_box)
         self.engine_status = QLabel(objectName="Pill")
         tl.addWidget(self.engine_status, 0, Qt.AlignVCenter)
+        self.uso_motor = QLabel(objectName="Hint")  # "Faltam 8 de 20": só com o limite por dia indicado
+        tl.addWidget(self.uso_motor, 0, Qt.AlignVCenter)
         # pesquisa na Web (Exa): liga e desliga logo, para todos os projetos (fica no config.json)
         self.b_exa = QPushButton(" Web (Exa)", objectName="Interruptor", checkable=True)
         self.b_exa.toggled.connect(self._cor_exa)  # ligada: verde, como o "Pronto" do motor
@@ -122,10 +128,21 @@ class MainWindow(QMainWindow):
         self.b_exa.setToolTip("Pesquisa na Web (Exa), nos sites de fabricantes. Marcado: ligada (gasta pesquisas do "
                               "limite do mês). Desmarcado: desligada.")
         self.b_exa.clicked.connect(self.mudar_exa)
-        tl.addWidget(self.b_exa, 0, Qt.AlignVCenter)
+        exa = QWidget()
+        el_exa = QVBoxLayout(exa)
+        el_exa.setContentsMargins(0, 0, 0, 0)
+        el_exa.setSpacing(2)
+        el_exa.addWidget(self.b_exa)
+        self.barra_exa = QProgressBar(objectName="BarraExa")  # quanto do limite do mês já se gastou
+        self.barra_exa.setRange(0, 100)
+        self.barra_exa.setFormat("%p%")
+        el_exa.addWidget(self.barra_exa)
+        tl.addWidget(exa, 0, Qt.AlignVCenter)
         self.sync_label = QLabel("", objectName="Pill")  # só aparece com a rede local ligada
         tl.addWidget(self.sync_label, 0, Qt.AlignVCenter)
         self._fill_engines()
+        self._relogio_uso = QTimer(self, interval=60_000, timeout=self.atualizar_uso)
+        self._relogio_uso.start()
 
         # ---- conteúdo: o projeto aberto (pesquisa à esquerda, resultados à direita) ou, sem nenhum, como começar
         self.stack = QStackedWidget()
@@ -218,8 +235,10 @@ class MainWindow(QMainWindow):
                               f"Motor de reserva: {alt or 'nenhum'}"])
             self.engine_box.setToolTip(dica)
             if p.configured():
-                self._pill(self.engine_status, "Pronto", "PillOk", dica)
+                self._dica_motor = dica
+                self.atualizar_uso()
             else:
+                self.uso_motor.hide()
                 falta = p.falta() or "não configurado"
                 self._pill(self.engine_status, falta[0].upper() + falta[1:], "PillWarn",
                            "Abra as Definições para completar a configuração deste motor.")
@@ -243,6 +262,25 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage(NIVEIS[nivel].descricao, 8000)
         self._atualizar_menus()
 
+    def atualizar_uso(self) -> None:
+        """A barra de cima: o motor (pronto, sobrecarregado ou no limite do dia, e quantos pedidos faltam) e a parte
+        do limite do mês da Exa já gasta. Volta a ver-se depois de cada pesquisa e de minuto a minuto."""
+        try:
+            r = self.definicoes.uso()
+        except Exception:  # a contagem é só uma referência: nunca impede a janela de abrir
+            return
+        m = self.engine_box.currentData()
+        p = self.definicoes.motor(m) if m else None
+        if p is not None and p.configured():
+            e = estado_do_motor(r, p.modelo, PAUSA.ativa())
+            dica = "\n".join(x for x in (e.dica, getattr(self, "_dica_motor", "")) if x)
+            self._pill(self.engine_status, e.texto, "PillWarn" if e.aviso else "PillOk", dica)
+            self.uso_motor.setText(e.contagem)
+            self.uso_motor.setToolTip(dica)
+            self.uso_motor.setVisible(bool(e.contagem))
+        self.barra_exa.setValue(round(100 * r.exa_parte))
+        self.barra_exa.setToolTip(contador_texto(r.exa_mes, r.exa_limite))
+
     def _cor_exa(self, ativo: bool) -> None:
         self.b_exa.setIcon(icon("network", OK if ativo else MUTED))
 
@@ -260,6 +298,8 @@ class MainWindow(QMainWindow):
         self.engine_box.setEnabled(not on)
         self.b_projeto.setEnabled(not on)
         self.statusBar().showMessage("A pesquisar…" if on else "Pronto.")
+        if not on:
+            self.atualizar_uso()
         self._atualizar_menus()
 
     # ------------------------------------------------------------------ menus (no topo, à esquerda)

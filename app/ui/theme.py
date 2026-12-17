@@ -228,6 +228,9 @@ QGroupBox::title {{ subcontrol-origin: margin; left: 12px; padding: 0 6px; color
 QProgressBar#BarraUso {{ background: {SURFACE_2}; border: 1px solid {BORDER}; border-radius: 6px; min-height: 14px;
     max-height: 14px; text-align: center; color: {TEXT}; font-size: 8pt; }}
 QProgressBar#BarraUso::chunk {{ background: {ACCENT}; border-radius: 5px; }}
+QProgressBar#BarraExa {{ background: {SURFACE_2}; border: none; border-radius: 4px; min-height: 9px; max-height: 9px;
+    text-align: center; color: {TEXT}; font-size: 6pt; }}
+QProgressBar#BarraExa::chunk {{ background: {ACCENT}; border-radius: 4px; }}
 QMenu {{ background: {SURFACE_2}; border: 1px solid {BORDER}; border-radius: 8px; padding: 4px; }}
 QMenu::item {{ padding: 6px 28px 6px 28px; border-radius: 6px; }}
 QMenu::item:selected {{ background: {ACCENT_SOFT}; }}

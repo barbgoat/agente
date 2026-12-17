@@ -8788,10 +8788,10 @@ def test_avaliacao__sem_resposta_gravada_nao_e_erro(tmp_path):
 # A página Uso das Definições: pedidos e tokens dos motores e pesquisas na Exa, contados por dia neste computador, para
 # haver uma referência (pastas temporárias, sem rede).
 # ====================================================================================================================
-from datetime import date
+from datetime import date, datetime, timezone
 
 from app.dominio.portas import MetricaPedido
-from app.servicos.uso import intervalo, resumir
+from app.servicos.uso import estado_do_motor, hora_da_california, intervalo, proxima_reposicao, resumir
 from app.ui.settings_dialog import PAGINAS
 
 
@@ -8989,7 +8989,8 @@ def test_uso__pagina_mostra_os_pedidos_de_hoje_contra_o_limite(qapp):
         UsoMotores().pedido("gemini-3.8-flash", 100, 10, False)
     d = SettingsDialog(definicoes(cfg), aba=PAGINAS.index("Uso"))
     (texto, barra), (texto_reserva, barra_reserva) = d.uso_limites
-    assert texto.text() == "Google Gemini, modelo principal (gemini-3.8-flash): 16 de 20 pedidos hoje, neste computador."
+    assert re.fullmatch(r"Google Gemini, modelo principal \(gemini-3\.8-flash\): 16 de 20 pedidos hoje\. Faltam 4; "
+                        r"repõe às \d\d:\d\d\.", texto.text())
     assert (barra.value(), barra.maximum()) == (16, 20) and WARN in texto.styleSheet()  # perto do limite
     assert texto_reserva.isHidden() and barra_reserva.isHidden()  # reserva sem limite indicado
     d.o_limite_reserva.setValue(1000)  # ainda por guardar: a página Uso já o usa
@@ -8997,11 +8998,113 @@ def test_uso__pagina_mostra_os_pedidos_de_hoje_contra_o_limite(qapp):
         UsoMotores().pedido("gemini-3.8-flash", None, None, True)  # recusados por limite: também contam
     d.tabs.setCurrentIndex(0)
     d.tabs.setCurrentIndex(PAGINAS.index("Uso"))
-    assert texto.text().endswith(": 20 de 20 pedidos hoje, neste computador. Chegou ao limite.")
+    assert re.search(r": 20 de 20 pedidos hoje\. Chegou ao limite; repõe às \d\d:\d\d\.$", texto.text())
     assert DANGER in texto.styleSheet() and barra.value() == 20
     assert not texto_reserva.isHidden() and texto_reserva.text() == (
-        "Google Gemini, modelo de reserva (gemini-3.5-flash-lite): 0 de 1 000 pedidos hoje, neste computador.")
+        "Google Gemini, modelo de reserva (gemini-3.5-flash-lite): 0 de 1 000 pedidos hoje. Faltam 1 000; "
+        f"repõe às {texto.text()[-6:-1]}.")
     d.deleteLater()
+
+
+def test_uso__o_dia_do_limite_e_o_da_california():
+    """O Gemini repõe o limite por dia à meia-noite da Califórnia (-8 h; -7 h com a hora de verão de lá): em Lisboa,
+    às 8:00. Os pedidos de hoje contam-se nesse dia, e não no de cá."""
+    utc = lambda *a: datetime(*a, tzinfo=timezone.utc)
+    assert hora_da_california(utc(2026, 12, 17, 7, 59)) == datetime(2026, 12, 16, 23, 59)
+    assert hora_da_california(utc(2026, 7, 1, 7, 0)) == datetime(2026, 7, 1, 0, 0)  # hora de verão
+    assert hora_da_california(utc(2026, 3, 8, 10, 0)).hour == 3 and hora_da_california(utc(2026, 3, 8, 9, 59)).hour == 1
+    assert hora_da_california(utc(2026, 11, 1, 8, 59)).hour == 1 and hora_da_california(utc(2026, 11, 1, 9, 0)).hour == 1
+    assert proxima_reposicao(utc(2026, 12, 17, 15, 0)) == utc(2026, 12, 18, 8, 0)
+    assert proxima_reposicao(utc(2026, 12, 17, 7, 0)) == utc(2026, 12, 17, 8, 0)
+    horas = {"2026-12-17T07Z": {"g": {"pedidos": 5}},   # 23h de 16/12 na Califórnia: o dia anterior
+             "2026-12-17T09Z": {"g": {"pedidos": 3}}, "2026-12-17T20Z": {"g": {"pedidos": 2}}}
+    r = resumir({"2026-12-17": {"modelos": {"g": {"pedidos": 10}}}}, {}, date(2026, 12, 17), limites=[("G", "g", 20)],
+                horas=horas, agora=utc(2026, 12, 17, 21, 0), local=lambda d: d)
+    assert (r.limites[0].usados, r.limites[0].faltam) == (5, 15) and r.repoe == utc(2026, 12, 18, 8, 0)
+
+
+def test_uso__conta_as_sobrecargas_por_hora(tmp_path):
+    """Cada pedido fica também na hora (UTC) em que se fez, com as sobrecargas (503, tempo esgotado); o limite da conta
+    (429) não é sobrecarga."""
+    relogio = Relogio()
+    u = UsoMotores(tmp_path / "motores", relogio)
+    registo = logs.RegistoMetricas(u)
+    registo.pedido_motor(MetricaPedido("g", 1.0, erro="Sobrecarga", http=503))
+    registo.pedido_motor(MetricaPedido("g", 1.0, erro="APITimeoutError"))
+    registo.pedido_motor(MetricaPedido("g", 1.0, erro="Limite", http=429))
+    registo.pedido_motor(MetricaPedido("g", 1.0, 10, 5))
+    hora = time.strftime("%Y-%m-%dT%HZ", time.gmtime(relogio.t))
+    assert u.horas() == {hora: {"g": {"pedidos": 4, "sobrecarga": 2}}}
+    assert list(u.dias()) == [_dia_de(relogio)] and u.dias()[_dia_de(relogio)]["modelos"]["g"]["pedidos"] == 4
+
+
+def test_uso__melhores_horas_do_motor(qapp):
+    """Por faixas de 4 horas (as deste computador), nos últimos 30 dias: os pedidos e a parte com sobrecarga. A melhor
+    faixa só se diz com pedidos que cheguem."""
+    utc = lambda *a: datetime(*a, tzinfo=timezone.utc)
+    horas = {"2026-12-16T09Z": {"g": {"pedidos": 10, "sobrecarga": 1}},
+             "2026-12-16T17Z": {"g": {"pedidos": 10, "sobrecarga": 6}},
+             "2026-12-16T01Z": {"g": {"pedidos": 2, "sobrecarga": 0}},     # poucos: não conta para a melhor
+             "2026-10-01T09Z": {"g": {"pedidos": 50, "sobrecarga": 50}}}   # há mais de 30 dias: fora
+    r = resumir({}, {}, date(2026, 12, 17), horas=horas, agora=utc(2026, 12, 17, 12, 0), local=lambda d: d)
+    assert [(f.de, f.pedidos, f.sobrecarga) for f in r.faixas] == [(0, 2, 0), (4, 0, 0), (8, 10, 1), (12, 0, 0),
+                                                                    (16, 10, 6), (20, 0, 0)]
+    assert r.faixas[0].parte is None and r.melhor_faixa().de == 8
+    assert resumir({}, {}, date(2026, 12, 17), horas={}).melhor_faixa() is None
+    d = SettingsDialog(definicoes(Config()), aba=PAGINAS.index("Uso"))
+    assert d.uso_melhor.text().startswith("Ainda há poucos pedidos") and d.uso_faixas.rowCount() == 6
+    for _ in range(5):
+        UsoMotores().pedido("g", 1, 1, True, sobrecarga=True)
+    d.tabs.setCurrentIndex(0)
+    d.tabs.setCurrentIndex(PAGINAS.index("Uso"))
+    assert d.uso_melhor.text().startswith("Menos sobrecargas entre as ") and "(100% dos pedidos)" in d.uso_melhor.text()
+    d.deleteLater()
+
+
+def test_uso__estado_do_motor_na_barra_de_cima():
+    """Pronto, Sobrecarregado (em pausa, ou metade dos pedidos da última hora sem resposta) ou Limite do dia; com o
+    limite indicado, quantos pedidos faltam."""
+    utc = lambda *a: datetime(*a, tzinfo=timezone.utc)
+    agora = utc(2026, 12, 17, 12, 30)
+
+    def resumo(pedidos, sobrecarga, limite=20):
+        horas = {"2026-12-17T12Z": {"g": {"pedidos": pedidos, "sobrecarga": sobrecarga}},
+                 "2026-12-17T09Z": {"g": {"pedidos": 5, "sobrecarga": 5}}}  # há mais de uma hora: não é "agora"
+        return resumir({}, {}, date(2026, 12, 17), limites=[("G", "g", limite)], horas=horas, agora=agora,
+                       local=lambda d: d)
+    e = estado_do_motor(resumo(3, 1), "g", pausado=False)
+    assert (e.texto, e.aviso, e.contagem) == ("Pronto", False, "Faltam 12 de 20") and "Repõe às 08:00." in e.dica
+    assert estado_do_motor(resumo(3, 1), "g", pausado=True).texto == "Sobrecarregado"
+    e = estado_do_motor(resumo(4, 2), "g", pausado=False)
+    assert (e.texto, e.aviso) == ("Sobrecarregado", True) and "2 de 4 pedidos" in e.dica
+    assert estado_do_motor(resumo(1, 1), "g", pausado=False).texto == "Pronto"  # um pedido só não diz nada
+    e = estado_do_motor(resumo(3, 0, limite=8), "g", pausado=False)
+    assert (e.texto, e.contagem) == ("Limite do dia", "Faltam 0 de 8")
+    assert estado_do_motor(resumo(3, 0), "outro", pausado=False).contagem == ""  # sem limite indicado
+
+
+def test_janela__barra_de_cima_mostra_o_motor_e_a_exa(janela_medida, monkeypatch):
+    """Ao lado do motor: o estado e quantos pedidos faltam hoje. Por baixo do botão da Exa: a parte do limite do mês
+    já gasta, em percentagem."""
+    from types import SimpleNamespace
+    w = janela_medida(PORTATIL_1080_150)
+    monkeypatch.setattr(w.definicoes, "motor", lambda m: SimpleNamespace(
+        configured=lambda: True, modelo="gemini-x", supports_vision=lambda: False))
+    w.cfg.openai.modelo, w.cfg.openai.limite_dia, w.cfg.exa.limite_mensal = "gemini-x", 20, 10
+    for _ in range(5):
+        UsoMotores().pedido("gemini-x", 10, 5, False)
+    for _ in range(3):
+        UsoExa().contar()
+    w.atualizar_uso()
+    processar()
+    assert w.engine_status.text() == "Pronto" and w.uso_motor.text() == "Faltam 15 de 20" and w.uso_motor.isVisible()
+    assert w.barra_exa.value() == 30 and w.barra_exa.text() == "30%" and "3 de 10" in w.barra_exa.toolTip()
+    b, barra = w.b_exa.mapTo(w, QPoint(0, 0)), w.barra_exa.mapTo(w, QPoint(0, 0))
+    assert barra.y() > b.y() + w.b_exa.height() - 2 and abs(barra.x() - b.x()) < 4  # logo por baixo do botão
+    PAUSA.pausar(60)
+    w.atualizar_uso()
+    assert w.engine_status.text() == "Sobrecarregado" and w.engine_status.objectName() == "PillWarn"
+    PAUSA.retomar()
 
 
 # ====================================================================================================================

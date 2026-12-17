@@ -133,6 +133,15 @@ def _v(x) -> str:
     return "-" if x is None or x == "" else str(x)
 
 
+# o serviço do motor não deu conta do pedido (não é o limite da conta, que é o 429 "Limite")
+_SOBRECARGA_HTTP = {500, 502, 503, 504, 529}
+_SOBRECARGA_ERRO = {"Sobrecarga", "MotorSobrecarregado", "OverloadedError", "InternalServerError", "APITimeoutError"}
+
+
+def sobrecarga(m: MetricaPedido) -> bool:
+    return bool(m.erro) and (m.http in _SOBRECARGA_HTTP or m.erro in _SOBRECARGA_ERRO or "Timeout" in m.erro)
+
+
 class RegistoMetricas:
     """Implementa dominio.portas.Metricas no registo. Os pedidos ao motor levam o id da pesquisa em curso."""
 
@@ -157,7 +166,7 @@ class RegistoMetricas:
                 "motor id=%s modelo=%s t=%.2fs tin=%s tout=%s erro=%s http=%s", _v(_PESQUISA.get()),
                 _curto(_v(m.modelo), 80), m.tempo_s, _v(m.tokens_in), _v(m.tokens_out), _v(m.erro), _v(m.http))
         if self.uso is not None:
-            self.uso.pedido(m.modelo, m.tokens_in, m.tokens_out, bool(m.erro))
+            self.uso.pedido(m.modelo, m.tokens_in, m.tokens_out, bool(m.erro), sobrecarga(m))
 
     def pesquisa(self, m: MetricaPesquisa) -> None:
         log.info('pesquisa id=%s nivel=%s material="%s" total=%.2fs motor=%.2fs web=%.2fs modelo=%s fallback=%s falhou=%s '

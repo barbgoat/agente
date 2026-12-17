@@ -55,8 +55,15 @@ Primeira utilização: menu **Definições** (em cima, à esquerda, ou `Ctrl+,`)
    pedidos (cada tentativa, também as que falham, porque contam para os limites, como os pedidos por dia do plano
    gratuito do Gemini), os tokens de entrada e de saída, as pesquisas feitas e os tokens por pesquisa; por modelo, os
    de hoje e os do mês. Da Exa, que conta pesquisas e não tokens, o contador do mês com o limite e as pesquisas por
-   período. Com o limite por dia indicado em **Motores**, mostra os pedidos de hoje a cada modelo contra esse limite,
-   com uma barra (o texto fica amarelo a partir de 80% e vermelho no limite). Conta-se por dia neste PC (`data\motores\uso.json` e `data\exa\uso.json`), desde a versão que trouxe
+   período. Com o limite por dia indicado em **Motores**, mostra os pedidos de hoje a cada modelo contra esse limite
+   (o dia como o Gemini o conta: repõe à meia-noite da Califórnia, 8:00 em Portugal), quantos faltam e a que horas se
+   repõe,
+   com uma barra (o texto fica amarelo a partir de 80% e vermelho no limite). Nos últimos 30 dias, mostra a parte dos
+   pedidos com o motor sobrecarregado em cada faixa de 4 horas, com a melhor faixa por cima.
+   Na barra de cima, ao lado do motor, a etiqueta diz **Pronto**, **Sobrecarregado** (o motor está em pausa, ou
+   metade dos pedidos da última hora não teve resposta) ou **Limite do dia**, e, com o limite indicado, **Faltam N de
+   20**; a dica diz quando se repõe e as horas com menos sobrecargas. Atualiza-se depois de cada pesquisa e de minuto a
+   minuto. Conta-se por dia neste PC (`data\motores\uso.json` e `data\exa\uso.json`), desde a versão que trouxe
    esta página: noutro PC com as mesmas chaves, o uso da conta é a soma dos dois. A página lê os números de novo
    sempre que se abre.
 
@@ -262,7 +269,8 @@ Quando a base local, os catálogos e as lojas não chegam, o programa pode procu
 
 1. guardar a chave na variável de ambiente `EXA_API_KEY` (nunca no `config.json`, e nunca aparece nos registos);
 2. marcar o botão **Web (Exa)** na barra de cima (ou Pesquisa > **Pesquisa na Web (Exa)**): ligado, fica verde, como o
-   **Pronto** do motor. Desmarcado, desliga. Fica
+   **Pronto** do motor. Desmarcado, desliga. Por baixo do botão, uma barra mostra a percentagem do limite do mês já
+   gasta (o número exato fica na dica). Fica
    guardado no `config.json`, na secção `"exa"` (`"ativo": true` ou `false`). Lá estão também os sites (por omissão `festo.com`,
    `smc.eu`, `siemens.com` e `telemecaniquesensors.com`) e o limite do mês (`"limite_mensal": 1000`).
 
@@ -495,7 +503,7 @@ e também antes de cada commit.
 | `interface` | `ui`, `janela`, `tabela`, `conversa`, `pesquisa_guiada`, `questionario`, `instancia_unica` |
 | `dados` | `copias`, `fase3_validacao_bd`, `fase4_orcamento_emails`, `fase5_fotos`, `fase6_sync`, `logs`, `uso`, `arquitetura`, `dependencias` |
 
-926 testes, todos em `scripts\testes\test_articlab.py`, com os sites e motores falsos que usam. O ficheiro está dividido
+931 testes, todos em `scripts\testes\test_articlab.py`, com os sites e motores falsos que usam. O ficheiro está dividido
 por áreas, e o nome de cada teste começa pela área (`test_<área>__…`), por isso `correr_testes.bat niveis` corre só essa:
 
 | Área | Testa |
@@ -515,7 +523,7 @@ por áreas, e o nome de cada teste começa pela área (`test_<área>__…`), por
 | `escrita` | Números por extenso, milímetros quadrados, palavras mal escritas: sugestões, pergunta na conversa e na janela |
 | `avaliacao` | Casos da avaliação, contas e causas dos erros (Igual errado e Certa excluída têm de ser 0), reservados, comparação com a anterior, respostas gravadas, "Juntar à avaliação" |
 | `arquitetura`, `dependencias`, `servicos`, `logs` | Camadas e as suas dependências, serviços, registo de erros e métricas |
-| `uso` | A página **Uso**: pedidos e tokens por dia e por modelo, pesquisas na Exa por dia, somas por período, o limite por dia de cada modelo, ficheiros estragados e sem disco, e que os testes nunca contam no uso verdadeiro |
+| `uso` | A página **Uso**: pedidos e tokens por dia e por modelo, pesquisas na Exa por dia, somas por período, o limite por dia de cada modelo (no dia da Califórnia), as sobrecargas por faixa de horas, ficheiros estragados e sem disco, e que os testes nunca contam no uso verdadeiro |
 
 Usam sites e motores simulados, por isso não gastam créditos nem precisam de rede. Um teste é instável:
 `test_avisos_motor__time_limit_covers_the_retries` mede tempos reais num servidor local, e cada pedido ao motor abre

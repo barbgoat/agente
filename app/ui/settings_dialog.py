@@ -20,6 +20,7 @@ from ..dominio.modelos import MOTORES, Site
 from ..dominio.dominios_web import normalize_domain
 from ..dominio.portas import LLMError, LLMResult
 from ..servicos.definicoes import ServicoDefinicoes
+from ..servicos.uso import DIAS_SOBRECARGA, MIN_PEDIDOS_FAIXA
 from .theme import DANGER, OK, TEXT, WARN
 
 log = logging.getLogger("articlab.ui")
@@ -477,6 +478,17 @@ class SettingsDialog(QDialog):
                            "período a dividir pelas pesquisas feitas (contam também as perguntas antes de pesquisar)."))
         lay.addWidget(g1)
 
+        g3 = QGroupBox("A que horas o motor responde melhor")
+        l3 = QVBoxLayout(g3)
+        self.uso_melhor = QLabel(wordWrap=True)
+        self.uso_faixas = _tabela(["Horas", "Pedidos", "Sobrecarregado"])
+        l3.addWidget(self.uso_melhor)
+        l3.addWidget(self.uso_faixas)
+        l3.addWidget(_nota(f"Últimos {DIAS_SOBRECARGA} dias, nas horas deste computador. Sobrecarregado: o serviço não "
+                           "deu conta do pedido (erro 503 ou tempo esgotado), o que depende de quem mais o usa. Não "
+                           "conta o limite da conta, que se repõe à hora indicada em cima."))
+        lay.addWidget(g3)
+
         g2 = QGroupBox("Pesquisa na Web (Exa)")
         l2 = QVBoxLayout(g2)
         self.uso_exa_limite = QLabel()
@@ -500,8 +512,10 @@ class SettingsDialog(QDialog):
             barra.setVisible(lim is not None)
             if lim is None:
                 continue
-            texto.setText(f"{lim.rotulo} ({lim.modelo}): {_numero(lim.usados)} de {_numero(lim.limite)} pedidos hoje, "
-                          "neste computador." + (" Chegou ao limite." if lim.atingido else ""))
+            repoe = f"repõe às {r.repoe:%H:%M}" if r.repoe else ""
+            estado = f"Chegou ao limite; {repoe}." if lim.atingido else f"Faltam {_numero(lim.faltam)}; {repoe}."
+            texto.setText(f"{lim.rotulo} ({lim.modelo}): {_numero(lim.usados)} de {_numero(lim.limite)} pedidos hoje. "
+                          + estado)
             texto.setStyleSheet(f"color: {DANGER if lim.atingido else WARN if lim.perto else TEXT};")
             barra.setRange(0, lim.limite)
             barra.setValue(min(lim.usados, lim.limite))
@@ -515,6 +529,14 @@ class SettingsDialog(QDialog):
         _encher(self.uso_modelos, [[u.modelo, _numero(u.hoje.pedidos), _numero(u.hoje.tokens),
                                     _numero(u.mes.pedidos), _numero(u.mes.tokens)] for u in r.modelos],
                 vazia="Ainda sem pedidos aos motores este mês.")
+        _encher(self.uso_faixas, [[f"{f.de:02d}h-{f.ate:02d}h", _numero(f.pedidos),
+                                   "-" if f.parte is None else f"{round(100 * f.parte)}% ({_numero(f.sobrecarga)})"]
+                                  for f in r.faixas])
+        melhor = r.melhor_faixa()
+        self.uso_melhor.setText(
+            f"Menos sobrecargas entre as {melhor.de:02d}h e as {melhor.ate:02d}h "
+            f"({round(100 * melhor.parte)}% dos pedidos)." if melhor else
+            f"Ainda há poucos pedidos para saber as melhores horas (pelo menos {MIN_PEDIDOS_FAIXA} numa faixa).")
         self.uso_exa_limite.setText(contador_texto(r.exa_mes, r.exa_limite))
         self.uso_exa_barra.setRange(0, max(1, r.exa_limite))
         self.uso_exa_barra.setValue(min(r.exa_mes, r.exa_limite))

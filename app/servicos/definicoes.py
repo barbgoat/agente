@@ -123,7 +123,8 @@ class ServicoDefinicoes:
                    (f"{nome}, modelo de reserva", getattr(o, "modelo_reserva", ""), getattr(o, "limite_dia_reserva", 0))]
         return resumir(motores.dias() if motores is not None else {}, exa.dias() if exa is not None else {},
                        hoje or date.today(), exa_mes=exa.usadas() if exa is not None else 0,
-                       exa_limite=getattr(getattr(cfg, "exa", None), "limite_mensal", 0), limites=limites)
+                       exa_limite=getattr(getattr(cfg, "exa", None), "limite_mensal", 0), limites=limites,
+                       horas=getattr(motores, "horas", dict)() if motores is not None else {})
 
     # ------------------------------------------------------------------ rede local
     def partilha_ligada(self) -> bool:
