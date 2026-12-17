@@ -17,7 +17,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QFileDialog, QFrame, QHBoxLayo
 
 from ..servicos import avaliacao, orcamento, pedidos
 from ..servicos.projetos import Projetos
-from ..dominio.modelos import NAO_ENCONTRADO, OPCAO, Projeto
+from ..dominio.modelos import IGUAL, MUITO_PARECIDO, NAO_ENCONTRADO, NAO_SERVE, Projeto
 from ..servicos.exportacao import export
 from ..dominio.portas import DefinicoesPrograma, Image, LeitorWeb
 from ..dominio import caracteristicas
@@ -43,7 +43,7 @@ EXPORT_FILTER = "Excel (*.xlsx);;CSV (*.csv);;PDF (*.pdf)"
 ABAS = ("Resultados", "Base de dados", "Pedidos a fornecedores", "Comparações", "Histórico")
 
 DICA_TEXTO = "Ex: disjuntor 16A"
-PAINEL_LARGURA, PAINEL_MINIMO = 330, 290  # barra da pesquisa, à esquerda (arrasta-se para a alargar)
+PAINEL_LARGURA, PAINEL_MINIMO = 380, 290  # barra da pesquisa, à esquerda (arrasta-se para a alargar)
 
 
 def _fmt_cost(c) -> str:
@@ -680,7 +680,7 @@ class ProjectView(QWidget):
             self._atualizar_barra_escondidas()
         for t, r in zip(tables, results):
             for x in r.resultados:  # o processo liga-se às linhas da resposta (as opções vão buscá-lo a estas)
-                if r.processo and x["confianca"] != OPCAO and x["referencia"] != NAO_ENCONTRADO:
+                if r.processo and not x.get("opcao") and x["referencia"] != NAO_ENCONTRADO:
                     x["processo"] = r.processo
             t.add_results(r.resultados)
         if len(results) == 1 and results[0].web.get("botao"):
@@ -723,8 +723,9 @@ class ProjectView(QWidget):
             return f"{r.pedido}: erro ({r.erro})"
         if r.web.get("na_web") and not r.resultados:
             return f"{r.pedido}: a pesquisa na Web (Exa) não encontrou nada que sirva."
-        main = [x for x in r.resultados if x["referencia"] != NAO_ENCONTRADO and x["confianca"] != OPCAO]
-        opcoes = [x for x in r.resultados if x["confianca"] == OPCAO]
+        main = [x for x in r.resultados if x["referencia"] != NAO_ENCONTRADO and not x.get("opcao")
+                and x["confianca"] != NAO_SERVE]
+        opcoes = [x for x in r.resultados if x.get("opcao")]
         if not main and opcoes:
             return f"{r.pedido}: {r.n_opcoes} opções nos sites. Escolha na tabela (Filtrar ajuda a encontrar)."
         if not main:
@@ -735,10 +736,10 @@ class ProjectView(QWidget):
               f", {top['confianca']}"
         if top.get("origem") == "local":
             txt += ", da base local"
-        alts = [x["referencia"] for x in main[1:] if x["confianca"] == "alternativa"]
+        alts = [x["referencia"] for x in main[1:] if x["confianca"] == MUITO_PARECIDO]
         if alts:
-            txt += f". Alternativas: {', '.join(alts)}"
-        if top.get("duvida") and top["confianca"] != "exato":
+            txt += f". Muito parecidos: {', '.join(alts)}"
+        if top.get("duvida") and top["confianca"] != IGUAL:
             txt += f". {top['duvida']}"
         if opcoes:
             txt += f". Mais {r.n_opcoes} opções nos sites: veja a tabela"
@@ -820,11 +821,12 @@ class ProjectView(QWidget):
     @staticmethod
     def _codigos_trocados(rows: list[dict]) -> list[tuple[dict, str]]:
         """As linhas cuja referência não é o código do pedido (ex: pediu MNH1H-2-3/8-MS, a linha é MN1H-2-3/8-MS), com
-        esse código. Um "exato" com outro código não conta: é o mesmo produto, pelo código da loja ou pelo GTIN."""
+        esse código. O código pedido com outro nome não conta ("este", ou "exato" nos registos antigos): é o mesmo
+        produto, pelo código da loja ou pelo GTIN."""
         out = []
         for r in rows:
             cod = codigo_no_pedido(r.get("pedido") or "")
-            if r.get("confianca") != "exato" and codigo_trocado(cod, r.get("referencia"), r.get("descricao") or ""):
+            if not (r.get("este") or r.get("confianca") == "exato") and codigo_trocado(cod, r.get("referencia"), r.get("descricao") or ""):
                 out.append((r, cod))
         return out
 

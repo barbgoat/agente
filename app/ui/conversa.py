@@ -26,7 +26,7 @@ from typing import Callable
 from PySide6.QtCore import QObject, QPoint, QRect, QSize, Qt, QTimer, Signal
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QLayout, QPushButton, QScrollArea, QVBoxLayout, QWidget
 
-from ..dominio.questionario import (AEspera, Corrigido, GuiaoCorrecao, GuiaoMotor, MAX_PESQUISAS, NAO_SEI, numero,
+from ..dominio.questionario import (AEspera, Corrigido, GuiaoCorrecao, GuiaoMotor, NAO_SEI, numero,
                                     OUTRO, Pergunta, pergunta_da_quantidade, pergunta_do_tipo, Questionario, Resumo)
 from ..dominio.caracteristicas import marcas_em
 from ..dominio.portas import MotorSobrecarregado
@@ -308,6 +308,20 @@ class PainelConversa(QWidget):
         self.coluna.setContentsMargins(0, 0, 6, 0)
         self.coluna.setSpacing(8)
         self.coluna.addStretch(1)  # as mensagens ficam em baixo, junto da caixa de texto, como num chat
+        # sem conversa ainda, a saudação e a 1.ª pergunta ficam ao centro (um espaço em baixo, igual ao de cima)
+        self.boas_vindas = QWidget(objectName="BoasVindas")
+        bv = QVBoxLayout(self.boas_vindas)
+        bv.setContentsMargins(4, 0, 4, 10)
+        bv.setSpacing(4)
+        titulo = QLabel("O que procura hoje?", alignment=Qt.AlignCenter)
+        titulo.setStyleSheet(f"font-size: 19px; font-weight: 600; color: {TEXT};")
+        sub = QLabel("Escolha uma opção ou escreva o pedido na caixa em baixo (ex: disjuntor 16A).", wordWrap=True,
+                     alignment=Qt.AlignCenter)
+        sub.setStyleSheet(f"color: {MUTED};")
+        bv.addWidget(titulo)
+        bv.addWidget(sub)
+        self.coluna.addWidget(self.boas_vindas)
+        self.coluna.addStretch(1)
         self.area.setWidget(corpo)
         # como num chat, fica sempre à vista a última mensagem (a altura só se sabe depois de o Qt arrumar tudo)
         barra = self.area.verticalScrollBar()
@@ -321,11 +335,18 @@ class PainelConversa(QWidget):
     def _juntar(self, w: QWidget, antes_da_pergunta: bool = False) -> None:
         """Junta uma mensagem no fim (ou antes da pergunta à espera, para ela continuar a ser a última)."""
         i = self.coluna.indexOf(self.ativo) if antes_da_pergunta and self.ativo is not None else -1
-        self.coluna.insertWidget(i if i >= 0 else self.coluna.count(), w)
-        while self.coluna.count() - 1 > MAX_BOLHAS:  # o 1.º item é o espaço em cima
-            velho = self.coluna.takeAt(1).widget()
+        self.coluna.insertWidget(i if i >= 0 else self.coluna.count() - 1, w)  # o último é o espaço em baixo
+        while self.coluna.count() - 3 > MAX_BOLHAS:  # o espaço em cima, a saudação e o espaço em baixo
+            velho = self.coluna.takeAt(2).widget()
             if velho is not None:
                 velho.deleteLater()
+        self._centrar_se_vazia()
+
+    def _centrar_se_vazia(self) -> None:
+        """Só com a pergunta à espera: saudação à vista e tudo ao centro; depois, as mensagens descem como num chat."""
+        vazia = self.coluna.count() - 3 <= 1
+        self.boas_vindas.setVisible(vazia)
+        self.coluna.setStretch(self.coluna.count() - 1, 1 if vazia else 0)
 
     def nota(self, texto: str, papel: str = "programa") -> None:
         """Uma mensagem do programa (resultado, aviso, erro) ou da pessoa ("user"), antes da pergunta à espera."""
@@ -533,7 +554,7 @@ class PainelConversa(QWidget):
         if not r.pesquisas:
             lay.addWidget(_bolha("Ficou sem nada para pesquisar. Volte atrás ou recomece.", cor=WARN))
         elif r.demais:
-            lay.addWidget(_bolha(f"São {len(r.pesquisas)} pesquisas e o máximo de uma vez é {MAX_PESQUISAS}: volte "
+            lay.addWidget(_bolha(f"São {len(r.pesquisas)} pesquisas e o máximo de uma vez é {parametros.v().pesquisas_max}: volte "
                                  "atrás e escolha menos opções.", cor=WARN))
         else:
             lay.addWidget(_bolha("Vou pesquisar:\n" + "\n".join(r.pesquisas) + qtd))

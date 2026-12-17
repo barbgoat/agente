@@ -1,6 +1,6 @@
 """As pesquisas na Web (Exa) guardadas e contadas, neste computador: data/exa/cache.json e data/exa/uso.json.
 
-- Uma pesquisa igual (o mesmo texto, os mesmos sites e o mesmo país) feita há menos de CACHE_DIAS não se volta a
+- Uma pesquisa igual (o mesmo texto, os mesmos sites e o mesmo país) feita há menos de exa_cache_dias (regras.toml) não se volta a
   pagar: usam-se os links guardados.
 - Conta-se cada pesquisa feita à Exa, por mês. O contador é deste computador: noutro PC com a mesma chave, o limite
   real é a soma dos dois.
@@ -15,11 +15,11 @@ from pathlib import Path
 from typing import Callable
 
 from ..dominio.modelos import LinkWeb
+from ..dominio import parametros
 from .config import DATA_DIR
 from .ficheiros import gravar, ler
 
 PASTA = DATA_DIR / "exa"
-CACHE_DIAS = 7
 MAX_GUARDADAS = 500  # pesquisas guardadas no máximo (saem as mais antigas)
 
 
@@ -54,7 +54,7 @@ class UsoExa:
             pass  # sem disco, a pesquisa continua; só não fica guardada
 
     def _valida(self, entrada, agora: float) -> bool:
-        return isinstance(entrada, dict) and agora - _num(entrada.get("em")) <= CACHE_DIAS * 86400
+        return isinstance(entrada, dict) and agora - _num(entrada.get("em")) <= parametros.v().exa_cache_dias * 86400
 
     # ------------------------------------------------------------------ pesquisas guardadas
     def guardada(self, chave: str) -> list[LinkWeb] | None:

@@ -3,6 +3,8 @@
 ## Correções (regra fixa)
 
 - Corrigir sempre a regra geral, nunca um produto. Um teste por regra nova. Cada caso novo entra na avaliação.
+- As regras de pesquisa estão no `REGRAS.md` e os números no `regras.toml`. Uma regra nova ou mudada entra no
+  `REGRAS.md` na mesma mudança, e o teste dela cita o número ("(regra 3.2)").
 
 ## Testes (regra fixa)
 

@@ -1,5 +1,5 @@
 """Pausa do motor: depois de ele desistir por sobrecarga (dois erros 503 seguidos, ou sem resposta a tempo), as
-pesquisas e as perguntas seguintes não o tentam durante PAUSA_S, para não esperarem por ele. "Tentar agora" acaba a
+pesquisas e as perguntas seguintes não o tentam durante motor_pausa_minutos (regras.toml), para não esperarem por ele. "Tentar agora" acaba a
 pausa. Uma só, partilhada por todas as pesquisas e pela conversa do programa.
 """
 from __future__ import annotations
@@ -8,7 +8,8 @@ import threading
 import time
 from typing import Callable
 
-PAUSA_S = 300.0
+from ..dominio import parametros
+
 AVISO = "Motor sobrecarregado; resultados sem motor."
 
 
@@ -18,9 +19,10 @@ class PausaDoMotor:
         self._ate = 0.0
         self._lock = threading.Lock()
 
-    def pausar(self, segundos: float = PAUSA_S) -> None:
+    def pausar(self, segundos: float | None = None) -> None:
         with self._lock:
-            self._ate = max(self._ate, self._relogio() + segundos)
+            self._ate = max(self._ate, self._relogio() + (segundos if segundos is not None
+                                                               else parametros.v().motor_pausa_minutos * 60))
 
     def retomar(self) -> None:
         """"Tentar agora": a próxima pesquisa volta a usar o motor."""

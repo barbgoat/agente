@@ -38,7 +38,6 @@ VERSAO_TERMOS = "4"  # muda quando a forma de partir os nomes em termos muda: ob
 CONFERIR = 120       # quantos dos melhores produtos se comparam característica a característica
 MAX_VOLTAS = 4       # novas comparações quando outros sobem para esses lugares
 PENAL_DIFERENTE = 0.5  # o nome diz que é outra peça (outra curva, outra cor, um acessório...)
-PENAL_PODE_SERVIR = 0.9  # diferente, mas pode servir (fonte com a tensão certa e mais corrente): à frente das outras
 OPCOES_A_VER = 20000  # produtos com as palavras do pedido que se comparam, no máximo, para dar todas as opções
 
 # estado de cada produto no índice
@@ -321,8 +320,9 @@ class Catalogo:
                     continue
                 c = comparar(texto, x["nome"], marca=x["marca"] or None, marcas=self.marcas())
                 if c.diferentes:
-                    x["score"] = round(x["score"] * (PENAL_PODE_SERVIR if c.pode_servir else PENAL_DIFERENTE), 3)
-                x["_falta"] = len(c.em_falta)  # empate: primeiro o que confirma mais do pedido (E27 e 10 W, não só 10 W)
+                    x["score"] = round(x["score"] * PENAL_DIFERENTE, 3)
+                # empate: primeiro o que confirma mais do pedido (E27 e 10 W, não só 10 W), depois o que muda menos (5.3)
+                x["_falta"] = len(c.em_falta) + len(c.muda) / 10
             out.sort(key=ordem)
         for x in out:
             x.pop("_b")

@@ -14,6 +14,7 @@ from dataclasses import dataclass
 from functools import lru_cache
 
 from .medidas import _distancia, _NUM as _NUMEROS, _tem, _variantes, chave_marca, marca_reconhecida, MARCAS_COMUNS, simplify_query, tokens
+from . import parametros
 from .texto import code_norm, gamas_no_pedido, sem_acentos
 from .tipos import SUBTIPOS, TIPOS
 
@@ -54,7 +55,7 @@ _E_CABO = re.compile(r"\bcabos?\b|\bfios?\b|\bcondutor|\bmangueira|\bh0[357]|\b(
 _PROTECAO = re.compile(rf"{_ANTES}([1-4])\s?x\s?(\d+)\s?a\b")           # "3x16A" = 3P 16A
 _LADOS = re.compile(rf"(?<![\d.,])(\d+(?:[.,]\d+)?(?:\s?x\s?\d+(?:[.,]\d+)?)+)(?:\s?(?:mm2|mm|cm))?{_FIM_N}")
 _CURVA = re.compile(r"\b(?:curva|classe|cl|caracteristica)\s?:?\s?-?([bcdkz])\b")
-_CURVA_CALIBRE = re.compile(r"\b([bcdkz])\s?([1-9]\d{0,2})\s?a?\b")      # "C16" = curva C, 16 A
+_CURVA_CALIBRE = re.compile(r"\b([bcdkz])\s?([1-9]\d{0,2})(?!\s?(?:-|\.\.)\s?\d)\s?a?\b")      # "C16" = curva C, 16 A
 _CALIBRE_CURVA = re.compile(r"(\d\s?a)\s([bcdkz])\b")                  # "16A C"
 _TIPO = re.compile(r"\b(?:tipo|classe|cl)\s?-?(ac|asi|a|b|f|hi|si|s|g|[123])\b")
 _TIPO_SOLTO = re.compile(r"(\d\s?ma)\s(ac|a|f|b)\b")                   # "30mA AC"
@@ -103,9 +104,12 @@ _UN_CHAVE = {"A": "A", "mA": "mA", "kA": "kA", "Icu": "kA", "Icn": "kA", "Inc": 
 _ROTULO_CHAVE = {"Icu": "Icu", "Icn": "Icn", "Inc": "Inc", "Imax": "Imax", "Iimp": "Iimp", "In descarga": "In", "Ui": "Ui",
                  "Uimp": "Uimp"}
 # fonte de alimentação (não um driver, um carregador nem um transformador)
-_FONTE = re.compile(r"\bfontes?\b|\bfont\.?\s?alim|\bpower supply\b|\bpsu\b")
 _TOL = 1e-9       # só o ruído das contas
-_TOL_PSI = 0.02   # psi e bar não têm conversão redonda: "10 bar (145 psi)" nas fichas
+
+
+def _tol_psi() -> float:
+    """psi e bar não têm conversão redonda ("10 bar (145 psi)" nas fichas): tolerancia_psi_pct (2.9)."""
+    return parametros.v().tolerancia_psi_pct / 100
 
 # o contexto decide a grandeza de um valor sem rótulo
 _DIF_PALAVRA = re.compile(r"\bdif(?!us)|\brccb\b|\brcbo\b|\bvigi|\bi(?:d|\?)n\b")  # sem o "30 mA": a fonte de 500 mA
@@ -131,10 +135,11 @@ _POT = rf"(?:{_N})\s?(?:kw|w|cv|hp)\b"
 _V_E_POTENCIA = re.compile(rf"({_POT})\s*[/,-]?\s*({_N})\s?(kv|v)\b|{_ANTES}({_N})\s?(kv|v)\s*[/,-]?\s*({_POT})")
 _NAO_E_AMPERE = ("A", "mm", "cm", "m", "mm2", "bar", "MPa", "kPa", "psi", "kW")  # "1 a 3 kW" é uma gama
 
+_MAXIMO = r"(?:ate|max(?:imo|ima|\.)?|maximum|up\s+to)"  # "até 2 m", "máx. 16 bar"
 # sensores e aparelhos com saída: em português e em inglês, como as lojas e os fabricantes escrevem
 _ALCANCE = re.compile(rf"\b(?:alcance|distancia\s+de\s+detec?c?ao|detec?c?ao|sn|sr|(?:rated\s+|nominal\s+|assured\s+)?"
                       rf"(?:sensing|operating|detection|switching)\s+(?:distance|range))\s*(?:nominal\s*)?"
-                      rf"(?:de\s*|:\s*|=\s*)?({_N})\s?(mm|cm|m)\b")
+                      rf"(?:de\s*|:\s*|=\s*)?(?:({_MAXIMO})\s*)?({_N})\s?(mm|cm|m)\b")
 _CABO_COMPRIDO = re.compile(rf"\b(?:comprimento\s+do\s+cabo|cable\s+length|cabo|cable|kabel)\s*(?:de\s*|com\s*|:\s*|=\s*)?"
                             rf"({_N})\s?(m|cm|mm)\b|{_ANTES}({_N})\s?(m)\s+(?:de\s+)?(?:cabo|cable)\b")
 _FIOS = re.compile(r"(?<![\d.,])([2-5])\s?-?\s?(?:fios|wires?|wired)\b")
@@ -145,6 +150,29 @@ _COM_SAIDA = re.compile(r"\b(?:pnp|npn|sensor|detet|detect|contacto|contact|said
                         r"limit\s+switch|botao|push|interruptor|switch|fios|wires?|indutiv|inductive|capacitiv|"
                         r"fotoe|photoe|reed|pressostato|termostato|flutuador)")
 _NORMALMENTE = re.compile(r"\bnormal(?:mente|ly)[\s-]+(abert|open|fechad|closed)")
+
+# Leituras da versão 3 do REGRAS.md
+SEM_MINIMO = float("-inf")  # "até 165 cm", "pressão máx. 16 bar": só se sabe o máximo (3.10, 3.12)
+_COR_DA_LUZ = re.compile(r"(?<![\w.,])([1-9]\d{3,4}|[1-9]\.\d{3})\s?k\b")  # "6500K", "6.500 K": a cor da luz (3.2)
+# a altura (3.2, 3.10): "altura 1,5 m", "tripé de 1,5m de altura", "tripé regulável de 0,9 a 1,6 m", "tripé até 165 cm".
+# A medida a seguir a "tripé" é a altura dele
+_ALTURA = re.compile(
+    rf"\b(?:altura|height|tripes?)\b(?:\s+(?!de\b|ate\b|max)[a-z]+){{0,2}}\s*(?:de\s+|:\s*)?(?:({_MAXIMO})\s*:?\s*)?({_N})\s*"
+    rf"(?:(-|\.\.+|a|ate)\s*({_N})\s*)?(mm|cm|m)\b(?:\s+de\s+altura\b)?"
+    rf"|{_ANTES}(?:({_MAXIMO})\s*)?({_N})\s*(?:(-|\.\.+|a|ate)\s*({_N})\s*)?(mm|cm|m)\s+de\s+altura\b")
+# a temperatura (3.12): "70 °C", "-20 a +70 °C", "temperatura máx. 80 ºC" (_preparar escreve o "°C" como "grauc")
+_TEMPERATURA = re.compile(rf"(?:({_MAXIMO})\s*:?\s*)?([-+]?\s?(?:{_N}))\s*(?:(\.\.+|a|ate|~|-|/)\s*([-+]?\s?(?:{_N}))\s*)?grauc\b")
+# opções em modelos diferentes (3.13): "disponível em 24 V ou 230 V", "disponível em 24, 48 e 230 V"
+_UN_MODELO = r"(?:v|vac|vdc|a|ma|w|kw|va|kva|hz|bar|mm|cm|m)"
+_DISPONIVEL = re.compile(rf"\bdisponive(?:l|is)\s+(?:em|nas?\s+versoes?(?:\s+de)?)\s+"
+                         rf"((?:{_N})\s*(?:{_UN_MODELO})?(?:\s*(?:,|\be\b|\bou\b|/)\s*(?:{_N})\s*(?:{_UN_MODELO})?)*)\b")
+_OU_MODELOS = re.compile(rf"{_ANTES}({_N})\s*({_UN_MODELO})?\s+ou\s+({_N})\s*({_UN_MODELO})\b")
+# "até 2 m", "máx. 10 A": um valor de que só se sabe o máximo (não depois de outro número: "de 0,9 até 1,6 m")
+_ATE = re.compile(rf"(?<!\d\s)(?<![\d.,])\b{_MAXIMO}\s*:?\s*(?:de\s+)?({_N})\s*"
+                  rf"({'|'.join(sorted(_UNIDADES, key=len, reverse=True))})\b")
+# "/" só diz opções do mesmo produto na tensão, AC/DC, PNP/NPN, NO/NC e frequência (3.13): noutras grandezas, dois
+# valores com "/" ficam por confirmar
+_OPCOES_COM_BARRA = ("V", "_V", "Hz")
 
 
 def _n(x: float, arred: bool = False) -> str:
@@ -157,6 +185,7 @@ def _n(x: float, arred: bool = False) -> str:
 def _preparar(texto: str) -> str:
     texto = re.sub(r"[ØøΦ⌀]\s?", " diametro ", texto or "")  # sem_acentos apagava o símbolo
     texto = re.sub(r"[Δ∆]", "d", texto)  # "IΔn": sem isto ficava "In", a corrente nominal
+    texto = re.sub(r"\s*[°º]\s*([CcFf])\b", r" grau\1 ", texto)  # "70 °C": sem_acentos apagava o "°"
     return " " + re.sub(r"(?<=[a-z])\.(?=\d)", ". ", sem_acentos(texto)) + " "  # "D.20 mm"
 
 
@@ -198,31 +227,99 @@ class Comparacao:
     """Vazia quando o produto tem tudo o que o pedido exige."""
     diferentes: tuple[str, ...] = ()  # "curva D em vez de curva C": o pedido diz uma coisa e o produto diz outra
     em_falta: tuple[str, ...] = ()    # "30 mA": o pedido diz, e do produto não se sabe
-    # uma linha por medida pedida: (medida, pedido, encontrado, estado), estado CONFERE, NAO_CONFERE ou POR_CONFIRMAR
+    # uma linha por característica pedida: (característica, pedido, encontrado, estado), estado CONFERE, MUDA,
+    # NAO_CONFERE ou POR_CONFIRMAR (3.1)
     medidas: tuple[tuple[str, str, str, str], ...] = ()
-    # numa fonte de alimentação com a tensão certa, a corrente ou a potência acima da pedida: continua diferente, mas
-    # pode servir ("corrente superior ao pedido, pode servir"). Vazio nos outros casos e em qualquer outro material.
-    pode_servir: str = ""
     # num contactor, o pedido não diz AC nem DC e o produto diz ("Bobina 24 V AC; o pedido não indica AC ou DC"). Só
     # informa: não muda a confiança
     nota: str = ""
-
-    # o que falta do pedido inicial (o que a pessoa escreveu): pesa mais do que o que falta das respostas às perguntas
-    obrigatorias: tuple[str, ...] = ()
+    # as flexíveis que mudam dentro do limite (3.1): "6500 K em vez de 6000 K"
+    muda: tuple[str, ...] = ()
+    # as mínimas que conferem por serem superiores (4.10): "10 A, pediu 5 A"; e as dimensões a mais (3.9)
+    acima: tuple[str, ...] = ()
+    # avisos que não mudam o estado: "Merlin Gerin é hoje Schneider Electric", "Atenção: o nome diz 24 V, a página 12 V"
+    avisos: tuple[str, ...] = ()
 
     @property
     def cumpre(self) -> bool:
-        return not self.diferentes and not self.em_falta
+        return not self.diferentes and not self.em_falta and not self.muda
 
 
 # Entre o pedido inicial e as respostas às perguntas ("caixa para raspberry pi 5 · Plástico ABS Com dissipadores"):
-# o pedido inicial é obrigatório; as respostas só afinam (ordenam e ficam por confirmar).
+# as respostas contam como o resto do texto (2.14); o pedido inicial é o que a avaliação testa (10.3)
 SEP_AFINAR = " · "
 
 
 def pedido_inicial(pedido: str) -> str:
-    """O que a pessoa escreveu, sem as respostas às perguntas."""
+    """O que a pessoa escreveu, sem as respostas às perguntas (para a avaliação)."""
     return (pedido or "").split(SEP_AFINAR.strip())[0].strip()
+
+
+def _ler_v3(c: dict, tirar, chave, por) -> None:
+    """As leituras da versão 3 do REGRAS.md, dentro de _ler: cor da luz, altura, temperatura, modelos diferentes ("ou",
+    "disponível em") e valores de que só se sabe o máximo ("até 2 m")."""
+    def cor_da_luz(m: re.Match) -> None:
+        k = _num(m[1])
+        if 1000 <= k <= 20000:
+            c["K"].add((k, k))
+        else:
+            return False
+    tirar(_COR_DA_LUZ, cor_da_luz)
+
+    def altura(m: re.Match) -> None:
+        g = m.groups()
+        mx, a, sep, b, un = g[0:5] if g[1] else g[5:10]
+        f = _PARA_MM[un]
+        if b is not None:
+            c["altura"].add((_num(a) * f, _num(b) * f))
+            c["_regulavel"].add(("altura", (_num(a) * f, _num(b) * f)))
+        elif mx:
+            c["altura"].add((SEM_MINIMO, _num(a) * f))
+            c["_ate"].add(("altura", (SEM_MINIMO, _num(a) * f)))
+        else:
+            c["altura"].add((_num(a) * f,) * 2)
+    tirar(_ALTURA, altura)
+
+    def temperatura(m: re.Match) -> None:
+        a = _num(m[2].replace(" ", "").lstrip("+"))
+        if m[4] is not None:
+            b = _num(m[4].replace(" ", "").lstrip("+"))
+            if m[3] == "/":
+                c["_barra"].add(("°C", (a, a), (b, b), f"{_n(a)}/{_n(b)} °C"))
+            else:
+                c["°C"].add((min(a, b), max(a, b)))
+                c["_funcionamento"].add(("°C", (min(a, b), max(a, b))))
+        elif m[1]:
+            c["°C"].add((SEM_MINIMO, a))
+            c["_ate"].add(("°C", (SEM_MINIMO, a)))
+        else:
+            c["°C"].add((a, a))
+    tirar(_TEMPERATURA, temperatura)
+
+    def modelos(numeros: list[tuple[str, str | None]]) -> None:
+        un = None
+        for _, u in reversed(numeros):  # "24, 48 e 230 V": a unidade do último vale para todos
+            un = u or un
+            if un is None:
+                return
+        un = _UNIDADES.get(un.removesuffix("ac").removesuffix("dc") if un in ("vac", "vdc") else un)
+        if un is None:
+            return
+        tipo, f = chave(un)
+        for n, _ in numeros:
+            c["_modelos"].add((tipo, (_num(n) * f,) * 2))
+    tirar(_DISPONIVEL, lambda m: modelos(re.findall(rf"({_N})\s*({_UN_MODELO})?", m[1])))
+    tirar(_OU_MODELOS, lambda m: modelos([(m[1], m[2]), (m[3], m[4])]))
+
+    def ate(m: re.Match):
+        un = _UNIDADES[m[2]]
+        if un not in _FAMILIA and un not in ("mm", "cm", "m"):
+            return False
+        tipo, f = chave(un)
+        v = (SEM_MINIMO, _num(m[1]) * f)
+        por(tipo, v, un, f"até {_n(_num(m[1]))} {un}")
+        c["_ate"].add((tipo, v))
+    tirar(_ATE, ate)
 
 
 def _num(s: str) -> float:
@@ -266,6 +363,8 @@ def _ler(texto: str, ctx: frozenset = frozenset(), pedido: bool = False) -> dict
             por(tipo, (a * f, a * f), un, f"{_n(a)} {un}")
         elif sep != "/" and a < b:
             por(tipo, (a * f, b * f), un, f"{_n(a)}-{_n(b)} {un}")
+        elif sep == "/" and tipo not in _OPCOES_COM_BARRA:  # "16/20 A": não se sabe se são opções (3.13)
+            c["_barra"].add((tipo, (a * f, a * f), (b * f, b * f), f"{_n(a)}/{_n(b)} {un}"))
         else:
             por(tipo, (a * f, a * f), un, f"{_n(a)} {un}")
             por(tipo, (b * f, b * f), un, f"{_n(b)} {un}")
@@ -291,9 +390,12 @@ def _ler(texto: str, ctx: frozenset = frozenset(), pedido: bool = False) -> dict
     tirar(_FIOS, lambda m: c["fios"].add(m[1]))
     tirar(re.compile(r"\b(single|1|three|3)[\s-]?phase\b"),
           lambda m: c["fases"].add("monofásico" if m[1] in ("single", "1") else "trifásico"))
-    tirar(_ALCANCE, lambda m: c["alcance"].add((_num(m[1]) * _PARA_MM[m[2]],) * 2))
+    tirar(_ALCANCE, lambda m: c["alcance"].add((_num(m[2]) * _PARA_MM[m[3]],) * 2) if not m[1] else (
+        c["alcance"].add((SEM_MINIMO, _num(m[2]) * _PARA_MM[m[3]])),
+        c["_ate"].add(("alcance", (SEM_MINIMO, _num(m[2]) * _PARA_MM[m[3]])))))
     tirar(_CABO_COMPRIDO, lambda m: c["comprimento do cabo"].add(
         (_num(m[1] or m[3]) * _PARA_MM[m[2] or m[4]],) * 2))
+    _ler_v3(c, tirar, chave, por)
 
     def ue(m: re.Match) -> None:
         itens = re.findall(rf"({_N})(?:\s*(kv|v)\b)?", m[1])
@@ -349,6 +451,11 @@ def _ler(texto: str, ctx: frozenset = frozenset(), pedido: bool = False) -> dict
     def pressao(m: re.Match) -> None:
         un = _UNIDADES[m[3]] if m[3] else None
         a, b = _num(m[1]), _num(m[2]) if m[2] else None
+        if b is None and re.search(r"\bmax", m[0]):  # "pressão máxima 16 bar": o máximo suportado (3.12)
+            f = _PARA_BAR[un] if un else 1.0
+            por("bar", (SEM_MINIMO, a * f), un, f"máx. {_n(a)} {un or 'bar'}")
+            c["_ate"].add(("bar", (SEM_MINIMO, a * f)))
+            return
         if un is None:  # sem unidade: bar, como sempre (não se escreve de onde veio)
             c["bar"] |= {(a, a)} if b is None else {(a, b)} if a < b else {(a, a), (b, b)}
             return
@@ -490,9 +597,77 @@ def _lidas_e_resto(texto: str, ctx: frozenset = frozenset()) -> dict[str, set]:
 
 _COM_SOLTOS = ("mm", "mm2", "A", "W", "módulos", "diâmetro", "curso", "comprimento")  # escritas muitas vezes sem unidade
 # um produto que diz "32 mm" também diz o diâmetro 32 (e "4 mm" o alcance, "2 m" o comprimento do cabo)
-_EM_MM = ("diâmetro", "curso", "comprimento", "alcance", "comprimento do cabo")
+_EM_MM = ("diâmetro", "curso", "comprimento", "alcance", "comprimento do cabo", "altura")
 
-CONFERE, NAO_CONFERE, POR_CONFIRMAR = "Confere", "Não confere", "Por confirmar"
+CONFERE, NAO_CONFERE, POR_CONFIRMAR, MUDA = "Confere", "Não confere", "Por confirmar", "Muda"
+
+# Intervalos (3.11): só cobrem o pedido nas tensões de alimentação, nas temperaturas e pressões de funcionamento, nas
+# medidas reguláveis e nas gamas de regulação (relés térmicos, disjuntores-motor). Num disjuntor ou fusível, um intervalo
+# de correntes é uma série de modelos. Os outros intervalos ficam por confirmar.
+_COBREM = ("V", "_V", "°C", "bar", "altura")
+_REGULACAO = re.compile(r"\brele\w*\s+termic|\btermic\w*\s+(?:de\s+)?(?:protec|sobrecarga)|\bdisj\w*[\s-]+(?:de\s)?motor|"
+                        r"\bguarda[\s-]?motor|\bgv[23]|\bregula|\bajust|\bthermal\s+overload|\boverload\s+relay|"
+                        r"\bmotor\s+protection")
+_SERIE_DE_CALIBRES = re.compile(r"\bdisj|\bmcb\b|\bcircuit\s+breaker|\bfusiv|\bfuse")
+# "máx." é mínima (3.12) só nestas grandezas sem rótulo próprio: a pressão e a temperatura (o isolamento tem rótulo, Ui;
+# a corrente máxima de contacto não se distingue da corrente: fica por confirmar)
+_MINIMA_COM_MAXIMO = ("bar", "°C")
+_DESIGNACOES = ("IP", "IK", "lados")  # tuplos que não são intervalos
+
+
+def _e_par(v) -> bool:
+    return isinstance(v, tuple) and len(v) == 2 and all(isinstance(x, float) for x in v)
+
+
+def _separar(c: dict, regulacao: bool, serie: bool) -> tuple[dict, dict]:
+    """Tira das características de um texto os valores que não confirmam um pedido sozinhos e devolve-os à parte, por
+    grandeza, com o porquê: "ate" (só se sabe o máximo, 3.10 e 3.12), "serie" (um intervalo de calibres num disjuntor,
+    3.11), "intervalo" (um intervalo que não cobre, 3.11), "modelo" (modelos diferentes, 3.13) e "barra" (dois valores
+    com "/" que podem não ser opções, 3.13)."""
+    if not c:
+        return c, {}
+    out = defaultdict(set, {k: set(v) for k, v in c.items()})
+    esp: dict[str, list] = defaultdict(list)
+    for tipo, vals in c.items():
+        if (tipo.startswith("_") and tipo != "_V") or tipo in _DESIGNACOES:
+            continue
+        for v in vals:
+            if not _e_par(v) or v[0] == v[1]:
+                continue
+            if v[0] == SEM_MINIMO:
+                if tipo in _MINIMA_COM_MAXIMO:
+                    continue
+                kind = "ate"
+            elif tipo in _COBREM or (tipo == "A" and regulacao):
+                continue
+            else:
+                kind = "serie" if tipo == "A" and serie else "intervalo"
+            out[tipo].discard(v)
+            esp[tipo].append((kind, v, ""))
+    modelos: dict[str, list] = defaultdict(list)
+    for tipo, v in c.get("_modelos", ()):
+        modelos[tipo].append(v)
+    for tipo, vs in modelos.items():
+        txt = " ou ".join(_escrever(tipo, v) for v in sorted(vs))
+        esp[tipo] += [("modelo", v, txt) for v in vs]
+    for tipo, a, b, txt in c.get("_barra", ()):
+        esp[tipo] += [("barra", a, txt), ("barra", b, txt)]
+    return out, esp
+
+
+def _especiais(tipo: str, esp: dict, dif: bool) -> list:
+    chaves = (*_chaves(tipo, dif), "_" + tipo, *(("mm",) if tipo in _EM_MM else ()))
+    return [e for k in chaves for e in esp.get(k, ())]
+
+
+def _distancia_a(q: tuple, v: tuple) -> float:
+    """Quanto falta a v (um valor ou um intervalo) para chegar a q."""
+    return max(v[0] - q[0], q[1] - v[1], 0.0)
+
+
+def _no_limite(q: tuple, v: tuple, limite: float, pct: bool) -> bool:
+    """Uma flexível: v está dentro do limite de q (3.2)?"""
+    return _distancia_a(q, v) <= (abs(q[1]) * limite / 100 if pct else limite) + 1e-9
 _NOMES = {"A": "corrente", "V": "tensão", "mA": "sensibilidade", "kA": "poder de corte", "mm": "medida", "mm2": "secção",
           "bar": "pressão", "W": "potência", "kW": "potência", "kVA": "potência", "VA": "potência", "corrente": "AC/DC",
           "lados": "dimensões", "condutores": "condutores", "polos": "polos", "curva": "curva", "tipo": "tipo",
@@ -504,7 +679,7 @@ _NOMES = {"A": "corrente", "V": "tensão", "mA": "sensibilidade", "kA": "poder d
           "Uimp": "tensão de impulso", "Imax": "corrente máxima de descarga", "Iimp": "corrente de impulso",
           "In descarga": "corrente nominal de descarga", "descarga": "corrente de descarga", "sinal": "sinal",
           "contacto": "contacto (NO/NC)", "fios": "fios", "alcance": "alcance", "comprimento do cabo": "comprimento do cabo",
-          "gama": "gama"}
+          "gama": "gama", "K": "cor da luz", "altura": "altura", "°C": "temperatura"}
 # Por confirmar: o que o produto diz de parecido, para se ver porque não se compara (só Icn quando se pede Icu...)
 _RELACIONADOS = {"kA": ("Inc",), "Icu": ("Icn", "kA"), "Icn": ("Icu", "kA"), "descarga": ("Imax", "Iimp", "In descarga", "descarga"),
                  "Imax": ("Iimp", "In descarga", "descarga"), "Iimp": ("Imax", "In descarga", "descarga"),
@@ -541,8 +716,8 @@ def _cumpre(tipo: str, quer, tem: dict[str, set], tol: float = _TOL, dif: bool =
         return any(_dentro(quer, v, tol) for v in valores)
     if tipo == "lados":  # "100x100" numa caixa de 100x100x50
         return any(not _sobra(quer, v) for v in valores)
-    if tipo == "IP":  # uma proteção maior também serve
-        return any(v[0] >= quer[0] and v[1] >= quer[1] for v in valores)
+    if tipo in ("IP", "IK"):  # uma proteção maior também serve (mínima, 3.2)
+        return any(len(v) == len(quer) and all(a >= b for a, b in zip(v, quer)) for v in valores)
     if tipo == "cabo":
         return any(v.startswith(quer) for v in valores)  # "XV" também é "XV-U"
     if tipo == "condutores":  # quem pede "3x2,5" costuma aceitar "3G2,5" (um dos condutores é o de terra); ao contrário não
@@ -565,6 +740,9 @@ def _sobra(quer: tuple, tem: tuple) -> list:
 def _escrever(tipo: str, v, un: str | None = None) -> str:
     """un: a unidade em que se mostra (a do pedido); por omissão, a da grandeza."""
     n = _n
+    if _e_par(v) and v[0] == SEM_MINIMO:  # "até 1,65 m", "altura até 1,65 m"
+        txt = _escrever(tipo, (v[1], v[1]), un)
+        return f"{tipo} até {txt[len(tipo) + 1:]}" if txt.startswith(tipo + " ") else f"até {txt}"
     if tipo in _UN_CHAVE and isinstance(v, tuple):
         base, arred = _UN_CHAVE[tipo], False
         if un and un != base and _FAMILIA.get(un) == _FAMILIA[base]:
@@ -701,6 +879,7 @@ _SO_ROTULOS = frozenset((
     "series", "familia", "corpo", "material", "tamanho", "medida", "medidas", "alimentacao", "tipo", "modelo",
     "referencia", "codigo", "marca", "fabricante", "unidade", "unidades", "peca", "pecas", "novo", "nova", "original",
     "rosca", "diametro", "curso", "comprimento", "pressao", "alcance", "cabo", "cable", "fios", "contacto", "contactos",
+    "altura", "height",  # a altura lê-se (3.10): o rótulo não é outra característica
     "polos", "polo", "vias", "modulos", "potencia", "frequencia", "ligacao", "montagem", "standard", "normal", "igual",
     "equivalente", "semelhante", "compativel", "urgente", "quantidade", "metro", "metros", "para", "como", "pack",
     "conjunto", "trabalho", "maxima", "maximo", "minima", "minimo", "aprox", "cerca", "outro", "outra", "mesmo", "mesma",
@@ -714,9 +893,45 @@ _SEM_VALOR_TECNICO = frozenset((
     "obrigada", "orcamento", "orcamentar", "cotacao", "proposta", "encomenda", "encomendar", "comprar", "entregar",
     "entrega", "enviar", "envio", "hoje", "amanha", "semana", "prazo", "cliente", "clientes", "obra", "obras", "stock",
     "disponivel", "disponibilidade", "possivel", "rapidamente", "asap", "please", "urgent"))
-# o destino ("para o quadro elétrico", "para a máquina de embalar"): para que é, não como é. Só com o artigo: em "racor
-# para tubo 8 mm" o tubo diz como é o racor
-_DESTINO = re.compile(r"\bpara\s+(?:o|a|os|as|um|uma)\s+[^,;.()]*")
+# "para" seguido de um lugar ou de um uso ("para o quadro elétrico", "para uso exterior") não conta; seguido de um
+# produto, modelo ou série ("caixa para Raspberry Pi 5", "racor para tubo 8 mm") é "compatível com" (2.5)
+_PARA_FRASE = re.compile(r"\b(?:para|p/)\s*((?:(?:o|a|os|as|um|uma)\s+)?[^,;.()]*)")
+_ARTIGOS = frozenset(("o", "a", "os", "as", "um", "uma", "de", "do", "da", "dos", "das"))
+
+
+def _frases_para(t: str, marcas: Collection[str]) -> list[tuple[list[str], bool]]:
+    """As frases depois de "para" num texto sem acentos: (palavras, é um produto?). Um lugar ou um uso da lista do
+    regras.toml nunca é um produto; fora dela, é um produto o que tiver um tipo de material, uma marca ou um modelo com
+    algarismos."""
+    lugares = set(parametros.atual().lugares_e_usos)
+    out = []
+    for m in _PARA_FRASE.finditer(t):
+        palavras = [w for w in re.findall(r"[a-z0-9]+", m[1]) if w not in _ARTIGOS]
+        if not palavras:
+            continue
+        lugar = palavras[0] in lugares or " ".join(palavras[:2]) in lugares or " ".join(palavras[:3]) in lugares
+        produto = not lugar and bool(re.search(r"\d", m[1]) or any(marca_reconhecida(w, marcas) for w in palavras)
+                                     or any(tipo.pedido.search(m[1]) for tipo in TIPOS))
+        out.append((palavras, produto))
+    return out
+
+
+def _compativel_com(pedido: str, marcas: Collection[str] = MARCAS_COMUNS) -> set[str]:
+    """As palavras do pedido que dizem com que produto tem de ser compatível ("raspberry" em "caixa para Raspberry Pi
+    5")."""
+    t = " ".join(sem_acentos(pedido).lower().split())
+    return {w for palavras, produto in _frases_para(t, marcas) if produto for w in palavras}
+
+
+_NEGADO_DEPOIS = r"(?:vendid[oa]s?\s+a\s+parte|nao\s+(?:esta\s+|estao\s+)?incluid|not\s+included|sold\s+separately)"
+
+
+def _negado(palavra: str, texto: str) -> bool:
+    """O produto diz que não traz a palavra: "sem tripé", "tripé vendido à parte", "tripod not included" (3.14)."""
+    raiz = re.escape(palavra[:max(4, len(palavra) - 2)])
+    t = " ".join(sem_acentos(texto).lower().split())
+    return bool(re.search(rf"\b(?:sem|without|excl\w*)\s+(?:(?:o|a|os|as)\s+)?{raiz}\w*|\b{raiz}\w*\s+(?:\w+\s+)?"
+                          rf"{_NEGADO_DEPOIS}", t))
 # o que o glossário das pesquisas em inglês (descoberta_web) não traz
 _EM_INGLES = {"niquelado": "nickel", "rasante": "flush", "blindado": "shielded", "duplo": "double", "simples": "single",
               "efeito": "acting", "estanque": "waterproof", "roscado": "threaded", "magnetico": "magnetic",
@@ -728,7 +943,7 @@ def _por_reconhecer(pedido: str, ctx: frozenset, marcas: Collection[str]) -> lis
     Ficam de fora o tipo do material ("eletroválvula", "sensor indutivo"), o que se pede, as marcas, as gamas e a palavra
     antes delas, as cores, a montagem, AC/DC e os rótulos (_SO_ROTULOS): essas já se comparam noutro sítio. E as que
     não têm valor técnico: as do pedido em si ("preciso", "urgente": _SEM_VALOR_TECNICO) e o destino ("para o
-    quadro")."""
+    quadro", 2.5)."""
     resto = _lidas_e_resto(pedido, ctx).get("_resto")
     if not resto:
         return []
@@ -739,8 +954,9 @@ def _por_reconhecer(pedido: str, ctx: frozenset, marcas: Collection[str]) -> lis
     for m in re.finditer(r"[a-z]+", t):  # a palavra inteira: o padrão do tipo pode ler só o início ("indutiv")
         if any(a < m.end() and m.start() < b for a, b in espacos):
             fora.add(m[0])
-    for m in _DESTINO.finditer(t):  # o destino: "para o quadro elétrico da obra"
-        fora.update(re.findall(r"[a-z]+", m[0]))
+    for palavras, produto in _frases_para(t, marcas):  # o destino: "para o quadro elétrico da obra"
+        if not produto:
+            fora.update(palavras)
     for g in gamas_no_pedido(pedido):
         if m := re.search(rf"([a-z]+)\s+{re.escape(sem_acentos(g))}\b", t):
             fora.add(m[1])  # "SITOP PSU100S": a família da gama
@@ -780,7 +996,6 @@ def _tem_palavra(palavra: str, tem: set[str], texto: str = "") -> bool:
 
 
 # ---------------------------------------------------------------- palavras que não se reconhecem: o que podem ser
-MAX_SUGESTOES = 2   # palavras a corrigir por pedido: mais do que isso cansa
 _UNIDADES_FALADAS = ("amperes", "volts", "watts", "milimetros", "metros", "polos", "bares", "quadrados")
 
 
@@ -819,7 +1034,7 @@ def _parecidas(palavra: str) -> list[str]:
 
 def sugestoes(pedido: str, marcas: Collection[str] = MARCAS_COMUNS) -> list[tuple[str, list[str]]]:
     """As palavras do pedido que nenhuma regra lê e que parecem um erro de escrita de uma palavra conhecida, com o que
-    podem ser: [("Fetso", ["Festo"])]. Como o pedido as escreve. No máximo MAX_SUGESTOES. Um número por extenso já se
+    podem ser: [("Fetso", ["Festo"])]. Como o pedido as escreve. No máximo perguntas_de_escrita (2.6). Um número por extenso já se
     lê ("dezasseis amperes" é 16 A): não se pergunta. O nome do material conta se não for de nenhum tipo conhecido."""
     from .tipos import tipo_do_pedido  # aqui: tipos importa este módulo
     palavras = _por_reconhecer(pedido, frozenset(), marcas)
@@ -831,7 +1046,7 @@ def sugestoes(pedido: str, marcas: Collection[str] = MARCAS_COMUNS) -> list[tupl
         ops = _parecidas(w)
         if ops:
             out.append((_como_no_pedido(w, pedido), ops))
-    return out[:MAX_SUGESTOES]
+    return out[:parametros.v().perguntas_de_escrita]
 
 
 def corrigir(pedido: str, trocas: dict[str, str]) -> str:
@@ -867,7 +1082,7 @@ def o_que_distingue(pedido: str, produtos: list[tuple[str, str | None]]) -> list
 # ---------------------------------------------------------------- versões: "Raspberry Pi 5", "cat 6", "série 3"
 # uma palavra seguida de um número pequeno sem unidade é uma versão; o mesmo nome com outro número é outro modelo
 _VERSAO_PEDIDO = re.compile(r"(?<![\w.,/-])([a-z]{2,})\s?-?(\d{1,2})(?![\d.,/x×]|\s?(?:mm2?|cm|m|v|vac|vdc|a|ma|w|kw|kva|"
-                            r"bar|p|x|vias|polos?|fios|pol|hz|kg|g|l|mts?|metros?|un|unid|pcs|pecas?|%|\"|°)\b)")
+                            r"bar|p|x|vias|polos?|fios|pol|hz|kg|g|l|mts?|metros?|un|unid|pcs|pecas?|%|\"|°|grau[cf]|k)\b)")
 _NAO_SAO_NOMES = frozenset(("de", "do", "da", "dos", "das", "com", "para", "em", "por", "ate", "no", "na", "os", "as",
                             "um", "uma", "ip", "ik", "pg", "ref", "qtd", "x"))
 
@@ -875,7 +1090,8 @@ _NAO_SAO_NOMES = frozenset(("de", "do", "da", "dos", "das", "com", "para", "em",
 def versoes(texto: str) -> dict[str, set[int]]:
     """As versões que um texto pede: {"pi": {5}} em "caixa para raspberry pi 5"."""
     out: dict[str, set[int]] = {}
-    for m in _VERSAO_PEDIDO.finditer(" ".join(sem_acentos(texto or "").lower().split())):
+    texto = re.sub(r"\s*[°º]\s*([CcFf])\b", r" grau\1", texto or "")  # "70 °C": sem_acentos apagava o "°"
+    for m in _VERSAO_PEDIDO.finditer(" ".join(sem_acentos(texto).lower().split())):
         if m[1] not in _NAO_SAO_NOMES and m[1] not in _UNIDADES and not _CLASSE_OU_UNIDADE.fullmatch(m[1]):
             out.setdefault(m[1], set()).add(int(m[2]))
     return out
@@ -895,11 +1111,13 @@ def outra_versao(pedido: str, nome: str) -> str | None:
 
 
 def comparar(pedido: str, produto: str, pagina: str = "", marca: str | None = None,
-             marcas: Collection[str] = MARCAS_COMUNS, pagina_do_produto: bool = False) -> Comparacao:
+             marcas: Collection[str] = MARCAS_COMUNS, pagina_do_produto: bool = False,
+             marca_da_gama: str | None = None) -> Comparacao:
     """produto: o nome e a descrição dele. pagina: mais texto onde se pode confirmar o que o nome não diz (a ficha do
     produto, o pedido com que foi guardado). marca: a do produto, se se souber. marcas: as que se reconhecem no pedido.
     pagina_do_produto: a página é só a zona do próprio produto (sem relacionados nem acessórios): aí também pode
-    contradizer ("Trifásica", "24V DC / 20A"), quando o valor pedido não aparece nela de nenhuma maneira."""
+    contradizer ("Trifásica", "24V DC / 20A"), quando o valor pedido não aparece nela de nenhuma maneira.
+    marca_da_gama: a marca dos produtos que têm no nome a gama pedida (2.3), se se souber."""
     ctx = _contexto(pedido) | _contexto(produto)  # um diferencial, um descarregador, um contactor
     dif = "dif" in ctx
     quer, tem = caracteristicas(pedido, ctx), _ler(produto, ctx)
@@ -908,13 +1126,18 @@ def comparar(pedido: str, produto: str, pagina: str = "", marca: str | None = No
     if contactor and pagina:  # a tensão e o AC/DC da página só na linha da tensão de comando (bobina)
         mais = _so_da_bobina(pagina, ctx, mais, quer.get("corrente") or set())
     diferentes, em_falta, medidas = [], [], []
-    acima: list[bool] = []  # por medida diferente: é uma corrente ou potência acima da pedida?
-    tipos_acima: list[str] = []
+    muda, acima, avisos = [], [], []
+    regras = parametros.atual()
+    material = f"{o_que_se_pede(pedido) or ''} {pedido}"
+    sp = sem_acentos(f"{pedido} {produto}").lower()
+    regulacao = bool(_REGULACAO.search(sp))
+    serie = bool(_SERIE_DE_CALIBRES.search(sp)) and not regulacao
+    tem, esp = _separar(tem, regulacao, serie)
+    mais, esp_pag = _separar(mais, regulacao, serie)
+    vezes = regras.maximo_vezes(material)
 
     def linha(tipo: str, v, encontrado: str, estado: str) -> None:
         medidas.append((nome_da_medida(tipo), _mostrar(tipo, v, quer), encontrado, estado))
-        if estado == NAO_CONFERE and tipo in ("A", "W"):
-            tipos_acima.append(tipo)
 
     def com_psi(c: dict) -> bool:
         return any(e[0] == "bar" and e[2] == "psi" for e in c.get("_escrito", ()))
@@ -922,21 +1145,143 @@ def comparar(pedido: str, produto: str, pagina: str = "", marca: str | None = No
     for tipo, valores in quer.items():
         if tipo.startswith("_"):
             continue
-        tol = _TOL_PSI if tipo == "bar" and (com_psi(quer) or com_psi(tem) or com_psi(mais)) else _TOL
+        nome = nome_da_medida(tipo)
+        regra = regras.tipo(nome, material)
+        tol = _tol_psi() if tipo == "bar" and (com_psi(quer) or com_psi(tem) or com_psi(mais)) else _TOL
         un = next((u for u in (_escrito(quer, tipo, v)[0] for v in valores) if u), None)  # a unidade do pedido
-        faltam = {v for v in valores if not _cumpre(tipo, v, tem, tol, dif)}
+
+        def cumpre(q, c: dict, tipo=tipo, tol=tol) -> bool:
+            if tipo == "A" and regulacao and _e_par(q) and q[0] < q[1]:
+                # pede-se uma gama de regulação ("2,5-4 A"): o produto tem de ter essa gama (3.11)
+                return any(_e_par(v) and abs(v[0] - q[0]) <= 1e-6 and abs(v[1] - q[1]) <= 1e-6
+                           for v in c.get("A", ()))
+            return _cumpre(tipo, q, c, tol, dif)
+
+        def pela_regra(q, outros: list, c: dict, tipo=tipo, regra=regra, nome=nome, un=un) -> tuple[str, str]:
+            """Um valor pedido que o produto diz de outra maneira: confere se for uma mínima superior (até
+            `fonte_max_vezes` vezes nas fontes), muda se for uma flexível dentro do limite; senão não confere. Uma
+            medida sem rótulo nunca dá Não serve (3.8)."""
+            if tipo == "mm":
+                return POR_CONFIRMAR, ""
+            nums = [(k, v) for k, v in outros if _e_par(v) and _e_par(q)]
+            if regra == parametros.MINIMA:
+                sup = [(k, v) for k, v in nums if v[0] >= q[1] - 1e-9 and (vezes is None or v[1] <= q[1] * vezes + 1e-9)]
+                if sup:
+                    k, v = min(sup, key=lambda x: x[1])
+                    return CONFERE, f"{_do_produto(tipo, v, un, c, k)}, pediu {_mostrar(tipo, q, quer)}"
+            elif regra == parametros.FLEXIVEL:
+                limite = regras.limite(nome, material)
+                if limite is None:
+                    return MUDA, ""
+                if any(_no_limite(q, v, limite, regras.limite_em_pct(nome, material)) for _, v in nums):
+                    return MUDA, ""
+            return NAO_CONFERE, ""
+
+        faltam = {v for v in valores if not cumpre(v, tem)}
         for v in sorted(valores - faltam, key=str):
-            linha(tipo, v, _encontrado(tipo, v, un, tem, tol, dif) or _mostrar(tipo, v, quer), CONFERE)
+            encontrado = _encontrado(tipo, v, un, tem, tol, dif) or _mostrar(tipo, v, quer)
+            estado = CONFERE
+            if tipo == "lados":  # 3.9: uma dimensão a mais confere e mostra-se; maior ou igual a uma pedida, por confirmar
+                prod = next((x for x in sorted(tem.get("lados", ())) if not _sobra(v, x)), None)
+                extra = _sobra(prod, v) if prod else []
+                if extra:
+                    encontrado = f"{_escrever('lados', prod)}, pediu {_escrever('lados', v)}"
+                    if max(extra) >= min(v) - 1e-9:
+                        estado = POR_CONFIRMAR
+                        em_falta.append(f"{encontrado} (a medida a mais pode ser uma das pedidas)")
+                    else:
+                        acima.append(encontrado)
+            elif tipo in ("IP", "IK") and v not in tem.get(tipo, set()):
+                prod = max(x for x in tem.get(tipo, ()) if len(x) == len(v) and all(a >= b for a, b in zip(x, v)))
+                encontrado = f"{_escrever(tipo, prod)}, pediu {_escrever(tipo, v)}"
+                acima.append(encontrado)
+            elif (pagina_do_produto and regra == parametros.FIXA and tipo in _UN_CHAVE
+                  and not (contactor and tipo in ("V", "_V"))
+                  and (contra := _contradiz_na_pagina(tipo, {v}, mais, tol, dif))):
+                # 3.7: o nome diz o pedido e a zona do produto diz outro valor
+                pag = " e ".join(_do_produto(tipo, x, un, mais, k) for k, x in contra)
+                estado = POR_CONFIRMAR
+                em_falta.append(f"{_mostrar(tipo, v, quer)} (o nome diz {encontrado}, a página diz {pag})")
+                avisos.append(f"Atenção: o nome diz {encontrado}, a página diz {pag}")
+                encontrado = f"{encontrado} no nome; {pag} na página"
+            linha(tipo, v, encontrado, estado)
         if not faltam:
             continue
+
+        # 3.10 a 3.13: só o máximo, intervalos que não cobrem, séries de calibres, modelos e "/"
+        especiais = _especiais(tipo, esp, dif)
+        for v in sorted(faltam, key=str):
+            if not _e_par(v) or not especiais:
+                continue
+            dentro = [e for e in especiais if _e_par(v) and _dentro(v, e[1], tol)]
+            regulavel_pontual = (tipo == "A" and regulacao and _e_par(v) and v[0] < v[1]
+                                 and any(_e_par(x) and v[0] - 1e-9 <= x[0] and x[1] <= v[1] + 1e-9
+                                         for x in tem.get("A", ())))
+            if regulavel_pontual:  # pediu-se uma gama de regulação e o produto diz um valor dentro dela
+                faltam.discard(v)
+                txt = _juntar(tipo, [x for x in tem.get("A", ()) if v[0] - 1e-9 <= x[0] and x[1] <= v[1] + 1e-9])
+                em_falta.append(f"{_mostrar(tipo, v, quer)} (o produto diz {txt}: confirme a gama de regulação)")
+                linha(tipo, v, f"{txt}: confirme a gama de regulação", POR_CONFIRMAR)
+                continue
+            if dentro:
+                kind, x, txt = dentro[0]
+                txt = txt or _escrever(tipo, x, un)
+                porque = {"ate": "confirme se chega ao pedido", "serie": "escolha o modelo",
+                          "modelo": "escolha o modelo", "barra": "não se sabe se são opções",
+                          "intervalo": "não se sabe se o intervalo cobre o pedido"}[kind]
+                faltam.discard(v)
+                em_falta.append(f"{_mostrar(tipo, v, quer)} ({txt}: {porque})")
+                linha(tipo, v, f"{txt}: {porque}", POR_CONFIRMAR)
+            elif especiais and not tem.get(tipo) and not any(tem.get(k) for k in _chaves(tipo, dif)):
+                # o produto só diz valores destes e o pedido não está entre eles
+                txt = " e ".join(dict.fromkeys(e[2] or _escrever(tipo, e[1], un) for e in especiais))
+                outros_esp = [(tipo, e[1]) for e in especiais if e[0] in ("ate", "intervalo")]
+                estado, _ = pela_regra(v, outros_esp, tem) if outros_esp else (NAO_CONFERE, "")
+                faltam.discard(v)
+                if estado == MUDA:
+                    muda.append(f"{txt} em vez de {_mostrar(tipo, v, quer)}")
+                elif estado == POR_CONFIRMAR:
+                    em_falta.append(f"{_mostrar(tipo, v, quer)} ({txt})")
+                else:
+                    estado = NAO_CONFERE
+                    diferentes.append(f"{txt} em vez de {_mostrar(tipo, v, quer)}")
+                linha(tipo, v, txt, estado)
+        if not faltam:
+            continue
+
         outros = list(dict.fromkeys(  # (uma caixa "100x100" não contradiz "100x100x50": só não diz a altura)
             (k, v) for k in _chaves(tipo, dif) for v in sorted(tem.get(k, ()), key=str)
-            if tipo != "descarga" and not any(_cumpre(tipo, q, {tipo: {v}}, tol) or (tipo == "lados" and not _sobra(v, q))
+            if tipo != "descarga" and not any(cumpre(q, {tipo: {v}}) or (tipo == "lados" and not _sobra(v, q))
                                               for q in valores)))
         txt_outros = " e ".join(_do_produto(tipo, v, un, tem, k) if tipo in _UN_CHAVE else _escrever(tipo, v)
                                 for k, v in outros)
-        na_pagina = {v for v in faltam if _cumpre(tipo, v, mais, tol, dif)}
+        na_pagina = {v for v in faltam if cumpre(v, mais)}
         ue = tem.get("_Ue")
+
+        def pelas_regras(lista: list, txt: str, c: dict, sufixo: str = "") -> None:
+            """Cada valor que falta, contra os valores do produto que dizem outra coisa (lista): confere (mínima
+            superior), muda (flexível no limite), por confirmar (medida sem rótulo) ou não confere."""
+            nao = []
+            for v in sorted(faltam, key=str):
+                if v in na_pagina and sufixo:
+                    linha(tipo, v, _na_pagina(tipo, v, quer, pagina, ctx, tol, dif, False), CONFERE)
+                    continue
+                estado, achado = pela_regra(v, lista, c)
+                if estado == CONFERE:
+                    acima.append(achado + sufixo)
+                    linha(tipo, v, achado + sufixo, CONFERE)
+                elif estado == MUDA:
+                    muda.append(f"{txt} em vez de {_mostrar(tipo, v, quer)}")
+                    linha(tipo, v, txt, MUDA)
+                elif estado == POR_CONFIRMAR:
+                    em_falta.append(f"{_mostrar(tipo, v, quer)} ({txt}: não diz o que mede)")
+                    linha(tipo, v, txt, POR_CONFIRMAR)
+                else:
+                    nao.append(v)
+                    linha(tipo, v, txt, NAO_CONFERE)
+            if nao:
+                diferentes.append(f"{txt} em vez de {_juntar(tipo, nao, quer)}")
+
         if tipo == "V" and outros and ue and not (len(ue) == 1 or any(q[1] > max(x[1] for x in ue) + 1e-9
                                                                         for q in faltam)):
             # várias Ue e o pedido abaixo da máxima: só a única ou a máxima indicada dizem "Não confere"
@@ -944,10 +1289,7 @@ def comparar(pedido: str, produto: str, pagina: str = "", marca: str | None = No
             for v in sorted(faltam, key=str):
                 linha(tipo, v, "Ue " + " e ".join(_do_produto("V", x, un, tem) for x in sorted(ue)), POR_CONFIRMAR)
         elif outros and not (tipo in _A_CONFIRMAR_NA_PAGINA and na_pagina == faltam):
-            diferentes.append(f"{txt_outros} em vez de {_juntar(tipo, faltam, quer)}")
-            acima.append(tipo in ("A", "W") and all(v[0] > q[1] for _, v in outros for q in faltam))
-            for v in sorted(faltam, key=str):
-                linha(tipo, v, txt_outros, NAO_CONFERE)
+            pelas_regras(outros, txt_outros, tem)
         elif outros:  # o nome diz outro valor, mas a página fala do pedido (ex: tensão dos contactos e da bobina)
             em_falta.append(_juntar(tipo, faltam, quer))
             for v in sorted(faltam, key=str):
@@ -956,22 +1298,26 @@ def comparar(pedido: str, produto: str, pagina: str = "", marca: str | None = No
             # o nome não diz, e a página do próprio produto diz outro valor (e nunca o pedido)
             txt = " e ".join(_do_produto(tipo, v, un, mais, k) if tipo in _UN_CHAVE else _escrever(tipo, v)
                              for k, v in contra) + " (na página)"
-            nao = faltam - na_pagina
-            diferentes.append(f"{txt} em vez de {_juntar(tipo, nao, quer)}")
-            acima.append(tipo in ("A", "W") and all(v[0] > q[1] for _, v in contra for q in nao))
+            pelas_regras(contra, txt, mais, " (na página)")
+        else:
+            parecido = _relacionados(tipo, un, tem)
+            ainda = []
             for v in sorted(faltam, key=str):
                 if v in na_pagina:
-                    linha(tipo, v, _na_pagina(tipo, v, quer, pagina, ctx, tol, dif, False), CONFERE)
-                else:
-                    linha(tipo, v, txt, NAO_CONFERE)
-        else:
-            if faltam - na_pagina:
-                em_falta.append(_juntar(tipo, faltam - na_pagina, quer))
-            parecido = _relacionados(tipo, un, tem)
-            for v in sorted(faltam, key=str):
-                linha(tipo, v, _na_pagina(tipo, v, quer, pagina, ctx, tol, dif, contactor and tipo in ("V", "corrente"))
-                      if v in na_pagina else parecido,
-                      CONFERE if v in na_pagina else POR_CONFIRMAR)
+                    linha(tipo, v, _na_pagina(tipo, v, quer, pagina, ctx, tol, dif,
+                                              contactor and tipo in ("V", "corrente")), CONFERE)
+                    continue
+                if regra == parametros.MINIMA and _e_par(v):  # uma mínima superior na página também confere
+                    na_pag = [(k, x) for k in _chaves(tipo, dif) for x in sorted(mais.get(k, ()), key=str)]
+                    estado, achado = pela_regra(v, na_pag, mais)
+                    if estado == CONFERE:
+                        acima.append(achado + " (na página)")
+                        linha(tipo, v, achado + " (na página)", CONFERE)
+                        continue
+                ainda.append(v)
+                linha(tipo, v, parecido, POR_CONFIRMAR)
+            if ainda:
+                em_falta.append(_juntar(tipo, ainda, quer))
 
     # números sem unidade: não se sabe o que são, mas nunca se ignoram
     numeros = _numeros(tem) | _numeros(mais)
@@ -986,15 +1332,38 @@ def comparar(pedido: str, produto: str, pagina: str = "", marca: str | None = No
     if sem_numero:
         em_falta.append(" e ".join(sem_numero))
 
-    pedidas = marcas_em(pedido, marcas)
+    # 3.20 e 3.22: os nomes antigos de uma marca e a Telemecanique
+    antigas = {chave_marca(k): (k.title(), v) for k, v in regras.marcas_antigas.items()}  # "merlin": ("Merlin Gerin", ..)
+    o_que = sem_acentos(o_que_se_pede(pedido) or pedido).lower()
+    comando = any(re.search(rf"\b{re.escape(w)}", o_que) for w in regras.telemecanique_comando)
+    sensor = not comando and any(re.search(rf"\b{re.escape(w)}", o_que) for w in regras.telemecanique_sensores)
+
+    def hoje(m: str) -> str:
+        m = chave_marca(antigas[m][1]) if m in antigas else m
+        return "schneider" if comando and m == "telemecanique" else m
+
+    pedidas = marcas_em(pedido, {*marcas, *antigas})
     if pedidas:
-        pedida = " ".join(pedidas).title()
-        desta = {chave_marca(marca)} if marca else set(marcas_em(produto, marcas))
-        if desta and not any(m in desta or (marca and m in tokens(marca)) for m in pedidas):
-            outra_marca = marca or " ".join(sorted(desta)).title()
+        pedida = " ".join(antigas[m][0] if m in antigas else m for m in pedidas).title()
+        desta = {chave_marca(marca)} if marca else set(marcas_em(produto, {*marcas, *antigas}))
+        outra_marca = marca or " ".join(antigas[m][0] if m in antigas else m for m in sorted(desta)).title()
+        if desta and any(m in desta or (marca and m in tokens(marca)) for m in pedidas):
+            medidas.append(("marca", pedida, marca or pedida, CONFERE))
+        elif desta and any(hoje(m) in {hoje(d) for d in desta} for m in pedidas):
+            medidas.append(("marca", pedida, outra_marca, CONFERE))
+            for m in (*pedidas, *desta):
+                if m in antigas:
+                    avisos.append(f"{antigas[m][0]} é hoje {antigas[m][1]}")
+            if comando and "telemecanique" in {*pedidas, *desta}:
+                avisos.append("Telemecanique é Schneider Electric nos aparelhos de comando")
+        elif sensor and {hoje(m) for m in (*pedidas, *desta)} == {"telemecanique", "schneider"}:
+            # num sensor, a loja pode listar Telemecanique Sensors como Schneider Electric, ou ao contrário
+            em_falta.append(f"marca {pedida} (listado como {outra_marca}; nos sensores a marca é Telemecanique Sensors)")
+            medidas.append(("marca", pedida, outra_marca, POR_CONFIRMAR))
+        elif desta:
             diferentes.append(f"marca {outra_marca} em vez de {pedida}")
             medidas.append(("marca", pedida, outra_marca, NAO_CONFERE))
-        elif not desta and not any(m in tokens(pagina) for m in pedidas):
+        elif not any(m in tokens(pagina) for m in pedidas):
             em_falta.append(f"marca {pedida}")
             medidas.append(("marca", pedida, "", POR_CONFIRMAR))
         else:
@@ -1008,31 +1377,52 @@ def comparar(pedido: str, produto: str, pagina: str = "", marca: str | None = No
         outras_pag = [w for n, w in na_pag.items() if n != ng and _mesma_familia(n, ng)]
         if ng in no_nome:
             medidas.append(("gama", g, no_nome[ng], CONFERE))
-        elif outras:
-            diferentes.append(f"gama {outras[0]} em vez de {g}")
-            medidas.append(("gama", g, outras[0], NAO_CONFERE))
-        elif ng in na_pag:
+        elif ng in na_pag and not outras:
             medidas.append(("gama", g, f"{na_pag[ng]} (na página)", CONFERE))
-        elif outras_pag:
-            diferentes.append(f"gama {outras_pag[0]} em vez de {g}")
-            medidas.append(("gama", g, f"{outras_pag[0]} (na página)", NAO_CONFERE))
+        elif outras or outras_pag:
+            # outra gama da mesma família: flexível só dentro da mesma marca (2.3). A marca da gama é a dos produtos
+            # que a têm no nome (marca_da_gama); sem se saber, fica por confirmar
+            outra = f"{outras[0]}" if outras else f"{outras_pag[0]} (na página)"
+            estado = regras.tipo("gama", material)
+            if estado == parametros.FLEXIVEL and marca_da_gama and marca:
+                estado = MUDA if chave_marca(marca_da_gama) == chave_marca(marca) else NAO_CONFERE
+            elif estado == parametros.FLEXIVEL:
+                estado = MUDA if pedidas and not any(d[0] == "marca" and d[3] != CONFERE for d in medidas) \
+                    else POR_CONFIRMAR
+            else:
+                estado = NAO_CONFERE
+            if estado == MUDA:
+                muda.append(f"gama {outra} em vez de {g}")
+            elif estado == POR_CONFIRMAR:
+                em_falta.append(f"gama {g} (o produto é da gama {outra}: confirme a marca)")
+            else:
+                diferentes.append(f"gama {outra} em vez de {g}")
+            medidas.append(("gama", g, outra, estado))
         else:
             em_falta.append(f"gama {g}")
             medidas.append(("gama", g, "", POR_CONFIRMAR))
     # uma palavra do pedido que nenhuma regra reconhece nunca se ignora: confere se o produto a diz, senão fica por
-    # confirmar (e vai para a dúvida)
-    palavras = _por_reconhecer(pedido, ctx, marcas)
+    # confirmar (e vai para a dúvida). "Sem X", "X vendido à parte": não confere (3.14). As palavras de "para" seguido
+    # de um produto são "compatível com" (2.5)
+    palavras = [w for w in _por_reconhecer(pedido, ctx, marcas)
+                if not any(w in tokens(k) for k in regras.marcas_antigas)]  # "Merlin Gerin": é a marca
     if palavras:
         no_produto = set(tokens(f"{produto} {pagina}"))
+        compativel = _compativel_com(pedido, marcas)
         faltam = []
         for w in palavras:
             escrita = _como_no_pedido(w, pedido)
+            rotulo = "compatível com" if w in compativel else "característica"
             if _tem_palavra(w, no_produto, f"{produto} {pagina}"):
-                medidas.append(("característica", escrita, escrita, CONFERE))
+                if _negado(w, f"{produto} {pagina}"):
+                    diferentes.append(f"sem {escrita}")
+                    medidas.append((rotulo, escrita, f"sem {escrita}", NAO_CONFERE))
+                else:
+                    medidas.append((rotulo, escrita, escrita, CONFERE))
             else:  # parece um erro de escrita: diz-se o que pode ser ("Fetso (será Festo?)")
                 ops = _parecidas(w)
                 faltam.append(f"{escrita} (será {ops[0]}?)" if ops else escrita)
-                medidas.append(("característica", escrita, "", POR_CONFIRMAR))
+                medidas.append((rotulo, escrita, "", POR_CONFIRMAR))
         em_falta.extend(faltam)
     if versao := outra_versao(pedido, produto):  # "RPI4 Case" para "raspberry pi 5": outro modelo
         diferentes.append(versao)
@@ -1040,23 +1430,13 @@ def comparar(pedido: str, produto: str, pagina: str = "", marca: str | None = No
     if outra := _outra_coisa(pedido, produto):
         diferentes.append(outra)
         medidas.append(("o que é", o_que_se_pede(pedido) or pedido, outra, NAO_CONFERE))
-    pode_servir = ""
-    v_confere = any(m[0] == nome_da_medida("V") and m[3] == CONFERE for m in medidas)
-    if (acima and all(acima) and len(acima) == len(diferentes) and v_confere
-            and _FONTE.search(sem_acentos(pedido)) and _FONTE.search(sem_acentos(produto))):
-        pode_servir = ("corrente" if "A" in tipos_acima else "potência") + " superior ao pedido, pode servir"
     nota = ""
     if contactor and not quer.get("corrente"):
         bobina = (tem.get("corrente") or set()) | (mais.get("corrente") or set())
         if len(bobina) == 1:
             nota = nota_bobina([m[1] for m in medidas if m[0] == nome_da_medida("V") and m[3] == CONFERE],
                                next(iter(bobina)))
-    inicial = pedido_inicial(pedido)
-    if inicial != pedido.strip():  # com respostas: o que obriga é só o que falta do pedido inicial
-        obrigatorias = comparar(inicial, produto, pagina, marca, marcas, pagina_do_produto).em_falta
-    else:
-        obrigatorias = tuple(em_falta)
-    return Comparacao(tuple(diferentes), tuple(em_falta), tuple(medidas), pode_servir, nota, tuple(obrigatorias))
+    return Comparacao(tuple(diferentes), tuple(em_falta), tuple(medidas), nota, tuple(muda), tuple(acima), tuple(avisos))
 
 
 def _codigos_curtos(texto: str) -> dict[str, str]:
@@ -1167,3 +1547,30 @@ def entender(pedido: str, marcas: Collection[str] = MARCAS_COMUNS) -> dict:
     medidas += [f"número {v[0]:g} (sem unidade: não se sabe o que é)".replace(".", ",")
                 for v in sorted(c.get("_soltos", set()))]
     return {"tipo": o_que_se_pede(pedido), "marcas": [m.title() for m in marcas_em(pedido, marcas)], "medidas": medidas}
+
+
+def estado_lido(nome: str, zona: str = "", pedido: str = "") -> str | None:
+    """O estado do produto que não é novo (4.11): "recondicionado", "usado" ou "outlet"; None se for novo ou se o pedido
+    pedir esse estado. "Usado" e "outlet" só contam no nome ou num campo de estado ("Estado: usado"); "recondicionado"
+    conta em qualquer parte da zona do produto. As frases da lista nao_contam ("pode ser usado em", "socket outlet") não
+    contam."""
+    est = parametros.atual().estado
+
+    def limpo(texto: str) -> str:
+        t = " ".join(sem_acentos(texto or "").lower().split())
+        for frase in est.get("nao_contam", ()):
+            t = t.replace(frase, " ")
+        return t
+
+    def diz(texto: str, estado: str) -> bool:
+        return any(re.search(rf"\b{re.escape(w)}", texto) for w in est.get(estado, ()))
+
+    n, z, p = limpo(nome), limpo(zona), limpo(pedido)
+    campos = "|".join(re.escape(c) for c in est.get("campos", ()))
+    em_campo = " ".join(m[1] for m in re.finditer(rf"\b(?:{campos})\s*:?\s*([a-z -]{{2,40}})", z)) if campos else ""
+    for estado in ("recondicionado", "usado", "outlet"):
+        if diz(p, estado):
+            continue
+        if diz(n, estado) or diz(em_campo, estado) or (estado == "recondicionado" and diz(z, estado)):
+            return estado
+    return None

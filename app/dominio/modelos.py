@@ -12,17 +12,29 @@ from typing import Literal, TypedDict
 
 
 NAO_ENCONTRADO = "não encontrado"
-OPCAO = "opção"  # mais um produto dos sites que corresponde ao pedido (todas as opções, a seguir à resposta)
-A_CONFIRMAR = "a confirmar"  # nenhuma medida contradiz o pedido, mas falta confirmar pelo menos uma (dá-o o código, não o motor)
-# da melhor para a pior: é a ordem da tabela e dos filtros (os registos antigos não têm "a confirmar" e continuam válidos)
-ORDEM_CONFIANCAS = ("exato", "provável", A_CONFIRMAR, OPCAO, "alternativa", NAO_ENCONTRADO)
+# O resultado de cada linha (REGRAS.md, secção 4), do melhor para o pior: é a ordem da tabela e dos filtros
+IGUAL = "Igual"                      # tudo confere (4.4)
+FALTA_CONFIRMAR = "Falta confirmar"  # alguma característica por confirmar, ou a página não foi lida (4.2)
+MUITO_PARECIDO = "Muito parecido"    # mudam de 1 a `flexiveis_max` flexíveis (4.3)
+NAO_SERVE = "Não serve"              # excluído: não aparece na tabela, fica em "N excluídos" com o motivo (4.1)
+ORDEM_CONFIANCAS = (IGUAL, FALTA_CONFIRMAR, MUITO_PARECIDO, NAO_SERVE, NAO_ENCONTRADO)
+# os nomes antigos (4.12): os registos guardados com eles continuam válidos
+A_CONFIRMAR = FALTA_CONFIRMAR
+OPCAO = "opção"
+NOMES_ANTIGOS = {"exato": IGUAL, "provável": IGUAL, "a confirmar": FALTA_CONFIRMAR, OPCAO: FALTA_CONFIRMAR,
+                 "alternativa": MUITO_PARECIDO}
+
+
+def nivel(confianca: str | None) -> str | None:
+    """O resultado com o nome de hoje: "provável" -> "Igual" (4.12)."""
+    return NOMES_ANTIGOS.get(confianca, confianca) if confianca else confianca
 
 
 def today() -> str:
     return time.strftime("%Y-%m-%d")
 
 
-Confianca = Literal["exato", "provável", "a confirmar", "opção", "alternativa", "não encontrado"]
+Confianca = Literal["Igual", "Falta confirmar", "Muito parecido", "Não serve", "não encontrado"]
 
 
 class Material(TypedDict):

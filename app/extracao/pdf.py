@@ -9,9 +9,19 @@ from __future__ import annotations
 import re
 import zlib
 
-MAX_PDF_BYTES = 8_000_000
+from ..dominio import parametros
+
 MAX_PAGINAS = 3         # para a referência: está sempre no início
-MAX_PAGINAS_FICHA = 12  # para as medidas: há fichas (Siemens) com dados técnicos até à 6.ª página de 10
+
+
+def max_pdf_bytes() -> int:
+    """ficha_mb (3.23)."""
+    return int(parametros.v().ficha_mb * 1_000_000)
+
+
+def max_paginas_ficha() -> int:
+    """ficha_paginas (3.23): há fichas (Siemens) com dados técnicos até à 6.ª página de 10."""
+    return int(parametros.v().ficha_paginas)
 
 _STREAM = re.compile(rb"<<(.*?)>>\s*stream\r?\n(.*?)\r?\n?endstream", re.S)
 _OPS = re.compile(rb"\((?:\\.|[^\\)])*\)\s*(?:Tj|'|\")|\[(?:\\.|[^\]])*\]\s*TJ|<[0-9A-Fa-f\s]+>\s*Tj")
@@ -76,7 +86,7 @@ def _texto_simples(dados: bytes) -> str:
     return re.sub(r"[^\S\n]+", " ", "".join(ch for ch in texto if ch.isprintable() or ch == "\n"))
 
 
-def paginas_pdf(dados: bytes, max_paginas: int = MAX_PAGINAS_FICHA) -> list[str] | None:
+def paginas_pdf(dados: bytes, max_paginas: int | None = None) -> list[str] | None:
     """O texto de cada página (até max_paginas), só com o pypdf. None se não for um PDF que ele consiga abrir. Uma
     ficha que é só imagem dá páginas vazias: não se faz OCR."""
     if not dados.startswith(b"%PDF"):
@@ -86,7 +96,7 @@ def paginas_pdf(dados: bytes, max_paginas: int = MAX_PAGINAS_FICHA) -> list[str]
 
         import pypdf
         leitor = pypdf.PdfReader(io.BytesIO(dados))
-        return [(p.extract_text() or "") for p in leitor.pages[:max_paginas]]
+        return [(p.extract_text() or "") for p in leitor.pages[:max_paginas or max_paginas_ficha()]]
     except Exception:  # PDF estragado ou encriptado
         return None
 

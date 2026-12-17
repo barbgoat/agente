@@ -24,20 +24,21 @@ from dataclasses import dataclass, field
 from typing import Callable
 
 from ..dominio.confirmacao import comparar_preco
+from ..dominio import parametros
 from ..dominio.descoberta_web import (BOTAO, DESLIGADA, MENSAGEM_A_CONFIRMAR, mensagem_do_vago, NAO, PESQUISAR_NA_MESMA,
                                       PROCURAR_TAMBEM, quando_chamar, sem_resultado_bom)
 from ..dominio.essenciais import o_que_falta
 from ..dominio.dominios_web import matching_domain
-from ..dominio.modelos import NAO_ENCONTRADO, OPCAO, ORDEM_CONFIANCAS, Site, today
-from ..dominio.caracteristicas import comparar, CONFERE, entender, NAO_CONFERE, palavras_em_falta, POR_CONFIRMAR
+from ..dominio.modelos import FALTA_CONFIRMAR, NAO_ENCONTRADO, NAO_SERVE, Site, today
+from ..dominio.caracteristicas import comparar, CONFERE, entender, palavras_em_falta, POR_CONFIRMAR
 from ..dominio.fichas import aplicar_ficha, confirmar_na_ficha
 from ..dominio.tipos import do_mesmo_tipo, e_do_tipo, tipo_do_pedido, tipo_do_produto, um
 from .pausa_motor import mensagem_da_pausa, PAUSA
 from ..dominio.texto import sem_acentos
 from ..dominio.texto import as_written, code_norm, codigo_no_pedido, codigos_em, looks_like_code, norm_ref, terms
 from ..dominio.medidas import chave_marca, PENAL_OUTRA_MARCA, simplify_query
-from ..dominio.regras import (candidate, code_in_text, com_processo, decidir, EXTRACTION_SCHEMA, not_found, PHOTO_SCHEMA,
-                              postprocess, QUERIES_SCHEMA, rank_candidates)
+from ..dominio.regras import (candidate, code_in_text, com_processo, decidir, EXTRACTION_SCHEMA, not_found, ordenar,
+                              PHOTO_SCHEMA, postprocess, QUERIES_SCHEMA, rank_candidates)
 from ..dominio.portas import (Catalogo, Definicoes, Image, LeitorWeb, Ligacoes, LLMError, MetricaPesquisa, Motor,
                               MotorSobrecarregado, Pagina, Repositorio)
 from ..dominio.niveis import NIVEIS, PAGINAS_EM_PARALELO
@@ -46,10 +47,7 @@ from .pesquisa_web import PesquisaWeb, ResultadoWeb
 log = logging.getLogger("articlab.pesquisa")
 
 Progress = Callable[[str], None]
-MAX_CONSULTAS = 5  # pedido original + até 4 termos gerados (incl. códigos prováveis, a confirmar no site)
 CATEGORIAS_POR_PESQUISA = 3
-LIMITE_CONFIRMAR_S = 8.0  # espera máxima pela loja para confirmar o que está guardado; depois responde-se na mesma
-LIMITE_FICHAS_S = 8.0  # espera máxima pelas fichas técnicas (todas ao mesmo tempo); depois responde-se sem elas
 MAX_OPCOES = 10000  # opções por pedido, de todos os sites juntos (a tabela aguenta bem; filtra-se lá)
 LER_DE_UMA_VEZ = 30  # páginas de opções lidas de uma vez, a pedido (Ler a referência na loja)
 
@@ -76,11 +74,6 @@ def _no_tempo(fn, limite_s: float):
     if "e" in saida:
         raise saida["e"]
     return saida["r"]
-
-
-def _n_diferentes(r: dict) -> int:
-    """Quantas características do produto são diferentes do pedido (as linhas "Não confere" da comparação)."""
-    return sum(1 for m in r.get("medidas") or () if len(m) > 3 and m[3] == NAO_CONFERE)
 
 
 def _seguro(fn, *a):
@@ -196,19 +189,16 @@ class Searcher:
         if codigo or h["score"] < self.cfg.limiar_local:
             return False  # pediu um código e não é este: os sites dizem qual é
         guardado = " ".join(str(h.get(k) or "") for k in ("descricao", "marca", "referencia", "pedido_original"))
-        c = self._comparar_local(pedido, h)  # todas as medidas pedidas têm de conferir (os números soltos também)
+        c = self._comparar_local(pedido, h)  # só com Igual (6.2): tudo confere (os números soltos também)
         return c.cumpre and all(m[3] == CONFERE for m in c.medidas) and not palavras_em_falta(pedido, guardado)
 
     def _local_results(self, pedido: str, qty, hits: list[dict]) -> list[dict]:
         out = []
         for i, h in enumerate(hits[: 1 + self.cfg.max_alternativas]):
             c = self._comparar_local(pedido, h)
-            # "exato" só se o pedido traz o código desta referência; o resto é tão bom quanto a descrição mostra
-            decisao = decidir(codigo_no_pedido(pedido), bool(h.get("codigo")), False, 0, False, c, "provável",
+            # o resultado vem das características (decidir); a semelhança das palavras só ordena
+            decisao = decidir(codigo_no_pedido(pedido), bool(h.get("codigo")), False, 0, False, c, "",
                               h["referencia"], f"{h.get('descricao') or ''} {h.get('referencia') or ''}")
-            if i:
-                decisao = {**decisao, "confianca": "alternativa",
-                           "motivo": "Alternativa: já há um resultado principal para este pedido. " + decisao["motivo"]}
             duvida = f"Da base local (projeto {h.get('projeto')}, semelhança {h['score']:.0%})."
             if decisao["duvida"]:
                 duvida += " " + decisao["duvida"]
@@ -217,10 +207,10 @@ class Searcher:
                 "fornecedor": h.get("fornecedor"), "descricao": h.get("descricao"), "preco": h.get("preco"),
                 "data": h.get("data") if h.get("preco") else None, "datasheet": h.get("datasheet"),
                 "link": h.get("link"), "confianca": decisao["confianca"], "duvida": duvida,
-                "origem": "local", "verificado": True, "motor": None,
+                "origem": "local", "verificado": True, "motor": None, "este": bool(h.get("codigo")),
             })
             com_processo(out[-1], c, decisao)
-        return out
+        return ordenar(out)
 
     def _confirmar_na_loja(self, guardadas: list[dict], avisos: list[str]) -> list[dict]:
         """As referências guardadas que a loja ainda tem, com o preço de agora e o resultado da confirmação em "nota".
@@ -237,7 +227,7 @@ class Searcher:
         self.progress("A confirmar na loja o que está guardado…")
         ex = ThreadPoolExecutor(PAGINAS_EM_PARALELO)
         futuros = [ex.submit(_seguro, ler, r) for r in guardadas]
-        wait(futuros, timeout=LIMITE_CONFIRMAR_S)
+        wait(futuros, timeout=parametros.v().base_espera_s)  # 6.2
         ex.shutdown(wait=False, cancel_futures=True)
         out = []
         for r, f in zip(guardadas, futuros):
@@ -393,6 +383,7 @@ class Searcher:
                 if opcoes:
                     self._na_web(res)
                     self._juntar_opcoes(res)
+                res.resultados = ordenar(res.resultados)
                 self._processo(res)
                 if not res.encontrado:
                     res.avisos += self._avisos_do_que_nao_se_procura(bool(codigo_no_pedido(pedido)))
@@ -422,18 +413,18 @@ class Searcher:
                 f"Rejeitada {'no projeto' if len(nomes) == 1 else 'nos projetos'} {', '.join(nomes)}.", r["duvida"]) if x)
             # se o pedido é o próprio código, continua a ser a resposta certa: só leva a nota
             (antes if code_in_text(nref, res.pedido) else depois).append(r)
-        if antes:
-            for r in depois:
-                r["confianca"] = "alternativa"
-                r["porque"] = f"Alternativa: rejeitada noutro projeto. {r.get('porque') or ''}".strip()
-        res.resultados = antes + depois
+        for r in depois:  # no fim de tudo (10.2), com o resultado que tinham
+            r["rejeitada_noutro"] = True
+            r["porque"] = f"Rejeitada noutro projeto. {r.get('porque') or ''}".strip()
+        res.resultados = ordenar(antes + depois)
 
     # ------------------------------------------------------------------ fichas técnicas
     def _confirmar_nas_fichas(self, res: ItemResult, so_da_web: bool = False) -> None:
         """Nos resultados (não nas opções) com medidas por confirmar e ficha técnica: lê a ficha e confirma nela o que
         puder (dominio/fichas.py). Uma ficha que falha não estraga as outras nem a resposta: fica a nota no processo.
         As fichas das páginas de fabricantes (pesquisa na Web) leem-se com o leitor desses sites. so_da_web: só essas."""
-        linhas = [r for r in res.resultados if r.get("confianca") not in (OPCAO, NAO_ENCONTRADO) and r.get("datasheet")
+        linhas = [r for r in res.resultados if not r.get("opcao") and r.get("confianca") not in (NAO_ENCONTRADO, NAO_SERVE)
+                  and r.get("datasheet")
                   and any(m[3] == POR_CONFIRMAR for m in r.get("medidas") or [])
                   and (not so_da_web or r.get("origem") == "exa")]
         if not linhas:
@@ -449,7 +440,7 @@ class Searcher:
         self.progress("A ler as fichas técnicas…")
         ex = ThreadPoolExecutor(PAGINAS_EM_PARALELO)
         futuros = [ex.submit(_seguro, ler, r) for r in linhas]
-        wait(futuros, timeout=LIMITE_FICHAS_S)
+        wait(futuros, timeout=parametros.v().ficha_espera_s)  # 3.23
         ex.shutdown(wait=False, cancel_futures=True)
         notas = res.processo.setdefault("fichas", [])
         for r, f in zip(linhas, futuros):
@@ -457,7 +448,7 @@ class Searcher:
             ref = r.get("referencia") or ""
             if ficha is None or ficha.erro:
                 motivo = ficha.erro if ficha is not None else (f"fora dos sites permitidos, ou mais de "
-                                                               f"{LIMITE_FICHAS_S:g} s à espera")
+                                                               f"{parametros.v().ficha_espera_s:g} s à espera")
                 notas.append(f"{ref}: ficha técnica não lida ({motivo}).")
                 continue
             na_ficha = confirmar_na_ficha(res.pedido, r.get("descricao") or "", ref, ficha.paginas)
@@ -530,17 +521,10 @@ class Searcher:
             res.avisos.append(f"Há {total} produtos nos sites que correspondem a \"{res.pedido}\": mostram-se os "
                               f"{len(opcoes)} mais parecidos. Acrescente ao pedido uma medida, a marca ou o tipo para afinar.")
         achados = [r for r in res.resultados if r["referencia"] != NAO_ENCONTRADO]  # um "não encontrado" deixa de o ser
-
-        def diferente(r: dict) -> bool:  # uma alternativa a sério: o produto contradiz o pedido
-            return r["confianca"] == "alternativa" and bool(
-                comparar(res.pedido, r.get("descricao") or "", marca=r.get("marca") or None).diferentes)
-        cabeca = achados[:1] + [r for r in achados[1:] if not diferente(r)]
-        # das diferentes, primeiro as que podem servir (fonte com a tensão certa e mais corrente)
-        fim = sorted((r for r in achados[1:] if diferente(r)),
-                     key=lambda r: not comparar(res.pedido, r.get("descricao") or "", marca=r.get("marca") or None).pode_servir)
         n_sem_tipo = sum(1 for a in vistas if a in sem_tipo)
-        do_tipo, por_saber = opcoes[:len(opcoes) - n_sem_tipo], opcoes[len(opcoes) - n_sem_tipo:]
-        res.resultados = cabeca + do_tipo + fim + por_saber  # as que não dizem o tipo: no fim de tudo
+        for r in opcoes[len(opcoes) - n_sem_tipo:]:
+            r["sem_tipo"] = True  # as que não dizem o tipo: no fim do grupo
+        res.resultados = ordenar(achados + opcoes)
         res.tempo_total_s = round(res.tempo_total_s + time.perf_counter() - t0, 2)
 
     @staticmethod
@@ -549,8 +533,8 @@ class Searcher:
         return {
             "pedido": res.pedido, "quantidade": res.quantidade, "referencia": ref, "marca": h.get("marca") or None,
             "fornecedor": dominio, "descricao": (h.get("nome") or "")[:160] or None, "preco": None, "data": None,
-            "datasheet": None, "link": h["url"], "confianca": OPCAO, "origem": "catalogo", "verificado": True,
-            "motor": None, "porque": "Opção: produto do catálogo guardado do site que corresponde às palavras do pedido. "
+            "datasheet": None, "link": h["url"], "confianca": FALTA_CONFIRMAR, "opcao": True, "origem": "catalogo",
+            "verificado": True, "motor": None, "porque": "Falta confirmar: produto do catálogo guardado do site que corresponde às palavras do pedido. "
             "Não foi comparado medida a medida com a página: confirme no link." + nota, "duvida": None if ref else
             "A loja ainda não mostrou a referência: clique duas vezes na linha para a ler na página.",
         }
@@ -621,14 +605,8 @@ class Searcher:
         res.web = {"contador": w.contador}
         if not (w.linhas or w.opcoes):
             return
-        ordem = {c: i for i, c in enumerate(ORDEM_CONFIANCAS)}
         antes = [r for r in res.resultados if r["referencia"] != NAO_ENCONTRADO]
-        com_nivel = sorted(w.linhas + antes, key=lambda r: (ordem.get(r.get("confianca"), len(ordem)), _n_diferentes(r)))
-        # as opções da Web (primeiro as que têm um código, ainda que só no título) vêm antes das alternativas com
-        # características diferentes do pedido
-        diferentes = [r for r in com_nivel if r.get("confianca") == "alternativa" and _n_diferentes(r)]
-        boas = [r for r in com_nivel if not any(r is x for x in diferentes)]
-        res.resultados = boas + sorted(w.opcoes, key=lambda r: not r.get("referencia")) + diferentes
+        res.resultados = ordenar(antes + w.linhas + w.opcoes)  # a ordem da secção 5
         res.n_opcoes += len(w.opcoes)
 
     def procurar_na_web(self, pedido: str, quantidade: float | None = None, ja: set[str] | None = None) -> ItemResult:
@@ -642,7 +620,7 @@ class Searcher:
             res.avisos.append(DESLIGADA)
             return res
         w = web.procurar(pedido, quantidade, ja or set(), self.db.rejected_set(), self.cfg.max_alternativas)
-        res.resultados = w.linhas + w.opcoes
+        res.resultados = ordenar(w.linhas + w.opcoes)
         res.n_opcoes = len(w.opcoes)
         res.avisos = list(w.avisos)
         res.web = {"na_web": True, "contador": w.contador}
@@ -800,7 +778,7 @@ class Searcher:
                 cands.append(candidate(termos, quantidade, as_written(ref, nome), marca or None, site.domain,
                                        nome, link, datasheet, preco, score, nota=nota,
                                        estado=prod.estado if prod else "", e_este=este,
-                                       texto=(prod.texto_produto or "") if prod else ""))
+                                       texto=(prod.texto_produto or "") if prod else "", lida=prod is not None))
         if sites_web:
             pages = self._na_loja(res, [codigo or termos], sites_web, pedido=codigo or termos)
             n_pag += len(pages)
@@ -838,7 +816,7 @@ class Searcher:
             juntar(simplify_query(pedido))  # sem os termos do motor, pelo menos as palavras como as lojas escrevem
         if adiantado is not None:
             adiantado.exception()  # espera que acabe, para não pedir a mesma página duas vezes
-        return consultas[:MAX_CONSULTAS]
+        return consultas[:1 + parametros.v().motor_termos]  # o pedido e os termos do motor (6.5)
 
     def search_item(self, engine: Motor, pedido: str, quantidade: float | None = None,
                     force_web: bool = False, recuperar: bool = True, opcoes: bool = True) -> ItemResult:

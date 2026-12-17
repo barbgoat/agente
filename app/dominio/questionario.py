@@ -16,14 +16,12 @@ from itertools import product
 
 from .caracteristicas import SEP_AFINAR, corrigir, marcas_em
 from .texto import sem_acentos
+from . import parametros
 
 NAO_SEI, OUTRO = "Não sei", "Outro"
 TIPOS = ("Automação", "Elétrico", "Mecânico", "Pneumático")
 QUANTIDADES = ("1", "2", "5", "10")
-MAX_PESQUISAS = 12   # várias opções marcadas multiplicam as pesquisas: limite para não sobrecarregar os sites
-MAX_PERGUNTAS = 6
 MAX_OPCOES = 12
-MAX_RONDAS = 2       # pedidos ao motor por material: as perguntas e, se for preciso, mais uma ronda curta
 
 
 # ====================================================================================================== perguntas
@@ -52,7 +50,7 @@ class Resumo:
 
     @property
     def demais(self) -> bool:
-        return len(self.pesquisas) > MAX_PESQUISAS
+        return len(self.pesquisas) > parametros.v().pesquisas_max  # 9.5
 
     def itens(self) -> list[dict]:
         return [{"descricao": p, "quantidade": self.quantidade} for p in self.pesquisas]
@@ -148,7 +146,7 @@ def ler_questionario(data: dict) -> Questionario:
         perguntas.append(Pergunta(nome, texto, opcoes[:MAX_OPCOES], varias=bool(p.get("varias")),
                                   dica=f"Escreva {nome.lower()}", prefixo=_limpo(p.get("prefixo"), 25),
                                   decisiva=bool(p.get("decisiva"))))
-        if len(perguntas) == MAX_PERGUNTAS:
+        if len(perguntas) == parametros.v().perguntas_max:  # 9.2
             break
     if not material and not perguntas:
         raise ValueError("resposta sem material nem perguntas")
@@ -204,7 +202,7 @@ def _com_prefixo(prefixo: str, valor: str) -> str:
 def compor(material: str, partes: list[tuple[str, list[str]]], afinar: list[tuple[str, list[str]]] = ()) -> list[str]:
     """Os textos a pesquisar: o material e, pela ordem, cada característica com o seu nome. Várias opções numa
     característica dão várias pesquisas. partes: [(prefixo, [valores])]. afinar: as respostas às perguntas, que vão
-    depois de SEP_AFINAR (o pedido inicial obriga; as respostas só afinam)."""
+    depois de SEP_AFINAR (as respostas contam como o resto do texto, 2.14; o pedido inicial é o que a avaliação testa)."""
     no_material = f" {_sem(material)} "
 
     def listas(ps):
@@ -241,7 +239,7 @@ def pesquisa_unica(pesquisas: list[str]) -> str:
 # ====================================================================================================== o guião
 class GuiaoMotor:
     """Decide a próxima pergunta com o motor: o tipo (fixo), depois as perguntas do motor, a quantidade e o resumo.
-    Um "Não sei" numa pergunta decisiva pede mais uma ronda ao motor (no máximo MAX_RONDAS pedidos)."""
+    Um "Não sei" numa pergunta decisiva pede mais uma ronda ao motor (no máximo rondas_max pedidos, 9.4)."""
 
     def __init__(self, texto: str = "", quantidade: float | None = None):
         self.texto = " ".join(texto.split())   # o que a pessoa escreveu (ou "" se começou pelas perguntas)
@@ -332,7 +330,7 @@ class GuiaoMotor:
             self.quantidade = numero(outro) if outro else (numero(valores[0]) if valores else None)
         else:
             self.respostas[p.chave] = [outro] if outro else list(valores)
-            if p.decisiva and not self.respostas[p.chave] and self.rondas < MAX_RONDAS:
+            if p.decisiva and not self.respostas[p.chave] and self.rondas < parametros.v().rondas_max:
                 self.falta_motor = True  # não sabe uma coisa que decide o resto: o motor pergunta de outra maneira
 
 

@@ -41,6 +41,9 @@ from app.extracao.referencias import datasheet_of  # noqa: E402
 from app.fontes.base import Fonte  # noqa: E402
 from app.fontes.leitor import WebSearcher  # noqa: E402
 from app.infra.config import Config, DATA_DIR  # noqa: E402
+from app.infra.regras import carregar  # noqa: E402
+
+carregar()  # os números das regras de pesquisa (regras.toml)
 
 EXA_URL = "https://api.exa.ai/search"
 NUM_RESULTADOS = 10

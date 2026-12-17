@@ -514,7 +514,7 @@ mão.
 | `motor_modelo_s` | 45 s | 8.4 |
 | `motor_total_s` | 60 s | 8.4 |
 | `motor_503_seguidos` | 2 | 8.4 |
-| `motor_pausa_minutos` | 5 | 8.4 |
+| `motor_pausa_minutos` | 5 min | 8.4 |
 | `perguntas_max` | 6 | 9.2 |
 | `pesquisas_max` | 12 | 9.5 |
 | `avaliacao_top` | 5 | 10.4 |

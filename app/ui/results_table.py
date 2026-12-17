@@ -6,22 +6,23 @@ from PySide6.QtGui import QAction, QColor, QDesktopServices, QGuiApplication
 from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QHBoxLayout, QHeaderView, QLabel, QInputDialog, QLineEdit, QMenu,
                                QPushButton, QSizePolicy, QStackedWidget, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
 
-from ..dominio.modelos import A_CONFIRMAR, NAO_ENCONTRADO, OPCAO, ORDEM_CONFIANCAS
+from ..dominio.modelos import FALTA_CONFIRMAR, IGUAL, MUITO_PARECIDO, NAO_ENCONTRADO, NAO_SERVE, nivel
 from ..servicos.validacao import MOTIVOS, OUTRO_MOTIVO, can_reject, can_validate, escrever_referencia, pode_escrever_referencia
-from .theme import ACCENT, ACCENT_HOVER, DANGER, MUTED, OK, VIOLET, WARN, icon
+from .theme import ACCENT_HOVER, DANGER, MUTED, OK, VIOLET, WARN, icon
 
 # ordem fixa do output
 COLS = [
     ("", None), ("Referência", "referencia"), ("Marca", "marca"), ("Fornecedor", "fornecedor"),
     ("Descrição", "descricao"), ("Preço", "preco"), ("Datasheet", "datasheet"), ("Página", "link"),
-    ("Confiança", "confianca"), ("Qtd.", "quantidade"), ("Material pedido", "pedido"), ("Motor", "motor"),
+    ("Resultado", "confianca"), ("Qtd.", "quantidade"), ("Material pedido", "pedido"), ("Motor", "motor"),
     ("Dúvida", "duvida"),
 ]
 C_DESCRICAO, L_DESCRICAO, L_DUVIDA = 4, 180, 150  # a descrição cresce com a janela; mínimos em px
 C_MOTOR = [k for _, k in COLS].index("motor")
 LARANJA = "#f0883e"
-CONF_COLORS = {"exato": OK, "provável": WARN, A_CONFIRMAR: LARANJA, OPCAO: ACCENT, "alternativa": VIOLET,
-               NAO_ENCONTRADO: DANGER}
+CONF_COLORS = {IGUAL: OK, FALTA_CONFIRMAR: LARANJA, MUITO_PARECIDO: VIOLET, NAO_ENCONTRADO: DANGER}
+# os resultados que a tabela mostra e filtra (os Não serve não aparecem: ficam para "N excluídos")
+RESULTADOS = (IGUAL, FALTA_CONFIRMAR, MUITO_PARECIDO, NAO_ENCONTRADO)
 POR_LER = "A loja ainda não mostrou a referência deste produto: clique duas vezes na linha para a ler na página."
 STATE_BG = {"validado": QColor("#12301d"), "rejeitado": QColor("#3a1a1d")}
 
@@ -52,12 +53,19 @@ class ResultsTable(QWidget):
         self.f_text = QLineEdit(placeholderText="Filtrar por referência, marca, descrição ou fornecedor")
         self.f_text.addAction(icon("search", MUTED), QLineEdit.LeadingPosition)
         self.f_conf = QComboBox()
-        self.f_conf.addItems(["Todas as confianças", *ORDEM_CONFIANCAS])
+        self.f_conf.addItems(["Todos os resultados", *RESULTADOS])
         self.f_state = QComboBox()
         self.f_state.addItems(["Todos os estados", "Por validar", "Validados", "Rejeitados"])
         filt.addWidget(self.f_text, 1)
         filt.addWidget(self.f_conf)
         filt.addWidget(self.f_state)
+        # 5.6: no máximo `por_grupo` linhas por grupo; as outras com "Mais N"
+        self.ver_mais = False
+        self.b_mais = QPushButton()
+        self.b_mais.setToolTip("Mostrar as outras linhas de cada grupo")
+        self.b_mais.clicked.connect(self._alternar_mais)
+        self.b_mais.hide()
+        filt.addWidget(self.b_mais)
         self.f_text.textChanged.connect(self.apply_filter)
         self.f_conf.currentIndexChanged.connect(self.apply_filter)
         self.f_state.currentIndexChanged.connect(self.apply_filter)
@@ -181,13 +189,15 @@ class ResultsTable(QWidget):
                 v = "base local"
             elif key == "motor" and v and self.engine_name:
                 v = self.engine_name(v)
+            if key == "confianca":
+                v = nivel(v)  # os registos antigos ("provável", "alternativa"): o nome de hoje (4.12)
             item = QTableWidgetItem("" if v is None else str(v))
             if key in ("link", "datasheet") and r.get(key):
                 item.setToolTip(r[key])
                 item.setIcon(icon("link", ACCENT_HOVER))
                 item.setForeground(QColor(ACCENT_HOVER))
             if key == "confianca":
-                item.setForeground(QColor(CONF_COLORS.get(r.get("confianca"), MUTED)))
+                item.setForeground(QColor(CONF_COLORS.get(nivel(r.get("confianca")), MUTED)))
                 if r.get("porque"):
                     item.setToolTip(r["porque"])
             if key in ("marca", "fornecedor", "descricao", "preco", "duvida", "pedido") and v:
@@ -288,7 +298,9 @@ class ResultsTable(QWidget):
         for i, r in enumerate(self.rows):
             hay = " ".join(str(r.get(k) or "") for k in ("referencia", "marca", "fornecedor", "descricao",
                                                           "pedido", "duvida")).lower()
-            ok = (not text or text in hay) and (not conf or r.get("confianca") == conf)
+            ok = (not text or text in hay) and (not conf or nivel(r.get("confianca")) == conf)
+            ok = ok and nivel(r.get("confianca")) != NAO_SERVE and not r.get("excluido")
+            ok = ok and (self.ver_mais or not r.get("mais"))
             if state == 1:
                 ok = ok and not r.get("_estado")
             elif state == 2:
@@ -296,6 +308,13 @@ class ResultsTable(QWidget):
             elif state == 3:
                 ok = ok and r.get("_estado") == "rejeitado"
             self.table.setRowHidden(i, not ok)
+        n_mais = sum(1 for r in self.rows if r.get("mais") and not r.get("excluido"))
+        self.b_mais.setText("Mostrar menos" if self.ver_mais else f"Mais {n_mais}")
+        self.b_mais.setVisible(n_mais > 0)
+
+    def _alternar_mais(self) -> None:
+        self.ver_mais = not self.ver_mais
+        self.apply_filter()
 
     # ------------------------------------------------------------------ interação
     def _open_cell(self, row: int, col: int) -> None:

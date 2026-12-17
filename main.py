@@ -86,6 +86,13 @@ def main() -> int:
     if ICON.exists():
         app.setWindowIcon(QIcon(str(ICON)))
     cfg, aviso = abrir()
+    from app.infra.regras import carregar, RegrasInvalidas
+    try:
+        _, aviso_regras = carregar()  # os números e as listas das regras de pesquisa (regras.toml)
+    except RegrasInvalidas as e:
+        QMessageBox.critical(None, "ArticLab", str(e))
+        instancia.libertar()
+        return 1
     segredos.abrir_token(cfg)
     store = ProjectStore(pasta_projetos=pasta_dos_projetos())
     store.pasta_dos_projetos()  # cria-a logo, para estar à vista em Documentos
@@ -100,7 +107,7 @@ def main() -> int:
     relogio.start(COPIAR_DE_QUANTO_EM_QUANTO_MS)
     w.abrir()  # maximizada, a ocupar o ecrã todo (F11: ecrã inteiro sem barras)
     instancia.atender(w.trazer_para_a_frente)
-    avisos = ([aviso] if aviso else []) + avisos
+    avisos = [x for x in (aviso, aviso_regras) if x] + avisos
     if avisos:
         QMessageBox.warning(w, "ArticLab", "\n\n".join(avisos))
     codigo = app.exec()

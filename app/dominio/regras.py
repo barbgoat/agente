@@ -3,12 +3,11 @@
 Aplica as regras independentemente do motor:
 - links e datasheets só dos domínios permitidos e só se estiverem na fonte citada;
 - código tem de estar escrito na fonte citada, senão o resultado não aparece;
-- "exato" só quando o pedido traz o código e a referência é essa. De uma descrição, por melhor que seja, há quase sempre
-  mais do que uma peça que a cumpre: fica "provável" se todas as medidas pedidas conferem, "a confirmar" se nenhuma
-  contradiz mas falta confirmar alguma, ou "alternativa" se alguma for outra. "a confirmar" dá-o o código, não o motor;
-- o código pedido fica "exato" mesmo que uma medida do pedido o contradiga, mas com um aviso bem visível;
+- o resultado de cada linha (Igual, Falta confirmar, Muito parecido, Não serve) dá-o a comparação das características
+  (REGRAS.md, secção 4), nunca o motor nem a semelhança das palavras;
+- o código pedido nunca é Não serve: com uma característica que não confere fica Falta confirmar, com um aviso;
 - referências rejeitadas nunca reaparecem;
-- no máximo N alternativas por material;
+- a ordem é a da secção 5 (ordenar), com no máximo `por_grupo` linhas à vista por grupo;
 - preço, marca e medidas da descrição têm de estar na página (confirmacao.py);
 - preço sempre com data da consulta (ou a data em que foi guardado, se vier da base local).
 """
@@ -17,14 +16,16 @@ from __future__ import annotations
 import re
 from collections.abc import Iterable
 
-from .caracteristicas import comparar, Comparacao, o_que_distingue
+from . import parametros
+from .caracteristicas import comparar, Comparacao, estado_lido, MUDA, o_que_distingue, POR_CONFIRMAR
 from .confirmacao import confirmar_descricao, confirmar_marca, confirmar_preco, sem_precos
-from .modelos import A_CONFIRMAR, NAO_ENCONTRADO, ORDEM_CONFIANCAS, today
+from .modelos import (FALTA_CONFIRMAR, IGUAL, MUITO_PARECIDO, NAO_ENCONTRADO, NAO_SERVE, nivel, ORDEM_CONFIANCAS,
+                      today)
 from .texto import codigo_modelo, codigo_no_pedido, looks_like_code, norm_ref
 from .tipos import mesmo_material
 from .dominios_web import url_allowed
 
-CONFIANCAS = ("exato", "provável", "alternativa", NAO_ENCONTRADO)  # as que o motor pode propor
+CONFIANCAS = ("exato", "provável", "alternativa", NAO_ENCONTRADO)  # as que o motor pode propor (não decidem: 4.7)
 
 EXTRACTION_SCHEMA = {
     "type": "object",
@@ -132,93 +133,189 @@ def codigo_trocado(codigo: str | None, ref: str | None, texto: str = "") -> bool
 
 
 def decidir(codigo: str | None, e_este: bool, variante: bool, n_variantes: int, so_codigo: bool, c: Comparacao,
-            proposta: str, ref: str | None = None, texto: str = "") -> dict:
-    """A confiança de uma referência e porquê: {"confianca", "duvida", "alerta", "motivo"}. proposta: a que o motor ou a
-    semelhança lhe dão; aqui só desce, ou passa a "exato" se for o código pedido.
-    - "provável": todas as medidas pedidas conferem;
-    - "a confirmar": nenhuma contradiz, mas falta confirmar pelo menos uma (diz qual na dúvida);
-    - "alternativa": pelo menos uma é diferente;
-    - "exato": o código pedido é o deste produto, com medidas por confirmar; se uma medida do pedido o contradisser,
-      continua "exato", com um aviso (alerta): o código ou a medida do pedido pode estar errado.
-    ref, texto: a referência encontrada e o que o produto diz (nome e página). Se o pedido traz um código e a referência é
-    outra (codigo_trocado), fica no máximo "alternativa", e a dúvida mostra os dois códigos."""
+            proposta: str = "", ref: str | None = None, texto: str = "", estado: str = "",
+            pagina_lida: bool = True) -> dict:
+    """O resultado de uma referência e porquê (REGRAS.md, secção 4): {"confianca", "duvida", "alerta", "motivo"}. Pela
+    ordem, pára no primeiro que se verificar:
+    - Não serve: uma característica não confere, mudam mais de `flexiveis_max`, ou o estado do produto não serve (4.1,
+      4.11). O código pedido nunca é Não serve: fica Falta confirmar, com aviso (4.6);
+    - Falta confirmar: alguma característica por confirmar, ou a página não foi lida (4.2);
+    - Muito parecido: mudam de 1 a `flexiveis_max` (4.3);
+    - Igual: tudo confere (4.4).
+    No máximo Falta confirmar (4.5): um código diferente do pedido (codigo_trocado, so_codigo), um código com um sufixo
+    a mais (variante) e um estado que não se sabe. Um pedido sem nada que se compare (só o nome do material ou a marca)
+    também fica Falta confirmar: não se pode dizer que tudo confere. proposta: não conta (o motor não decide o
+    resultado). ref, texto: a referência encontrada e o que o produto diz. estado: o do produto, se não for novo."""
     partes, alerta = [], None
-    if c.diferentes and e_este:
-        alerta = (f"Atenção: o código pedido é o deste produto, mas o pedido diz outra coisa ({'; '.join(c.diferentes)}). "
-                  "O código ou a medida do pedido pode estar errado.")
+    maximo = parametros.v().flexiveis_max
+    if e_este and codigo:
+        c = _sem_o_codigo(c, codigo)
+    trocado = not e_este and not variante and codigo_trocado(codigo, ref, texto)
+    excluido = estado in ESTADOS_QUE_NAO_SERVEM
+    if variante:
+        partes.append(f"Pediu {codigo}, encontrei {ref or 'um código que começa assim'}; confirme o sufixo."
+                      + (" Há mais do que um código que começa assim." if n_variantes > 1 else ""))
+    elif trocado:
+        partes.append(f"Pediu {codigo}, encontrei {ref}; confirme o código.")
+    elif so_codigo and not e_este:
+        partes.append(f"Não é o código pedido ({codigo}).")
+    if e_este and (c.diferentes or len(c.muda) > maximo):
+        alerta = (f"Atenção: o código pedido é o deste produto, mas o pedido diz outra coisa "
+                  f"({'; '.join((*c.diferentes, *c.muda))}). O código ou a medida do pedido pode estar errado.")
         partes.append(alerta)
     elif c.diferentes:
-        partes.append(f"Diferente do pedido: {'; '.join(c.diferentes)}.")
-        if c.pode_servir:  # fonte com a tensão certa e mais corrente: continua alternativa, mas diz-se
-            partes.append(c.pode_servir[0].upper() + c.pode_servir[1:] + ".")
-    if c.em_falta and not e_este:
-        partes.append(f"Por confirmar: {', '.join(c.em_falta)}.")
-    if e_este:
-        conf = "exato"
-        motivo = "Exato: o código pedido é o deste produto."
-    elif variante:  # completa o código pedido: o sufixo tem de ser confirmado, nunca passa de "a confirmar"
-        conf = "alternativa" if n_variantes > 1 or c.diferentes else A_CONFIRMAR
-        partes.insert(0, f"Pediu {codigo}, encontrei {ref or 'um código que começa assim'}; confirme o sufixo."
-                      + (" Há mais do que um código que começa assim." if n_variantes > 1 else ""))
-        motivo = (f"O código {codigo} do pedido não está completo"
-                  + ("; há mais do que um que começa assim." if n_variantes > 1 else
-                     "; este é o único que começa assim, mas o sufixo tem de ser confirmado."))
-    elif so_codigo:
-        conf = "alternativa"
-        partes.insert(0, f"Não é o código pedido ({codigo}).")
-        motivo = f"Alternativa: não é o código pedido ({codigo})."
+        partes.append(f"Não serve: {'; '.join(c.diferentes)}.")
+    if c.em_falta:
+        partes.append(f"Falta confirmar: {', '.join(c.em_falta)}.")
+    if c.muda:
+        partes.append(f"Muda: {'; '.join(c.muda)}.")
+    if c.acima:
+        partes.append(f"{'; '.join(c.acima)}.")
+    partes += [f"{a}." for a in c.avisos]
+    comparavel = e_este or any(m[0] != "marca" for m in c.medidas)
+
+    if excluido and not e_este:
+        conf, motivo = NAO_SERVE, f"Não serve: o produto é {estado} e o pedido não o diz."
+        partes.insert(0, f"Produto {estado}.")
+    elif c.diferentes and not e_este:
+        conf, motivo = NAO_SERVE, f"Não serve: pelo menos uma característica não confere ({'; '.join(c.diferentes)})."
+    elif len(c.muda) > maximo and not e_este:
+        conf = NAO_SERVE
+        motivo = f"Não serve: mudam {len(c.muda)} características, mais do que {maximo} ({'; '.join(c.muda)})."
+        partes.insert(0, f"Não serve: mudam {len(c.muda)} características, mais do que {maximo}.")
+    elif alerta:
+        conf, motivo = FALTA_CONFIRMAR, f"Falta confirmar: é o código pedido. {alerta}"
+    elif c.em_falta:
+        conf, motivo = FALTA_CONFIRMAR, f"Falta confirmar: {', '.join(c.em_falta)} (não está no nome nem na página)."
+    elif not pagina_lida and not (e_este and not any(m[0] != "marca" for m in c.medidas)):
+        # (o código pedido sem mais nada que se compare não precisa da página: o código diz que é este)
+        conf, motivo = FALTA_CONFIRMAR, "Falta confirmar: a página do produto não foi lida; confirme no link."
+        partes.append("A página do produto não foi lida: confirme no link.")
+    elif not comparavel:
+        conf = FALTA_CONFIRMAR
+        motivo = ("Falta confirmar: o pedido não diz características que se possam comparar com o produto (medidas, "
+                  "tipo, saída...); confirme no link se é o material pedido.")
+    elif c.muda:
+        conf, motivo = MUITO_PARECIDO, f"Muito parecido: muda {'; '.join(c.muda)}."
     else:
-        conf = "alternativa" if c.diferentes else "provável" if proposta == "exato" else proposta
-        motivo = ("Alternativa: o pedido é vago ou o produto é pouco parecido com ele." if conf == "alternativa"
-                  else "A confirmar: o pedido não diz características que se possam comparar com o produto (medidas, "
-                       "tipo, saída...); confirme no link se é o material pedido." if conf == A_CONFIRMAR
-                  else "Provável: corresponde à descrição do pedido.")
-    if c.diferentes and not e_este:
-        motivo = f"Alternativa: pelo menos uma medida é diferente ({'; '.join(c.diferentes)})."
-    elif conf == A_CONFIRMAR and variante and c.em_falta:
-        motivo += f" Por confirmar também: {', '.join(c.em_falta)}."
-    elif conf == "provável" and c.em_falta:
-        conf = A_CONFIRMAR
-        motivo = (f"A confirmar: nenhuma medida contradiz o pedido, mas falta confirmar {', '.join(c.em_falta)} "
-                  "(não está no nome nem na página do produto).")
-    elif conf == "provável":
-        motivo += " Todas as medidas pedidas conferem." if c.medidas else " O pedido não diz medidas para comparar."
-    elif e_este and c.em_falta:
-        motivo += f" Por confirmar: {', '.join(c.em_falta)}."
-    if not e_este and not variante and codigo_trocado(codigo, ref, texto):
-        conf = "alternativa"
-        partes = [p for p in partes if not p.startswith("Não é o código pedido")]
-        partes.insert(0, f"Pediu {codigo}, encontrei {ref}; confirme o código.")
-        motivo = f"Alternativa: o código encontrado ({ref}) não é o pedido ({codigo})."
-    if alerta:
-        motivo += " " + alerta
-    if c.nota:  # bobina AC ou DC sem o pedido o dizer: só se avisa, a confiança fica
+        conf = IGUAL
+        motivo = ("Igual: é o código pedido." if e_este else "Igual: todas as características pedidas conferem."
+                  if c.medidas else "Igual: o pedido não diz características para comparar.")
+    if conf != NAO_SERVE and (variante or trocado or (so_codigo and not e_este) or estado):
+        # 4.5: no máximo Falta confirmar, e o motivo começa pelo porquê
+        porque = ("o sufixo tem de ser confirmado (o código tem um sufixo a mais do que o pedido)" if variante else
+                  f"o código encontrado ({ref}) não é o pedido ({codigo})" if trocado or so_codigo else
+                  f"o estado do produto: {estado}")
+        conf, motivo = FALTA_CONFIRMAR, f"Falta confirmar: {porque}. " + motivo.split(": ", 1)[-1]
+    if c.nota:  # bobina AC ou DC sem o pedido o dizer: só se avisa, o resultado fica
         partes.append(c.nota + ".")
-    return {"confianca": conf, "duvida": " ".join(partes) or None, "alerta": alerta, "motivo": motivo}
+    # teto: fica Falta confirmar por outra razão que não as características (uma ficha técnica não o faz subir)
+    teto = bool(alerta or conf == FALTA_CONFIRMAR and not pagina_lida or not comparavel or variante or trocado or (so_codigo and not e_este)
+                or estado)
+    return {"confianca": conf, "duvida": " ".join(partes) or None, "alerta": alerta, "motivo": motivo, "teto": teto}
+
+
+def _sem_o_codigo(c: Comparacao, codigo: str) -> Comparacao:
+    """Quando se pede um código, o que se lê dentro dele ("3/8" em MNH1H-2-3/8-MS, "12x2" em PUN-12X2-BL) não é uma
+    característica do pedido: não fica por confirmar (4.4: é o código pedido)."""
+    do_codigo = set(comparar(codigo, "").em_falta)
+    if not do_codigo & set(c.em_falta):
+        return c
+    from dataclasses import replace
+    return replace(c, em_falta=tuple(x for x in c.em_falta if x not in do_codigo))
+
+
+# o estado do produto que o exclui (4.11); outro estado que não se sabe ("confirme na página") fica Falta confirmar
+ESTADOS_QUE_NAO_SERVEM = ("recondicionado", "usado", "outlet")
+
+
+def estado_do_produto(dado: str, nome: str, zona: str, pedido: str) -> str:
+    """O estado do produto (4.11): o que a loja diz (dado: "recondicionado", "novo ou recondicionado, confirme na
+    página") ou o que se lê no nome e na zona dele (estado_lido). Vazio se for novo ou se o pedido pedir esse estado."""
+    lido = estado_lido(nome, zona, pedido)
+    if lido or not dado:
+        return lido or ""
+    conhecido = estado_lido(dado, "", "")
+    if conhecido and not estado_lido(dado, "", pedido):
+        return ""  # o pedido pede esse estado
+    return conhecido if conhecido and dado.strip().lower() == conhecido else dado
 
 
 def varios_servem(pedido: str, produtos: list[tuple[str, str | None]]) -> str:
-    """Vários produtos conferem em tudo o que o pedido diz ("fonte 24V 5A"): nenhum é mais provável do que os outros.
-    produtos: (nome, marca) de cada um. Diz quantos são e o que os distingue (o_que_distingue)."""
+    """Vários produtos são Igual ("fonte 24V 5A"): todos ficam Igual, com quantos são e o que os distingue (4.4)."""
     d = o_que_distingue(pedido, produtos)
     return (f"{len(produtos)} produtos servem; indique mais características"
             + (f" (distinguem-se por: {', '.join(d)})." if d else " (pelo nome não se vê o que os distingue: veja os links)."))
 
 
 def _empatado(decisao: dict, empate: str) -> dict:
-    """Um dos produtos que conferem em tudo, quando há mais do que um: "a confirmar", com o empate na dúvida."""
-    return {**decisao, "confianca": A_CONFIRMAR, "duvida": " ".join(x for x in (empate, decisao["duvida"]) if x),
-            "motivo": f"A confirmar: todas as medidas pedidas conferem, mas {empate[0].lower()}{empate[1:]}"}
+    """Um dos produtos Igual, quando há mais do que um: continua Igual, com o empate na dúvida (4.4)."""
+    return {**decisao, "duvida": " ".join(x for x in (empate, decisao["duvida"]) if x),
+            "motivo": f"{decisao['motivo']} {empate}"}
+
+
+def _empates(linhas: list[dict], pedido: str) -> None:
+    """Vários Igual (que não são o código pedido): todos continuam Igual, com o que os distingue (4.4)."""
+    iguais = [r for r in linhas if r["confianca"] == IGUAL and not r.get("este")]
+    if len(iguais) < 2:
+        return
+    empate = varios_servem(pedido, [(r["descricao"] or "", r["marca"]) for r in iguais])
+    for r in iguais:
+        r["duvida"] = _one_line(" ".join(x for x in (empate, r.get("duvida")) if x), 300)
+        r["porque"] = f"{r.get('porque') or ''} {empate}".strip()
 
 
 def com_processo(r: dict, c: Comparacao, decisao: dict) -> dict:
-    """Junta à linha o que explica o resultado: cada medida (pedido, encontrado, estado), o aviso e porque ficou com esta
-    confiança. Tudo em listas e textos, para ir para JSON com a comparação."""
+    """Junta à linha o que explica o resultado: cada característica (pedido, encontrado, estado), o aviso e porque
+    ficou com este resultado. Tudo em listas e textos, para ir para JSON com a comparação."""
     r["medidas"] = [list(m) for m in c.medidas]
     r["porque"] = decisao["motivo"]
     if decisao["alerta"]:
         r["alerta"] = decisao["alerta"]
+    if decisao.get("teto"):
+        r["teto"] = True
     return r
+
+
+def chave_ordem(r: dict) -> tuple:
+    """A ordem das linhas (secção 5): primeiro o código pedido; depois os grupos Igual, Falta confirmar, Muito
+    parecido (os Não serve no fim, escondidos); em cada grupo, no fim os esgotados e depois as linhas sem código; antes
+    disso, menos por confirmar, menos características que mudam, o valor exato antes do superior e o fornecedor
+    habitual. A semelhança das palavras desempata (a ordem em que as linhas chegam: a ordenação é estável)."""
+    medidas = r.get("medidas") or []
+    habituais = parametros.atual().fornecedores_habituais
+    fornecedor = (r.get("fornecedor") or "").lower()
+    habitual = next((i for i, f in enumerate(habituais) if f in fornecedor), len(habituais))
+    ref = r.get("referencia")
+    fim = 2 if not ref or ref == NAO_ENCONTRADO else 1 if r.get("esgotado") else 0
+    # as opções (produtos do catálogo que não se compararam) depois das linhas comparadas; as que não dizem o tipo, no
+    # fim do grupo. As rejeitadas noutro projeto, no fim de tudo (10.2)
+    opcao = 2 if r.get("sem_tipo") else 1 if r.get("opcao") else 0
+    return (not r.get("este"), bool(r.get("rejeitada_noutro")), _ORDEM.get(nivel(r.get("confianca")), len(_ORDEM)),
+            fim, opcao, sum(m[3] == POR_CONFIRMAR for m in medidas), sum(m[3] == MUDA for m in medidas),
+            any(", pediu " in str(m[2]) for m in medidas), habitual)
+
+
+def ordenar(linhas: list[dict]) -> list[dict]:
+    """As linhas pela ordem da secção 5, e no máximo `por_grupo` à vista por grupo: as outras ficam com "mais": True
+    (a tabela mostra "mais N"). Os Não serve ficam no fim, com "excluido": True (não aparecem na tabela)."""
+    out = sorted(linhas, key=chave_ordem)
+    por_grupo = parametros.v().por_grupo
+    vistos: dict[str, int] = {}
+    for r in out:
+        g = nivel(r.get("confianca"))
+        r["confianca"] = g
+        if g == NAO_SERVE:
+            r["excluido"] = True
+            continue
+        if r.get("este") or g == NAO_ENCONTRADO:
+            continue
+        vistos[g] = vistos.get(g, 0) + 1
+        if vistos[g] > por_grupo:
+            r["mais"] = True
+        else:
+            r.pop("mais", None)
+    return out
 
 
 _ORDEM = {c: i for i, c in enumerate(ORDEM_CONFIANCAS)}
@@ -288,15 +385,15 @@ def _confirmar(r: dict, ref: str, nref: str, src: dict, sources: list[dict]) -> 
 
 def postprocess(raw: list[dict], *, pedido: str, quantidade, sources: list[dict], allowed: list[str],
                 rejected: set[str], max_alt: int = 3, motor: str | None = None) -> list[dict]:
-    """
+    """O resultado de cada linha dá-o decidir (o que o motor propõe não conta: 4.7); max_alt já não limita (5.6: a
+    tabela mostra `por_grupo` por grupo e "mais N").
+
     raw: resultados do motor (com "fonte" = índice 1..N em `sources`).
     sources: [{"tipo": "web"|"local", "url", "fornecedor", "texto", "pdfs", "ref": dict|None,
                "lista": é uma lista de resultados?, "nome": título da página}]
     """
     out: list[dict] = []
     seen: set[str] = set()
-    n_alt = 0
-    main_taken = False
     duvidas_nf: list[str] = []
     descartados = 0
     textos = [s.get("texto", "") for s in sources]
@@ -356,23 +453,18 @@ def postprocess(raw: list[dict], *, pedido: str, quantidade, sources: list[dict]
         if zona:  # numa página, as medidas só no que é do produto (e aí também contradizem)
             provas = _provas(nref, {**src, "texto": src["medidas"]}, sources)[0]
         comp = comparar(pedido, nome or c["descricao"] or "", provas, c["marca"], pagina_do_produto=zona)
+        estado = estado_do_produto(src.get("estado") or "", nome or c["descricao"] or "", provas if zona else "",
+                                   pedido)
+        # a página do produto leu-se se a fonte é ela (uma lista de resultados não é a página dele) ou se é da base
         decisao = decidir(codigo, e_este, nref in variantes, len(variantes), bool(da_loja) or looks_like_code(pedido),
-                          comp, conf, ref, f"{nome or ''} {provas}")
+                          comp, conf, ref, f"{nome or ''} {provas}", estado,
+                          pagina_lida=bool(local) or not src.get("lista"))
         conf, porque = decisao["confianca"], decisao["duvida"]
         duvida = " ".join(x for x in (porque, duvida) if x) or None
-        if conf == "alternativa" or main_taken:  # só um resultado principal; os restantes são alternativas
-            if n_alt >= max_alt:
-                continue
-            if conf != "alternativa":
-                decisao = {**decisao, "motivo": "Alternativa: já há um resultado principal para este pedido. "
-                           + decisao["motivo"]}
-            conf, n_alt = "alternativa", n_alt + 1
-        else:
-            main_taken = True
         if c["retirado"]:
             duvida = " ".join(x for x in (f"Não confirmado na página, por isso retirado: {', '.join(c['retirado'])}.",
                                           duvida) if x)
-        descricao, duvida = _com_estado(_one_line(c["descricao"]), duvida, src.get("estado") or "")
+        descricao, duvida = _com_estado(_one_line(c["descricao"]), duvida, estado)
         out.append({
             "pedido": pedido, "quantidade": quantidade, "referencia": ref,
             "marca": c["marca"],
@@ -383,23 +475,11 @@ def postprocess(raw: list[dict], *, pedido: str, quantidade, sources: list[dict]
             "datasheet": datasheet or (local or {}).get("datasheet"),
             "link": link or (local or {}).get("link"),
             "confianca": conf, "duvida": _one_line(duvida, 300), "origem": (src or {}).get("tipo", "web"),
-            "verificado": verificado, "motor": motor,
+            "verificado": verificado, "motor": motor, "este": e_este,
         })
         com_processo(out[-1], comp, decisao)
-        out[-1]["_ordem"] = (len(comp.diferentes), not comp.pode_servir)
-        out[-1]["_serve"] = decisao  # "provável" antes de passar a alternativa: confere em tudo
-    # vários produtos conferem em tudo: nenhum é "provável", ficam todos "a confirmar" com o que os distingue
-    servem = [r for r in out if r["_serve"]["confianca"] == "provável"]
-    empate = varios_servem(pedido, [(r["descricao"] or "", r["marca"]) for r in servem]) if len(servem) > 1 else ""
-    for r in out:
-        decisao = r.pop("_serve")
-        if empate and any(r is s for s in servem):
-            decisao = _empatado(decisao, empate)
-            r["confianca"], r["porque"] = A_CONFIRMAR, decisao["motivo"]
-            r["duvida"] = _one_line(" ".join(x for x in (empate, r["duvida"]) if x), 300)
-    # o resultado principal primeiro; nas alternativas, primeiro as que têm menos características diferentes e, entre
-    # essas, as que podem servir (fonte com mais corrente)
-    out.sort(key=lambda r: (_ORDEM[r["confianca"]], r.pop("_ordem")))
+    _empates(out, pedido)
+    out = ordenar(out)
 
     if not out:
         if descartados:
@@ -410,21 +490,22 @@ def postprocess(raw: list[dict], *, pedido: str, quantidade, sources: list[dict]
 
 def candidate(pedido: str, quantidade, ref: str, marca, fornecedor: str, nome: str, link: str,
               datasheet=None, preco=None, score: float = 0.0, origem: str = "web", nota: str = "", estado: str = "",
-              e_este: bool = False, texto: str = "") -> dict:
+              e_este: bool = False, texto: str = "", lida: bool = True) -> dict:
     """e_este: o código pedido é o deste produto (mesmo que seja o código da loja e não a referência). texto: o da página
-    do produto, onde se confirmam as medidas que o nome não diz."""
+    do produto, onde se confirmam as medidas que o nome não diz. lida: a página do produto abriu-se (False: só o nome da
+    lista da loja; fica no máximo Falta confirmar, 4.2)."""
     return {"pedido": pedido, "quantidade": quantidade, "referencia": ref, "marca": marca,
             "fornecedor": fornecedor, "descricao": (nome or "")[:160] or None, "preco": preco,
             "data": today() if preco else None, "datasheet": datasheet, "link": link, "origem": origem,
             "verificado": True, "motor": None, "_score": score, "_nota": nota, "_estado": estado, "_este": e_este,
-            "_texto": texto}
+            "_texto": texto, "_lida": lida}
 
 
 def rank_candidates(found: list[dict], pedido: str, max_alt: int = 3, rejected: set[str] | None = None,
                     prefixo: str = "Sem motor", fora: list[str] | None = None) -> list[dict]:
-    """Ordena (o código pedido, depois o que não contradiz o pedido, depois a semelhança), tira repetidos e rejeitadas, e dá
-    a confiança (nunca "exato" por descrição). Tira também o que não é do material pedido (tipos.mesmo_material: outro
-    tipo, ou só um número igual), menos o código pedido e os que o completam; fora: recebe as referências tiradas."""
+    """Tira repetidos e rejeitadas, dá o resultado de cada linha (decidir) e ordena (ordenar). Tira também o que não é
+    do material pedido (tipos.mesmo_material: outro tipo, ou só um número igual), menos o código pedido e os que o
+    completam; fora: recebe as referências tiradas. max_alt já não limita (5.6)."""
     rejected = rejected or set()
     codigo = codigo_no_pedido(pedido)
     ncod = norm_ref(codigo or "")
@@ -436,13 +517,8 @@ def rank_candidates(found: list[dict], pedido: str, max_alt: int = 3, rejected: 
         # o texto é só o da zona do produto (texto_produto, ou a zona da página do fabricante): também contradiz
         r["_comparacao"] = comparar(pedido, r["descricao"] or "", texto, marca=r["marca"], pagina_do_produto=True)
         r["_no_produto"] = f"{r['descricao'] or ''} {texto}"
-        r["_pagina"] = texto
-    def diferenca(c: Comparacao) -> tuple:
-        """Menos características diferentes primeiro; com as mesmas, as que podem servir (fonte com mais corrente) e as
-        que têm menos por confirmar, primeiro do pedido inicial (as respostas às perguntas só afinam). A semelhança das
-        palavras só desempata."""
-        return len(c.diferentes), bool(c.diferentes) and not c.pode_servir, len(c.obrigatorias), len(c.em_falta)
-    for r in sorted(found, key=lambda r: (not r["_este"], diferenca(r["_comparacao"]), -r["_score"])):
+        r["_pagina"] = r["_pagina_lida"] = texto  # (a zona do produto)
+    for r in sorted(found, key=lambda r: -r["_score"]):  # a semelhança desempata a ordem final (ordenar)
         n = norm_ref(r["referencia"])
         pagina = r.pop("_pagina", "")
         if n in rejected or codigo_modelo(r["referencia"]) and not r["_este"]:  # um modelo nunca é uma referência
@@ -463,34 +539,22 @@ def rank_candidates(found: list[dict], pedido: str, max_alt: int = 3, rejected: 
     out = []
     ha_este = any(r["_este"] for r in unicos)
     variantes = {norm_ref(r["referencia"]) for r in unicos if codigo and norm_ref(r["referencia"]).startswith(ncod)} if not ha_este else set()
-
-    def decisao_de(r: dict) -> dict:
-        # o nível vem das características (decidir): todas conferem, "provável"; alguma por confirmar, "a confirmar";
-        # alguma diferente, "alternativa". A semelhança das palavras só ordena. Um pedido sem nada que se compare (só o
-        # nome do material, ou só a marca) fica "a confirmar"
-        c = r["_comparacao"]
-        proposta = "provável" if any(m[0] != "marca" for m in c.medidas) else A_CONFIRMAR
-        return decidir(codigo, r["_este"], norm_ref(r["referencia"]) in variantes, len(variantes),
-                       ha_este or looks_like_code(pedido), c, proposta, r["referencia"], r["_no_produto"])
-    decisoes = [decisao_de(r) for r in unicos]
-    # vários produtos conferem em tudo ("fonte 24V 5A"): nenhum é "provável"; ficam todos "a confirmar", com quantos são
-    # e o que os distingue. Os que conferem vêm primeiro (a ordem acima)
-    servem = [i for i, d in enumerate(decisoes) if d["confianca"] == "provável"]
-    empate = varios_servem(pedido, [(unicos[i]["descricao"] or "", unicos[i]["marca"]) for i in servem]) \
-        if len(servem) > 1 else ""
-    for i, r in enumerate(unicos[: 1 + max_alt]):
+    for r in unicos:
         score, nota, este, c = r.pop("_score"), r.pop("_nota", ""), r.pop("_este"), r.pop("_comparacao")
-        r.pop("_no_produto", "")
-        decisao = _empatado(decisoes[i], empate) if empate and i in servem else decisoes[i]
-        conf, porque = decisao["confianca"], decisao["duvida"]
-        empatado = bool(empate) and i in servem
-        if i and conf != "alternativa" and not empatado:
-            decisao = {**decisao, "motivo": "Alternativa: já há um resultado principal para este pedido. " + decisao["motivo"]}
-        r["confianca"] = conf if i == 0 or empatado else "alternativa"
+        no_produto, pagina, lida = r.pop("_no_produto", ""), r.pop("_pagina_lida", ""), r.pop("_lida", True)
+        estado = estado_do_produto(r.pop("_estado", ""), r["descricao"] or "", pagina, pedido)
+        # o resultado vem das características (decidir); a semelhança das palavras só ordena. Sem a página do produto
+        # lida (só o nome da lista da loja), fica no máximo Falta confirmar (4.2)
+        decisao = decidir(codigo, este, norm_ref(r["referencia"]) in variantes, len(variantes),
+                          ha_este or looks_like_code(pedido), c, "", r["referencia"], no_produto, estado,
+                          pagina_lida=lida or r.get("origem") == "local")
+        r["confianca"], r["este"] = decisao["confianca"], este
         com_processo(r, c, decisao)
-        r["duvida"] = " ".join(x for x in (porque, (
+        r["duvida"] = " ".join(x for x in (decisao["duvida"], (
             f"{prefixo}: {nota or 'lido da página da loja'} (semelhança com o pedido {min(score, 1):.0%}). "
             "Confirme no link se é o material pedido.")) if x)
-        r["descricao"], r["duvida"] = _com_estado(r["descricao"], r["duvida"], r.pop("_estado", ""))
+        r["descricao"], r["duvida"] = _com_estado(r["descricao"], r["duvida"], estado)
         out.append(r)
-    return out
+    _empates(out, pedido)
+    return ordenar(out)
+

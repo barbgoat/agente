@@ -14,23 +14,24 @@ import re
 from urllib.parse import parse_qsl, unquote, urlencode, urlparse
 
 from .dominios_web import normalize_domain
-from .modelos import A_CONFIRMAR
+from .modelos import FALTA_CONFIRMAR, IGUAL, nivel
 from .regras import code_in_text
 from .texto import codigo_modelo, codigo_no_pedido, norm_ref, sem_acentos
+from . import parametros
 
 CHAMAR, BOTAO, NAO = "chamar", "botão", "não"
 ARTIGO, SERIE, CATEGORIA, PDF, LISTA = "artigo", "série", "categoria", "pdf", "lista"
 CODIGO_NO_TITULO = "Código no título; página não verificada"
 PROCURAR_TAMBEM = "Procurar também na web"
 PESQUISAR_NA_MESMA = "Pesquisar na mesma"
-MENSAGEM_A_CONFIRMAR = ("As lojas só deram resultados a confirmar. Pode procurar também na Web (Exa): gasta até 2 "
+MENSAGEM_A_CONFIRMAR = ("As lojas só deram resultados com características por confirmar. Pode procurar também na Web (Exa): gasta até 2 "
                         "pesquisas do limite do mês.")
 DESLIGADA = "A pesquisa na Web (Exa) está desligada: liga-se no botão Web (Exa), na barra de cima."
 
 
 def sem_resultado_bom(pedido: str) -> str:
-    """O aviso de quando as lojas não deram exato nem provável e a pesquisa na Web está desligada."""
-    return (f"Não há um resultado exato nem provável para \"{pedido}\". A pesquisa na Web (Exa) está desligada: ligue o "
+    """O aviso de quando as lojas não deram um Igual e a pesquisa na Web está desligada."""
+    return (f"Não há um resultado Igual para \"{pedido}\". A pesquisa na Web (Exa) está desligada: ligue o "
             "botão Web (Exa), na barra de cima, e pesquise outra vez para procurar também nos sites dos fabricantes.")
 SO_COM_JAVASCRIPT = "o site só mostra o conteúdo com JavaScript"
 TEXTO_MINIMO = 300  # menos texto do que isto: a página só mostra o conteúdo com JavaScript
@@ -39,11 +40,12 @@ SERIE_ESCOLHA = "Página da série; escolha o modelo."
 
 # ====================================================================================================== quando
 def quando_chamar(resultados: list[dict]) -> str:
-    """CHAMAR: nada de exato, provável nem a confirmar. BOTAO: só "a confirmar" (decide a pessoa). NAO: já há resposta."""
-    niveis = {r.get("confianca") for r in resultados}
-    if niveis & {"exato", "provável"}:
+    """NAO: já há um Igual (6.1: pára no primeiro Igual). BOTAO: só Falta confirmar de linhas comparadas (decide a
+    pessoa). CHAMAR: nada disso (as opções do catálogo, que não se compararam, não contam)."""
+    niveis = {nivel(r.get("confianca")) for r in resultados if not r.get("opcao")}
+    if IGUAL in niveis:
         return NAO
-    return BOTAO if A_CONFIRMAR in niveis else CHAMAR
+    return BOTAO if FALTA_CONFIRMAR in niveis else CHAMAR
 
 
 def e_lista(partes: list[str] | tuple[str, ...]) -> str:
@@ -332,7 +334,6 @@ def serie_no_nome(nome: str, marca: str | None = None) -> str | None:
 
 
 # ====================================================================================================== séries
-MAX_VARIANTES = 2  # páginas de artigo abertas a partir de uma página de série
 VARIANTE_NAO_LIDA = "Variante da série; página do artigo não lida."
 # a abreviatura do material que os fabricantes escrevem no código (Festo: "MS" = Messing, latão)
 _MATERIAL_NO_CODIGO = {"latao": ("MS",), "inox": ("V", "VA", "SS"), "aluminio": ("AL",)}
@@ -370,7 +371,7 @@ def pistas_do_pedido(pedido: str) -> set[str]:
     return {x.upper() for x in out if x}
 
 
-def escolher_variantes(variantes: list[tuple[str, str]], pedido: str, maximo: int = MAX_VARIANTES
+def escolher_variantes(variantes: list[tuple[str, str]], pedido: str, maximo: int | None = None
                        ) -> tuple[list[tuple[str, str]], list[tuple[str, str]], set[str]]:
     """(as que se abrem, as empatadas que não se abrem, as pistas). As variantes com mais pistas do pedido nos pedaços
     do código ("MN1H-2-3/8-MS": "MN1H", "2", "3/8", "MS"); abrem-se se forem até `maximo`. Mais do que isso empatadas:
@@ -383,4 +384,4 @@ def escolher_variantes(variantes: list[tuple[str, str]], pedido: str, maximo: in
     if melhor == 0:
         return [], [], pistas
     escolhidas = [(cod, url) for p, cod, url in pontos if p == melhor]
-    return (escolhidas, [], pistas) if len(escolhidas) <= maximo else ([], escolhidas, pistas)
+    return (escolhidas, [], pistas) if len(escolhidas) <= (maximo or parametros.v().exa_variantes) else ([], escolhidas, pistas)

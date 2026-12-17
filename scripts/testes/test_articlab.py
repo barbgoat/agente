@@ -59,7 +59,8 @@ from app.dominio.fichas import _linhas, aplicar_ficha, confirmar_na_ficha
 from app.dominio.confirmacao import comparar_preco, confirmar_descricao, confirmar_marca, confirmar_preco
 from app.dominio.dominios_web import domain_allowed, normalize_domain, url_allowed
 from app.dominio.medidas import pontuar, simplify_query, tokens
-from app.dominio.modelos import A_CONFIRMAR, EntradaCatalogo, Ficha, NAO_ENCONTRADO, OPCAO, Site, today
+from app.dominio.modelos import (A_CONFIRMAR, EntradaCatalogo, FALTA_CONFIRMAR, Ficha, IGUAL, MUITO_PARECIDO,
+                                 NAO_ENCONTRADO, NAO_SERVE, OPCAO, Site, today)
 from app.dominio.niveis import NIVEIS
 from app.dominio.portas import Image, LLMError, LLMResult, MetricaPesquisa, MotorLLM
 from app.dominio.regras import candidate, code_in_text, decidir, EXTRACTION_SCHEMA, postprocess, rank_candidates
@@ -91,11 +92,11 @@ from app.servicos.projetos import nome_de_pasta, Projetos
 from app.servicos.validacao import MOTIVOS, OUTRO_MOTIVO, can_reject, can_validate, reject, validate
 from app.sync.lan import receber_de_novo, sign, SyncService, verify
 from app.ui.familias import (AUTOMACAO, compor, compor_livre, ELETRICO, familia, FAMILIAS, familias_dos_tipos, MARCA,
-                             MAX_PESQUISAS, MEDIDAS, PNEUMATICO, REQUISITOS, total)
+                             MEDIDAS, PNEUMATICO, REQUISITOS, total)
 from app.ui.instancia import InstanciaUnica
 from app.ui.main_window import MainWindow
 from app.ui.conversa import Guiao, NAO_SEI, OUTRO, PainelConversa, Pergunta, Resumo
-from app.dominio.questionario import AEspera, GuiaoMotor, ler_questionario, MAX_RONDAS, pesquisa_unica, Questionario
+from app.dominio.questionario import AEspera, GuiaoMotor, ler_questionario, pesquisa_unica, Questionario
 from app.servicos.questionario import perguntar
 from app.ui.project_view import ABAS, ProjectView
 from app.ui.results_table import COLS, ResultsTable
@@ -119,6 +120,18 @@ from app.fontes.fabricantes import marca_do_site, tipo_de_pagina
 from app.infra import uso_exa
 from app.infra.uso_exa import UsoExa
 from app.ui.processo import ProcessoDialog
+from app.dominio import parametros
+from app.infra import regras as regras_mod
+
+# as regras de pesquisa verdadeiras (regras.toml), sem gravar a cópia boa na pasta do programa
+REGRAS = regras_mod.interpretar(regras_mod.REGRAS_PATH.read_text(encoding="utf-8"))
+parametros.definir(REGRAS)
+
+
+def valores(monkeypatch, **mudar) -> None:
+    """Muda valores do regras.toml só neste teste (ex: valores(monkeypatch, exa_tempo_s=1.5))."""
+    atual = parametros.atual()
+    monkeypatch.setattr(parametros, "_atual", replace(atual, valores=replace(atual.valores, **mudar)))
 
 
 # ====================================================================================================================
@@ -412,9 +425,9 @@ def test_fase1_pesquisa__full_search_output_order_and_fields(store, project):
     assert r["fornecedor"] == "fornecedor1.pt"
     assert r["link"] == "https://www.fornecedor1.pt/p/tubo-pneumatico-pu-12mm-azul"
     assert r["datasheet"] == "https://www.fornecedor1.pt/docs/pun.pdf"
-    # o pedido não traz código: a descrição dá no máximo "provável"; a página não diz 1/2": fica "a confirmar"
-    assert r["preco"] and r["data"] and r["confianca"] == "a confirmar" and r["verificado"]
-    assert "Por confirmar: 1/2\"" in r["duvida"]
+    # a página não diz 1/2": Falta confirmar (regras 4.2, 4.10)
+    assert r["preco"] and r["data"] and r["confianca"] == FALTA_CONFIRMAR and r["verificado"]
+    assert "Falta confirmar: 1/2\"" in r["duvida"]
     assert r["quantidade"] == 10 and r["motor"] == "claude"
     assert res.custo_usd == 0.02 and res.tempo_llm_s == 1.0
     assert any(m.startswith("A pesquisar em ") for m in msgs)
@@ -454,7 +467,9 @@ def test_fase1_pesquisa__postprocess_alternatives_limit_and_rejected():
           [{"referencia": f"R{i}", "fonte": 1, "confianca": "alternativa"} for i in range(1, 9)]
     out = postprocess(raw, pedido="p", quantidade=None, sources=sources, allowed=ALLOWED,
                       rejected={"R0"}, max_alt=3)
-    assert [r["referencia"] for r in out] == ["R1", "R2", "R3"]  # R0 rejeitada; máx 3 alternativas
+    # R0 rejeitada; sem limite de alternativas: a tabela mostra `por_grupo` por grupo e "mais N" (regra 5.6)
+    assert [r["referencia"] for r in out] == [f"R{i}" for i in range(1, 9)]
+    assert [bool(r.get("mais")) for r in out] == [False] * 5 + [True] * 3
 
 
 def test_fase1_pesquisa__engine_fallback_with_warning():
@@ -656,7 +671,8 @@ DUAS_REFERENCIAS = {"resultados": [{"referencia": "PUN-12X2-BL", "fonte": 2, "co
 def test_fase3_validacao_bd__rejeitada_noutro_projeto_vai_para_o_fim_com_nota(store, project, rejeitada_noutro):
     r = _searcher(store, project).search_item(Engine(FakeProvider(extraction=DUAS_REFERENCIAS)), "tubo 12 mm").resultados
     assert [x["referencia"] for x in r] == ["PUN-8X1,25", "PUN-12X2-BL"]
-    assert r[1]["duvida"] == "Rejeitada no projeto Obra Norte. Ver cor." and r[1]["confianca"] == "alternativa"
+    assert r[1]["duvida"] == "Rejeitada no projeto Obra Norte. Ver cor." and r[1]["confianca"] == IGUAL
+    assert r[1]["rejeitada_noutro"]  # no fim, com o resultado que tem (regra 10.2)
     assert "Rejeitada" not in (r[0]["duvida"] or "")
     # no projeto onde foi rejeitada continua a não aparecer
     r = _searcher(store, rejeitada_noutro).search_item(Engine(FakeProvider(extraction=DUAS_REFERENCIAS)), "tubo 12 mm")
@@ -666,7 +682,7 @@ def test_fase3_validacao_bd__rejeitada_noutro_projeto_vai_para_o_fim_com_nota(st
 def test_fase3_validacao_bd__rejeitada_noutro_projeto_se_for_a_unica_aparece(store, project, rejeitada_noutro):
     reject(store.db(store.create("Obra Sul").id), REF)
     (r,) = _searcher(store, project).search_item(Engine(FakeProvider()), "tubo 12 mm").resultados
-    assert r["referencia"] == "PUN-12X2-BL" and r["confianca"] == "provável"  # pedido sem código: nunca "exato"
+    assert r["referencia"] == "PUN-12X2-BL" and r["confianca"] == IGUAL  # tudo confere (regras 4.4, 4.12)
     assert r["duvida"] == "Rejeitada nos projetos Obra Norte, Obra Sul."
 
 
@@ -680,7 +696,7 @@ def test_fase3_validacao_bd__rejeitada_noutro_projeto_tambem_sem_motor_e_da_base
 
 def test_fase3_validacao_bd__rejeitada_noutro_projeto_mas_pedida_pelo_codigo(store, project, rejeitada_noutro):
     r = _searcher(store, project).search_item(Engine(FakeProvider(extraction=DUAS_REFERENCIAS)), "Festo PUN-12X2-BL").resultados
-    assert r[0]["referencia"] == "PUN-12X2-BL" and r[0]["confianca"] == "exato" and "Rejeitada" in r[0]["duvida"]
+    assert r[0]["referencia"] == "PUN-12X2-BL" and r[0]["confianca"] == IGUAL and "Rejeitada" in r[0]["duvida"]
 
 
 def test_fase3_validacao_bd__rejeitada_noutro_projeto_mas_validada_neste(store, project, rejeitada_noutro):
@@ -1421,7 +1437,7 @@ def test_catalogo_fontes__unis_finds_codes_and_flags_refurbished(unis, store, pr
                                                             "preco": "12,00 € s/IVA", "confianca": "exato"}]}))
     res = s.search_item(motor, pedido) if com_motor else s.search_without_engine(pedido)
     r = res.resultados[0]
-    assert (r["referencia"], r["confianca"], r["preco"]) == ("6ES7138-4CA00-0AA0", "exato", "12,00 € s/IVA")
+    assert (r["referencia"], r["confianca"], r["preco"]) == ("6ES7138-4CA00-0AA0", FALTA_CONFIRMAR, "12,00 € s/IVA")
     assert "(recondicionado)" in r["descricao"] and "recondicionado" in r["duvida"]  # mesmo que o motor não o diga
     assert not [u for u in log if "search" in u or "?" in u]
 
@@ -1440,7 +1456,7 @@ def test_regras__new_part_wins_over_the_refurbished_one():
     nova = candidate("X", None, "ABC123", None, "novos.pt", "ABC-123", "https://novos.pt/1", score=1.5)
     r = rank_candidates([usada, nova], "ABC-123")  # pedido pelo código: as duas são esta referência
     assert len(r) == 1 and r[0]["fornecedor"] == "novos.pt" and "recondicionado" not in r[0]["duvida"]
-    assert r[0]["confianca"] == "exato" and not [k for k in r[0] if k.startswith("_")]
+    assert r[0]["confianca"] == IGUAL and not [k for k in r[0] if k.startswith("_")]
 
 
 def test_texto__codes_inside_a_request():
@@ -1591,7 +1607,7 @@ def test_catalogo_fontes__search_without_engine_uses_site_catalog(store, project
     s = Searcher(cfg, store, project.id, ligacoes(), web=WebSearcher(cfg, transport=sonepar_transport(log)))
     r = s.search_without_engine("disjuntor de um polo de 16 amperes curva C", 4)
     top = r.resultados[0]
-    assert top["referencia"] == "2CDS211001R0164" and top["marca"] == "ABB" and top["confianca"] == "provável"
+    assert top["referencia"] == "2CDS211001R0164" and top["marca"] == "ABB" and top["confianca"] == IGUAL
     assert top["pedido"] == "disjuntor de um polo de 16 amperes curva C" and top["quantidade"] == 4
     assert "catálogo" in top["duvida"]
     assert not any("/pesquisa/" in p for p in log)  # nem precisou da pesquisa (fraca) da loja
@@ -1606,7 +1622,7 @@ def test_catalogo_fontes__search_without_engine_uses_site_catalog(store, project
     r = s.search_without_engine("disjuntor 25A curva C")  # o de 25 A já não está na listagem
     assert all(x.get("referencia") != "2CDS211001R0254" for x in r.resultados)
     r = s.search_without_engine("2CDS211001R0164")  # código: o índice conhece a referência
-    assert r.resultados[0]["referencia"] == "2CDS211001R0164" and r.resultados[0]["confianca"] == "exato"
+    assert r.resultados[0]["referencia"] == "2CDS211001R0164" and r.resultados[0]["confianca"] == IGUAL
     s.web.close()
 
 
@@ -1880,7 +1896,7 @@ def test_avisos_motor__without_engine_reads_reference_from_shop_pages(store, pro
     top = r.resultados[0]
     assert top["referencia"] == "PUN-12X2-BL" and top["marca"] == "Festo"   # schema.org mpn + brand
     assert top["link"].endswith("/p/tubo-pneumatico-pu-12mm-azul") and top["datasheet"].endswith("pun.pdf")
-    assert top["quantidade"] == 10 and top["confianca"] in ("provável", "alternativa")
+    assert top["quantidade"] == 10 and top["confianca"] in (IGUAL, MUITO_PARECIDO)
     assert "Confirme no link" in top["duvida"]
     # a página do tubo de 8 mm diz só "ref PUN-8X1,25", sem rótulo de fabricante: não é aproveitada
     assert all(x["referencia"] != "PUN-8X1,25" for x in r.resultados)
@@ -1917,9 +1933,8 @@ def test_avisos_motor__simplify_query_spoken_to_shop_terms():
 def test_avisos_motor__one_word_request_is_never_probable(store, project):
     s = _searcher_avisos(store, project)
     r = s.search_without_engine("tubo")
-    # nunca "provável": o pedido não diz nada que se compare. O 1.º fica "a confirmar" (uma alternativa precisa de uma
-    # característica diferente, que aqui não há); os outros são alternativas ao 1.º
-    assert r.resultados and all(x["confianca"] != "provável" for x in r.resultados)
+    # nunca Igual: o pedido não diz nada que se compare; fica Falta confirmar
+    assert r.resultados and all(x["confianca"] != IGUAL for x in r.resultados)
     assert r.resultados[0]["confianca"] == A_CONFIRMAR and "não diz características" in r.resultados[0]["porque"]
     s.web.close()
 
@@ -2192,8 +2207,8 @@ def test_confirmacao__o_que_a_pagina_mostra_fica_igual():
 def test_confirmacao__o_que_nao_mostra_sai_e_avisa():
     r = resultado([PAGINA], referencia="ABC-123", marca="Siemens", descricao="Disjuntor 16A curva C", preco="5,00 €",
                   duvida="Ver calibre.")
-    # o código está lá: o resultado fica (e "provável", não "exato": o pedido não trazia o código)
-    assert r["referencia"] == "ABC-123" and r["confianca"] == "provável"
+    # o código está lá: o resultado fica; o pedido "p" não diz nada que se compare: Falta confirmar (regras 4.2, 4.7)
+    assert r["referencia"] == "ABC-123" and r["confianca"] == FALTA_CONFIRMAR
     assert (r["marca"], r["preco"], r["data"]) == (None, None, None)
     assert r["descricao"] == "Disjuntor 16 A curva D"  # o nome que a loja lhe dá
     assert r["duvida"] == "Não confirmado na página, por isso retirado: marca, preço. Ver calibre."
@@ -2204,7 +2219,7 @@ def test_confirmacao__numa_lista_so_conta_a_linha_do_produto():
     assert r["marca"] is None and r["preco"] is None
     assert r["descricao"] == "Hager Disjuntor 10 A XYZ-1"
     r = resultado([LISTA], referencia="QWE-77", marca="Siemens", descricao="Disjuntor 16A", preco="9,90 €")
-    assert (r["marca"], r["preco"], r["duvida"]) == ("Siemens", "9,90 €", None)
+    assert (r["marca"], r["preco"], r["duvida"]) == ("Siemens", "9,90 €", "A página do produto não foi lida: confirme no link.")
 
 
 def test_confirmacao__a_marca_pode_estar_so_na_lista():
@@ -2595,7 +2610,7 @@ def _linha_contactor(tensao: str, confianca: str = A_CONFIRMAR) -> dict:
 def test_fichas__aplicar_passa_a_confirmar_a_provavel_quando_tudo_confere():
     r = _linha_contactor("24 V")
     aplicar_ficha(r, confirmar_na_ficha("contactor 9A 4kW 24V", CONTACTOR, "3RT2023-1AB00", FICHA_3RT))
-    assert r["confianca"] == "provável"
+    assert r["confianca"] == IGUAL  # Falta confirmar passa a Igual (regra 3.23)
     assert r["medidas"][1][3] == CONFERE and LINHA_24V in r["medidas"][1][2]
     assert "Por confirmar" not in r["duvida"] and "Confirme no link" in r["duvida"]
     assert "ficha técnica" in r["porque"]
@@ -2603,7 +2618,7 @@ def test_fichas__aplicar_passa_a_confirmar_a_provavel_quando_tudo_confere():
 
 def test_fichas__a_ficha_so_confirma_outro_valor_fica_por_confirmar_e_nunca_provavel():
     nf = confirmar_na_ficha("contactor 9A 4kW 230V", CONTACTOR, "3RT2023-1AB00", FICHA_3RT)
-    for antes in (A_CONFIRMAR, "provável"):
+    for antes in (FALTA_CONFIRMAR, IGUAL):  # nunca Igual com outro valor na ficha (regra 3.23)
         r = _linha_contactor("230 V", antes)
         aplicar_ficha(r, nf)
         assert r["confianca"] == A_CONFIRMAR
@@ -2615,9 +2630,9 @@ def test_fichas__a_ficha_so_confirma_outro_valor_fica_por_confirmar_e_nunca_prov
 
 def test_fichas__aplicar_nao_promove_alternativas_nem_com_nao_confere():
     nf = confirmar_na_ficha("contactor 9A 4kW 24V", CONTACTOR, "3RT2023-1AB00", FICHA_3RT)
-    alt = _linha_contactor("24 V", "alternativa")
+    alt = _linha_contactor("24 V", MUITO_PARECIDO)
     aplicar_ficha(alt, nf)
-    assert alt["confianca"] == "alternativa"
+    assert alt["confianca"] == MUITO_PARECIDO
     outra = _linha_contactor("24 V")
     outra["medidas"][2] = ["potência", "4 kW", "5,5 kW", NAO_CONFERE]
     aplicar_ficha(outra, nf)
@@ -2631,7 +2646,7 @@ def test_fichas__aviso_da_ficha_fica_na_duvida_e_a_linha_por_confirmar():
          "duvida": "Por confirmar: 1,6 A.", "porque": "A confirmar: falta confirmar 1,6 A."}
     aplicar_ficha(r, nf)
     assert r["confianca"] == A_CONFIRMAR and r["medidas"][0][3] == POR_CONFIRMAR
-    assert "Por confirmar: 1,6 A." in r["duvida"] and "vários modelos" in r["duvida"]
+    assert "Falta confirmar: 1,6 A." in r["duvida"] and "vários modelos" in r["duvida"]  # regra 4.10
 
 
 def test_fichas__pdf_lido_so_com_pypdf_ate_12_paginas():
@@ -2655,7 +2670,7 @@ def test_fichas__cache_guarda_as_paginas_por_endereco(tmp_path, monkeypatch):
     cache_fichas.guardar_ficha(url, ["pág. 1", "pág. 2"], tmp_path)
     assert cache_fichas.ler_ficha(url, tmp_path) == ["pág. 1", "pág. 2"]
     assert cache_fichas.ler_ficha(url + "?v=2", tmp_path) is None
-    monkeypatch.setattr(cache_fichas, "VALIDADE_DIAS", -1)  # antiga: volta a ler-se
+    valores(monkeypatch, ficha_dias=-1)  # antiga: volta a ler-se
     assert cache_fichas.ler_ficha(url, tmp_path) is None
 
 
@@ -2712,10 +2727,10 @@ def test_fichas__pesquisa_confirma_na_ficha_e_uma_que_falha_nao_estraga_as_outra
     for r, nome in zip(linhas, ("boa", "rebenta", "falta")):
         r["datasheet"] = f"https://www.fornecedor1.pt/fichas/{nome}.pdf"
     linhas[3]["datasheet"] = "https://evil.com/ficha.pdf"
-    linhas[4]["datasheet"], linhas[4]["confianca"] = "https://www.fornecedor1.pt/fichas/opcao.pdf", OPCAO
+    linhas[4]["datasheet"], linhas[4]["opcao"] = "https://www.fornecedor1.pt/fichas/opcao.pdf", True
     res = ItemResult("contactor 9A 4kW 24V", 1, resultados=linhas)
     s._confirmar_nas_fichas(res)
-    assert linhas[0]["confianca"] == "provável" and linhas[0]["medidas"][1][3] == CONFERE
+    assert linhas[0]["confianca"] == IGUAL and linhas[0]["medidas"][1][3] == CONFERE
     for r in linhas[1:4]:  # as que falharam ficam como estavam
         assert r["confianca"] == A_CONFIRMAR and r["medidas"][1][3] == POR_CONFIRMAR
     assert not any("opcao" in u or "evil.com" in u for u in lidas)
@@ -2726,12 +2741,13 @@ def test_fichas__pesquisa_confirma_na_ficha_e_uma_que_falha_nao_estraga_as_outra
 
 
 def _linha_mm506n(*medidas: list) -> dict:
-    """Uma linha "exato" do MM506N com as medidas por confirmar, como sai da pesquisa."""
+    """Uma linha do MM506N pedido pelo código, com as medidas por confirmar, como sai da pesquisa (Falta confirmar,
+    regra 4.2)."""
     falta = ", ".join(m[1] for m in medidas)
-    return {"referencia": "MM506N", "descricao": "Disjuntor motor 1-1,6A 2,5M", "confianca": "exato",
-            "medidas": [list(m) for m in medidas] + [["marca", "Hager", "Hager", CONFERE]],
-            "duvida": "Confirme no link se é o material pedido.",
-            "porque": f"Exato: o código pedido é o deste produto. Por confirmar: {falta}."}
+    return {"referencia": "MM506N", "descricao": "Disjuntor motor 1-1,6A 2,5M", "confianca": FALTA_CONFIRMAR,
+            "este": True, "medidas": [list(m) for m in medidas] + [["marca", "Hager", "Hager", CONFERE]],
+            "duvida": f"Falta confirmar: {falta}. Confirme no link se é o material pedido.",
+            "porque": f"Falta confirmar: {falta} (não está no nome nem na página)."}
 
 
 def test_fichas__varios_valores_com_o_pedido_entre_eles_pede_a_tensao_sem_atencao():
@@ -2744,7 +2760,7 @@ def test_fichas__varios_valores_com_o_pedido_entre_eles_pede_a_tensao_sem_atenca
     assert "Atenção" not in r["duvida"]
     assert ("Poder de corte 100 kA: a ficha técnica tem vários valores conforme a tensão (150 kA a 690 V; " in r["duvida"]
             and "100 kA a 415 V); indique a tensão." in r["duvida"])
-    assert r["confianca"] == "exato" and r["medidas"][0][3] == POR_CONFIRMAR
+    assert r["confianca"] == FALTA_CONFIRMAR and r["medidas"][0][3] == POR_CONFIRMAR
 
 
 def test_fichas__outro_valor_a_tensao_pedida_continua_com_atencao():
@@ -2762,45 +2778,46 @@ def test_fichas__motivo_do_exato_fica_so_com_o_que_falta():
                             FICHA_MM506N)
     r = _linha_mm506n(["poder de corte", "100 kA", "", POR_CONFIRMAR], ["tensão", "415 V", "", POR_CONFIRMAR])
     aplicar_ficha(r, nf)
-    assert r["medidas"][0][3] == CONFERE and r["confianca"] == "exato"
-    assert r["porque"] == "Exato: o código pedido é o deste produto. Por confirmar: 415 V."
+    assert r["medidas"][0][3] == CONFERE and r["confianca"] == FALTA_CONFIRMAR
+    assert r["porque"].startswith("Falta confirmar: 415 V (")  # só o que falta (regra 3.23)
     tudo = _linha_mm506n(["poder de corte", "100 kA", "", POR_CONFIRMAR])
     aplicar_ficha(tudo, nf)
-    assert tudo["porque"] == "Exato: o código pedido é o deste produto."
+    assert tudo["confianca"] == IGUAL and tudo["porque"].startswith("Igual:")
 
 
 # ====================================================================================================================
 # FONTES_PODE_SERVIR
-# Uma fonte com a tensão pedida e mais corrente (ou potência) continua alternativa, mas diz que pode servir e vem antes
-# das outras alternativas. Só nas fontes.
+# Numa fonte, a corrente e a potência são mínimas até `fonte_max_vezes` vezes a pedida: a mais confere e mostra o valor
+# e o pedido ("120 W, pediu 60 W"); abaixo, ou acima do máximo, não confere. Nos outros materiais são fixas.
 # ====================================================================================================================
-@pytest.mark.parametrize("pedido, produto, nota", [
-    ("fonte 24V 500mA", "Fonte de alimentação 24V 2,5A", "corrente superior ao pedido, pode servir"),
-    ("fonte 24V 60W", "Fonte de alimentação 24V 120W", "potência superior ao pedido, pode servir"),
-    ("fonte 24V 500mA", "Fonte de alimentação 24V 0,3A", ""),   # menos corrente: sem nota
-    ("fonte 24V 500mA", "Fonte de alimentação 12V 2,5A", ""),   # outra tensão: sem nota
-    ("disjuntor 16A", "Disjuntor 1P+N 25A curva C", ""),         # só nas fontes
-    ("diferencial 40A 30mA", "Interruptor diferencial 63A 30mA", ""),
-    ("fusível 10A", "Fusível cilíndrico 10x38 16A gG", ""),
-    ("relé térmico 4A", "Relé térmico 6A", ""),
+@pytest.mark.parametrize("pedido, produto, estado, acima", [
+    ("fonte 24V 500mA", "Fonte de alimentação 24V 1A", CONFERE, "1000 mA (escrito 1 A), pediu 500 mA"),
+    ("fonte 24V 60W", "Fonte de alimentação 24V 120W", CONFERE, "120 W, pediu 60 W"),
+    ("fonte 24V 500mA", "Fonte de alimentação 24V 2,5A", NAO_CONFERE, None),  # mais do que 2 vezes
+    ("fonte 24V 500mA", "Fonte de alimentação 24V 0,3A", NAO_CONFERE, None),  # menos corrente
+    ("disjuntor 16A", "Disjuntor 1P+N 25A curva C", NAO_CONFERE, None),         # só nas fontes
+    ("diferencial 40A 30mA", "Interruptor diferencial 63A 30mA", NAO_CONFERE, None),
+    ("fusível 10A", "Fusível cilíndrico 10x38 16A gG", NAO_CONFERE, None),
+    ("relé térmico 4A", "Relé térmico 6A", NAO_CONFERE, None),
 ])
-def test_fontes_pode_servir__so_nas_fontes_com_a_tensao_certa_e_mais_corrente(pedido, produto, nota):
+def test_fontes_pode_servir__so_nas_fontes_com_a_tensao_certa_e_mais_corrente(pedido, produto, estado, acima):
+    """A corrente e a potência de uma fonte são mínimas, de 1 a `fonte_max_vezes` vezes a pedida (regras 3.2, 4.10)."""
     c = comparar(pedido, produto)
-    assert c.pode_servir == nota
-    assert c.diferentes  # continua diferente do pedido
+    assert [m[3] for m in c.medidas if m[0] in ("corrente", "potência")] == [estado]
+    assert c.acima == ((acima,) if acima else ())
 
 
-def test_fontes_pode_servir__continua_alternativa_mas_vem_primeiro():
+def test_fontes_pode_servir__o_exato_antes_do_superior():
+    """O valor exato antes do superior; a de menos corrente não serve e fica excluída (regras 4.1, 5.3)."""
     pedido = "fonte 24V 500mA"
     out = rank_candidates([
         candidate(pedido, 1, "BAIXA-03", None, "f", "Fonte de alimentação 24V 0,3A", "https://www.fornecedor1.pt/p/a", score=0.9),
-        candidate(pedido, 1, "ALTA-25", None, "f", "Fonte de alimentação 24V 2,5A", "https://www.fornecedor1.pt/p/b", score=0.5),
+        candidate(pedido, 1, "ALTA-1", None, "f", "Fonte de alimentação 24V 1A", "https://www.fornecedor1.pt/p/b", score=0.8),
+        candidate(pedido, 1, "EXATA-05", None, "f", "Fonte de alimentação 24V 0,5A", "https://www.fornecedor1.pt/p/c", score=0.4),
     ], pedido)
-    assert [r["referencia"] for r in out] == ["ALTA-25", "BAIXA-03"]
-    assert all(r["confianca"] == "alternativa" for r in out)
-    assert "Corrente superior ao pedido, pode servir." in out[0]["duvida"]
-    assert "pode servir" not in out[1]["duvida"]
-    assert [m[3] for m in out[0]["medidas"] if m[0] == "corrente"] == [NAO_CONFERE]
+    assert [(r["referencia"], r["confianca"]) for r in out] == [("EXATA-05", IGUAL), ("ALTA-1", IGUAL),
+                                                                ("BAIXA-03", NAO_SERVE)]
+    assert "1000 mA (escrito 1 A), pediu 500 mA." in out[1]["duvida"] and out[2]["excluido"]
 
 
 # ====================================================================================================================
@@ -2891,7 +2908,7 @@ def test_paginas__medida_so_no_nome_de_outro_produto_fica_por_confirmar():
     # o DC dos outros produtos não conta; a zona deste diz "Tipo de tensão para atuação AC" e nunca DC: não confere
     # (desde que a zona do produto também contradiz, ver test_referencia_certa__pagina_do_produto_tambem_contradiz)
     assert _medida(r, "AC/DC")[2:] == ["AC (na página)", NAO_CONFERE]
-    assert r["confianca"] != "provável"
+    assert r["confianca"] != IGUAL
 
 
 def test_paginas__relacionados_de_outra_loja_tambem_nao_contam():
@@ -2942,8 +2959,8 @@ def test_paginas__contactor_tensao_so_na_linha_de_comando(pedido, tensao, ac_dc)
 def test_paginas__bobina_ac_ou_dc_sem_o_pedido_dizer_so_avisa():
     c = comparar("contactor 9A 4kW 24V", CONTACTOR, PAGINA_3RT)
     assert c.nota == "Bobina 24 V AC; o pedido não indica AC ou DC"
-    d = decidir(None, False, False, 0, False, c, "provável")
-    assert d["confianca"] == "provável" and "Bobina 24 V AC; o pedido não indica AC ou DC." in d["duvida"]
+    d = decidir(None, False, False, 0, False, c, "")
+    assert d["confianca"] == IGUAL and "Bobina 24 V AC; o pedido não indica AC ou DC." in d["duvida"]
     assert comparar("contactor 9A 24V", "Contactor 3P +1 NA 9A 24 VDC").nota == "Bobina 24 V DC; o pedido não indica AC ou DC"
     assert comparar("contactor 9A 4kW 24V AC", CONTACTOR, PAGINA_3RT).nota == ""   # o pedido já diz
     assert comparar("disjuntor motor 1,6A 24V", "Disjuntor motor 1-1,6A", PAGINA_3RT).nota == ""  # não tem bobina
@@ -2969,7 +2986,7 @@ def test_fichas__bobina_ac_sem_o_pedido_dizer_vai_para_a_duvida_uma_vez():
     assert confirmar_na_ficha("contactor 9A 4kW 24V AC", CONTACTOR, "3RT2023-1AB00", FICHA_3RT).nota == ""
     r = _linha_contactor("24 V")
     aplicar_ficha(r, nf)
-    assert r["confianca"] == "provável" and r["duvida"].count("Bobina 24 V AC") == 1
+    assert r["confianca"] == IGUAL and r["duvida"].count("Bobina 24 V AC") == 1
     ja_dito = _linha_contactor("24 V")
     ja_dito["duvida"] += " Bobina 24 V AC; o pedido não indica AC ou DC."
     aplicar_ficha(ja_dito, nf)
@@ -3576,7 +3593,7 @@ def test_local_confirmado__so_uma_das_guardadas_acabou(store, project, pesquisar
     guardar(store, project, descricao=PEDIDO + " rolo")
     r, calls = pesquisar(pesquisador_local(store, project))
     assert [x["referencia"] for x in r.resultados] == ["PUN-12X2-BL"]
-    assert r.resultados[0]["confianca"] != "alternativa" and calls == [] and len(r.avisos) == 1
+    assert r.resultados[0]["confianca"] == IGUAL and calls == [] and len(r.avisos) == 1  # regra 6.2
 
 
 def test_local_confirmado__o_motor_nao_recebe_as_que_acabaram(store, project):
@@ -3611,7 +3628,7 @@ def test_local_confirmado__sem_rede_responde_na_mesma(store, project, pesquisar)
 
 
 def test_local_confirmado__loja_lenta_nao_prende_a_resposta(store, project, pesquisar, monkeypatch):
-    monkeypatch.setattr(pesquisa_mod, "LIMITE_CONFIRMAR_S", 0.2)
+    valores(monkeypatch, base_espera_s=0.2)
     solta = threading.Event()
 
     def lento(req):
@@ -3853,7 +3870,7 @@ def test_logs__resumo_sem_motor_da_base_local_e_de_uma_excecao(registo, store, p
         s.search_without_engine("tubo")
     sem, local, erro = linhas(registo(), "pesquisa")
     assert sem["modelo"] == "-" and sem["motor"] == "0.00s"
-    assert local["modelo"] == "-" and local["resultado"] == "exato" and local["fontes"] == "1"
+    assert local["modelo"] == "-" and local["resultado"] == IGUAL and local["fontes"] == "1"
     assert erro["resultado"] == "erro"
 
 
@@ -3955,7 +3972,7 @@ def test_motor_falha__da_o_que_as_paginas_mostram(store, project, nivel, motor):
     r = pesquisador_falha(store, project, nivel, log).search_item(Engine(motor), "tubo pneumático 12 mm", 3)
     top = r.resultados[0]
     assert (top["referencia"], top["marca"], top["quantidade"]) == ("PUN-12X2-BL", "Festo", 3)
-    assert top["pedido"] == "tubo pneumático 12 mm" and top["link"] and top["confianca"] != "exato"
+    assert top["pedido"] == "tubo pneumático 12 mm" and top["link"] and not top["este"]
     assert top["motor"] is None and r.motor is None and r.erro is None
     assert [a for a in r.avisos if a.startswith("O motor falhou: Falso:") and "sem motor" in a and ".." not in a]
     assert len(log) == len(set(log))  # nenhuma página pedida duas vezes
@@ -4307,21 +4324,21 @@ def test_opcoes__pedido_largo_mostra_todas_as_opcoes_dos_sites(sonepar, monkeypa
                             (f"Hager - Disjuntor {a} A, curva C, 1p", f"MCN1{a:02d}", str(900 + a)))
     _hager_na_listagem(s, amperes)
     res = s.search_without_engine("disjuntor")
-    confs = [r["confianca"] for r in res.resultados]
-    opcoes = [r for r in res.resultados if r["confianca"] == "opção"]
-    assert confs[0] != "opção" and len(opcoes) >= 5 and res.n_opcoes >= len(opcoes)
+    opcoes = [r for r in res.resultados if r.get("opcao")]  # Falta confirmar, não comparadas (regras 4.5, 4.12)
+    assert all(r["confianca"] == FALTA_CONFIRMAR for r in opcoes)
+    assert not res.resultados[0].get("opcao") and len(opcoes) >= 5 and res.n_opcoes >= len(opcoes)
     assert res.resultados[0]["referencia"].startswith("MCN1") and res.resultados[0]["preco"] is None
-    lidos = [r for r in res.resultados if r["confianca"] != "opção"]
-    assert all(confs.index("opção") > res.resultados.index(r) for r in lidos)  # os lidos na loja vêm primeiro
+    lidos = [r for r in res.resultados if not r.get("opcao")]
+    assert all(res.resultados.index(opcoes[0]) > res.resultados.index(r) for r in lidos)  # os lidos vêm primeiro (5.3)
     assert res.n_opcoes == len(opcoes) and not any("mostram-se" in a for a in res.avisos)  # mostram-se todas
     refs = [r["referencia"] for r in res.resultados if r["referencia"]]
     assert len(refs) == len(set(refs))  # nenhuma repetida
     assert all(r["fornecedor"] == "loja.sonepar.pt" and r["link"] for r in opcoes)
     por_ler = [r for r in opcoes if not r["referencia"]]  # os ABB que só o mapa do site conhece: lê-se a pedido
     assert por_ler and all("clique duas vezes" in r["duvida"] and not can_validate(r) for r in por_ler)
-    assert len(opcoes) + len([c for c in confs if c != "opção"]) >= len(amperes)  # nenhum disjuntor ficou de fora
+    assert len(res.resultados) >= len(amperes)  # nenhum disjuntor ficou de fora
     codigo = s.search_without_engine("2CDS211001R0164")  # com código, a resposta é essa: sem opções
-    assert "opção" not in [r["confianca"] for r in codigo.resultados]
+    assert not any(r.get("opcao") for r in codigo.resultados)
 
 
 def test_opcoes__referencia_que_falta_le_se_na_pagina(sonepar):
@@ -4352,8 +4369,8 @@ def test_opcoes__tabela_mostra_opcoes_e_le_as_referencias(qapp):
     r["referencia"] = "H07VK4PT"
     t.atualizar([r])
     assert t.table.item(0, col).text() == "H07VK4PT" and t.table.item(0, 0).flags() & Qt.ItemIsUserCheckable
-    t.f_conf.setCurrentText("opção")
-    assert t.visible_rows() == [r]
+    t.f_conf.setCurrentText(FALTA_CONFIRMAR)  # "opção" é hoje Falta confirmar (regra 4.12)
+    assert t.f_conf.currentText() == FALTA_CONFIRMAR and t.visible_rows() == [r]
     t.deleteLater()
 
 
@@ -4377,11 +4394,11 @@ def janela_niveis(store, monkeypatch):
 def test_opcoes__resumo_conta_as_opcoes(janela_niveis):
     v = janela_niveis.vista()
     res = ItemResult(pedido="cabo", quantidade=None, n_opcoes=812, resultados=[
-        {"referencia": "R1", "marca": "Nexans", "confianca": "provável", "duvida": None},
-        {"referencia": "R2", "marca": None, "confianca": "opção", "duvida": None},
-        {"referencia": "R3", "marca": None, "confianca": "alternativa", "duvida": None}])
+        {"referencia": "R1", "marca": "Nexans", "confianca": IGUAL, "duvida": None},
+        {"referencia": "R2", "marca": None, "confianca": FALTA_CONFIRMAR, "opcao": True, "duvida": None},
+        {"referencia": "R3", "marca": None, "confianca": MUITO_PARECIDO, "duvida": None}])
     texto = v._summary(res)
-    assert "Alternativas: R3" in texto and "R2" not in texto and "Mais 812 opções" in texto
+    assert "Muito parecidos: R3" in texto and "R2" not in texto and "Mais 812 opções" in texto
     res.resultados = res.resultados[1:2]
     assert v._summary(res) == "cabo: 812 opções nos sites. Escolha na tabela (Filtrar ajuda a encontrar)."
 
@@ -4535,9 +4552,17 @@ def test_conversa__voltar_e_demasiadas_pesquisas():
     p = responder(g, "6A", "10A", "16A", "20A", "25A", "32A", "40A")
     while isinstance(p, Pergunta):
         p = responder(g)
-    assert len(p.pesquisas) == 14 > MAX_PESQUISAS and p.demais
+    assert len(p.pesquisas) == 14 > parametros.v().pesquisas_max and p.demais
     g.voltar()
     assert g.atual().chave == "quantidade"
+
+
+def test_conversa__vazia_fica_ao_centro_com_saudacao(qapp):
+    c = PainelConversa()
+    assert not c.boas_vindas.isHidden() and c.coluna.stretch(c.coluna.count() - 1) == 1  # ao centro
+    c.chips["Pneumático"].click()
+    assert c.boas_vindas.isHidden() and c.coluna.stretch(c.coluna.count() - 1) == 0  # depois, em baixo, como num chat
+    assert c.bolhas()[:2] == ["Que tipo de material procura?", "Pneumático"]
 
 
 def test_conversa__painel_responde_com_cliques_e_texto(qapp):
@@ -4634,7 +4659,7 @@ def test_questionario__nao_sei_decisivo_pede_outra_ronda_no_maximo_duas():
     g.receber(ler_questionario({"material": "mola de gás", "perguntas": [
         {"nome": "Força", "pergunta": "Que força?", "decisiva": True, "opcoes": ["100N", "200N"]}]}))
     g.responder([])
-    assert g.rondas == MAX_RONDAS and g.atual().chave == "quantidade"  # não pede uma terceira
+    assert g.rondas == parametros.v().rondas_max and g.atual().chave == "quantidade"  # não pede uma terceira
     g.responder([])
     assert g.atual().pesquisas == ["mola de gás"]
 
@@ -4831,7 +4856,7 @@ def test_robustez__brand_without_menu_categories_and_store_code_is_exact():
              titulo="3RT2936-4EA2 CONTACTOR | Sonepar Portugal",
              texto="Reles Protecção Siemens - 3RT2936-4EA2 CONTACTOR Ref. fabricante 3RT29364EA2 Ref. Sonepar 248623")
     r = extract_without_engine([p], "248623")[0]
-    assert r["referencia"] == "3RT2936-4EA2" and r["marca"] == "Siemens" and r["confianca"] == "exato"
+    assert r["referencia"] == "3RT2936-4EA2" and r["marca"] == "Siemens" and r["confianca"] == IGUAL
 
 
 # ====================================================================================================================
@@ -6047,9 +6072,10 @@ def test_exa__desligada_nao_chama_nem_mostra_botao(store, project, chave_exa):
 
 @pytest.mark.parametrize("niveis, esperado", [
     ([NAO_ENCONTRADO], CHAMAR), (["alternativa", OPCAO], CHAMAR), ([A_CONFIRMAR, "alternativa"], BOTAO),
-    (["provável", A_CONFIRMAR], NAO), (["exato"], NAO)])
+    (["provável", A_CONFIRMAR], NAO), (["exato"], NAO), ([MUITO_PARECIDO, NAO_SERVE], CHAMAR), ([IGUAL], NAO)])
 def test_exa__quando_se_chama(niveis, esperado):
-    assert quando_chamar([linha("x", n) for n in niveis]) == esperado
+    """Pára no primeiro Igual; as opções (não comparadas) não contam (regras 6.1, 4.12)."""
+    assert quando_chamar([{**linha("x", n), "opcao": n == OPCAO} for n in niveis]) == esperado
 
 
 @pytest.mark.parametrize("nivel, botao", [("exato", None), ("provável", None), (A_CONFIRMAR, PROCURAR_TAMBEM)])
@@ -6146,10 +6172,10 @@ def test_exa__a_referencia_esta_escrita_na_pagina_e_diz_de_onde_veio(store, proj
     [r] = res.resultados  # o "não encontrado" das lojas deixou de o ser
     assert (r["referencia"], r["marca"], r["fornecedor"], r["origem"], r["link"]) == (
         "QSL-10H", "Festo", "Exa · festo.com", "exa", FESTO_PT)
-    assert r["confianca"] == "provável" and "encontrada pela Exa" in r["duvida"]
+    assert r["confianca"] == IGUAL and "encontrada pela Exa" in r["duvida"]
     assert r["datasheet"] == "https://www.festo.com/media/qsl_dados.pdf"
     assert "LCP45" not in json.dumps(res.resultados)  # o JSON-LD de outro produto não conta
-    # a página em português primeiro; deu "provável", por isso não se abriu mais nenhuma (a espanhola é a mesma)
+    # a página em português primeiro; deu Igual, por isso não se abriu mais nenhuma (a espanhola é a mesma)
     assert log == [FESTO_PT] and len(pedidos) == 1
     assert any("Parou aqui" in x for x in res.processo["exa"])
 
@@ -6197,7 +6223,7 @@ def test_exa__pagina_de_serie_e_opcao_sem_referencia(store, project, chave_exa):
     s._na_web(res)
     [r] = res.resultados
     assert (r["confianca"], r["referencia"], r["duvida"], r["descricao"]) == (
-        OPCAO, "", SERIE_ESCOLHA, "Cilindro padronizado DSBC")
+        FALTA_CONFIRMAR, "", SERIE_ESCOLHA, "Cilindro padronizado DSBC") and r["opcao"]  # regra 4.5
     assert not can_validate(r) and "DSBC-32-100-PPVA-N3" not in json.dumps(res.resultados)  # nunca se monta o código
     assert len(pedidos) == 1 and res.n_opcoes == 1  # a série chegou: não se pesquisa em inglês
 
@@ -6214,7 +6240,8 @@ def test_exa__pagina_que_nao_se_le_fica_so_com_o_link(store, project, chave_exa,
     res = sem_resposta("racor cotovelo 10mm")
     s._na_web(res)
     [r] = res.resultados
-    assert (r["confianca"], r["referencia"], r["link"], r["origem"]) == (OPCAO, "", url, "exa") and not can_validate(r)
+    assert (r["confianca"], r["referencia"], r["link"], r["origem"]) == (FALTA_CONFIRMAR, "", url, "exa") and r["opcao"]
+    assert not can_validate(r)
     assert motivo in r["duvida"] and any(motivo in a and "só com o link" in a for a in res.avisos)
     assert "/privado/" not in " ".join(log)  # o robots.txt não deixa: nem se pede
 
@@ -6226,7 +6253,7 @@ def test_exa__pdf_mostra_se_so_o_link_e_nao_se_descarrega(store, project, chave_
     res = sem_resposta("racor cotovelo 10mm")
     s._na_web(res)
     [r] = res.resultados
-    assert (r["confianca"], r["referencia"], r["link"]) == (OPCAO, "", pdf) and "PDF" in r["duvida"]
+    assert (r["confianca"], r["referencia"], r["link"]) == (FALTA_CONFIRMAR, "", pdf) and "PDF" in r["duvida"]
     assert pdf not in log
 
 
@@ -6235,7 +6262,7 @@ def test_exa__codigo_no_titulo_que_nao_esta_no_texto_nao_conta(store, project, c
     res = sem_resposta("sensor indutivo M12")
     s._na_web(res)
     [r] = res.resultados
-    assert (r["confianca"], r["referencia"]) == (OPCAO, "") and "não mostra uma referência" in r["duvida"]
+    assert (r["confianca"], r["referencia"]) == (FALTA_CONFIRMAR, "") and "não mostra uma referência" in r["duvida"]
 
 
 def test_exa__no_maximo_4_paginas_por_pesquisa(store, project, chave_exa):
@@ -6279,7 +6306,7 @@ def test_exa__ficha_tecnica_do_fabricante_confirma_medidas(store, project, chave
     res = sem_resposta("racor cotovelo 10mm 10 bar")  # a página não diz a pressão; a ficha diz
     s._na_web(res)
     r = res.resultados[0]
-    assert r["referencia"] == "QSL-10H" and r["confianca"] == "provável"
+    assert r["referencia"] == "QSL-10H" and r["confianca"] == IGUAL
     # pela medida, não pela posição: depois dela vem a linha da forma ("cotovelo", que a página diz "em L")
     pressao = next(m for m in r["medidas"] if m[0] == "pressão")
     assert pressao[1] == "10 bar" and pressao[3] == CONFERE
@@ -6411,7 +6438,7 @@ def test_exa__sem_chave_nao_chama(store, project):
 
 
 def test_exa__mais_de_8_s_nao_se_espera(store, project, chave_exa, monkeypatch):
-    monkeypatch.setattr(pesquisa_web, "LIMITE_EXA_S", 0.2)
+    valores(monkeypatch, exa_espera_s=0.2)
     s = com_exa(store, project, [[FESTO_PT]], atraso_exa=1.5)
     res = sem_resposta("racor cotovelo 10mm")
     t0 = time.perf_counter()
@@ -6421,7 +6448,7 @@ def test_exa__mais_de_8_s_nao_se_espera(store, project, chave_exa, monkeypatch):
 
 
 def test_exa__no_maximo_20_s_por_pedido(store, project, chave_exa, monkeypatch):
-    monkeypatch.setattr(pesquisa_web, "LIMITE_TOTAL_S", 1.5)
+    valores(monkeypatch, exa_tempo_s=1.5)
     log = []
     s = com_exa(store, project, [[f"https://fabricante3.com/produto/p{i}" for i in range(1, 5)]], log=log,
                 atraso_paginas=0.6)
@@ -6511,11 +6538,11 @@ def test_codigos__sem_motor_codigo_diferente_e_alternativa_com_os_dois_codigos()
     [r] = rank_candidates([candidate(pedido, None, "MN1H-2-3/8-MS", "Festo", "fornecedor1.pt",
                                      "Electroválvula Festo MN1H-2-3/8-MS 3/8", "https://www.fornecedor1.pt/p/mn1h",
                                      score=0.9)], pedido)
-    assert r["confianca"] == "alternativa"
+    assert r["confianca"] == FALTA_CONFIRMAR  # outro código: no máximo Falta confirmar (regra 4.5)
     assert r["duvida"].startswith("Pediu MNH1H-2-3/8-MS, encontrei MN1H-2-3/8-MS; confirme o código.")
     [r] = rank_candidates([candidate(pedido, None, "MNH1H 2-3/8 MS", "Festo", "fornecedor1.pt", "Electroválvula Festo",
                                      "https://www.fornecedor1.pt/p/mnh1h", score=0.9)], pedido)
-    assert r["confianca"] == "exato"  # o mesmo código, escrito com espaços
+    assert r["confianca"] == IGUAL  # o mesmo código, escrito com espaços
 
 
 def test_codigos__com_motor_codigo_diferente_e_alternativa():
@@ -6525,7 +6552,7 @@ def test_codigos__com_motor_codigo_diferente_e_alternativa():
                "nome": "Electroválvula Festo MN1H-2-3/8-MS"}]
     [r] = postprocess([{"referencia": "MN1H-2-3/8-MS", "fonte": 1, "confianca": "provável"}], pedido=pedido,
                       quantidade=None, sources=fontes, allowed=ALLOWED, rejected=set())
-    assert r["confianca"] == "alternativa" and "Pediu MNH1H-2-3/8-MS, encontrei MN1H-2-3/8-MS" in r["duvida"]
+    assert r["confianca"] == FALTA_CONFIRMAR and "Pediu MNH1H-2-3/8-MS, encontrei MN1H-2-3/8-MS" in r["duvida"]
 
 
 def test_codigos__base_local_codigo_diferente_e_alternativa(store, project):
@@ -6534,7 +6561,7 @@ def test_codigos__base_local_codigo_diferente_e_alternativa(store, project):
                 "descricao": "Electroválvula Festo MN1H-2-3/8-MS", "preco": None, "data": None, "datasheet": None,
                 "link": None, "projeto": "Obra Teste", "score": 0.95, "pedido_original": "electroválvula MN1H"}
     [r] = s._local_results("Festo MNH1H-2-3/8-MS", None, [guardada])
-    assert r["confianca"] == "alternativa" and "Pediu MNH1H-2-3/8-MS, encontrei MN1H-2-3/8-MS" in r["duvida"]
+    assert r["confianca"] == FALTA_CONFIRMAR and "Pediu MNH1H-2-3/8-MS, encontrei MN1H-2-3/8-MS" in r["duvida"]
 
 
 def test_codigos__modelo_nunca_e_referencia_nas_lojas_nem_no_motor():
@@ -6551,7 +6578,7 @@ def test_codigos__modelo_nunca_e_referencia_nas_lojas_nem_no_motor():
     [r] = rank_candidates([candidate("2404-P4-VH-XX-ENG", None, "2404-P4-VH-XX-ENG", None, "unisgroup.com",
                                      "Controlador 2404-P4-VH-XX-ENG", "https://www.unisgroup.com/x", score=1)],
                           "2404-P4-VH-XX-ENG")
-    assert r["confianca"] == "exato"
+    assert r["confianca"] == IGUAL
 
 
 def test_codigos__exa_modelo_no_nome_e_pagina_da_serie(store, project, chave_exa):
@@ -6560,7 +6587,7 @@ def test_codigos__exa_modelo_no_nome_e_pagina_da_serie(store, project, chave_exa
     res = sem_resposta("cilindro pneumático Festo, diâmetro 32, curso 100")
     s._na_web(res)
     [r] = res.resultados
-    assert (r["confianca"], r["referencia"], r["duvida"]) == (OPCAO, "", SERIE_ESCOLHA)
+    assert (r["confianca"], r["referencia"], r["duvida"]) == (FALTA_CONFIRMAR, "", SERIE_ESCOLHA)
     assert "(DSBC)" in r["porque"] and "1463254" not in r["referencia"]
     assert len(pedidos) == 1  # a série chegou: não se pesquisa em inglês
 
@@ -6570,7 +6597,7 @@ def test_codigos__exa_codigo_diferente_do_pedido_e_alternativa(store, project, c
     res = sem_resposta("Festo MNH1H-2-3/8-MS")
     s._na_web(res)
     r = res.resultados[0]
-    assert (r["referencia"], r["confianca"]) == ("MN1H-2-3/8-MS", "alternativa")
+    assert (r["referencia"], r["confianca"]) == ("MN1H-2-3/8-MS", FALTA_CONFIRMAR)
     assert r["duvida"].startswith("Pediu MNH1H-2-3/8-MS, encontrei MN1H-2-3/8-MS; confirme o código.")
 
 
@@ -6685,7 +6712,7 @@ def test_tipos__nenhum_do_tipo_segue_para_a_web(store, project, monkeypatch, cha
     res = s.search_without_engine(CILINDRO)
     assert len(pedidos) == 1
     [r] = [x for x in res.resultados if x.get("origem") == "exa"]
-    assert (r["confianca"], r["referencia"], r["descricao"]) == (OPCAO, "", "Cilindro padronizado DSBC")
+    assert (r["confianca"], r["referencia"], r["descricao"]) == (FALTA_CONFIRMAR, "", "Cilindro padronizado DSBC")
     assert not any(x["referencia"] in ("201430", "201437") for x in res.resultados)
 
 
@@ -6717,7 +6744,7 @@ def test_tipos__motor_falhou_e_a_web_continua(store, project, chave_exa):
     res = sem_resposta("cilindro diâmetro 32 curso 100")
     res.erro = "Google Gemini: sem ligação ao endpoint (ReadTimeout)."
     s._na_web(res)
-    assert len(pedidos) == 1 and res.resultados[0]["confianca"] == OPCAO
+    assert len(pedidos) == 1 and res.resultados[0]["confianca"] == FALTA_CONFIRMAR
     assert res.erro is None and res.motor is None
     assert [a for a in res.avisos if a.startswith("O motor falhou: Google Gemini: sem ligação ao endpoint "
                                                   "(ReadTimeout). Os resultados")]
@@ -6735,7 +6762,7 @@ def test_codigos__variante_fica_no_maximo_a_confirmar():
     assert r["duvida"].startswith("Pediu 5SY4116, encontrei 5SY4116-7; confirme o sufixo.")
     assert "sufixo tem de ser confirmado" in r["porque"]
     r = rank_candidates([cand("5SY4116-7"), cand("5SY4116-8")], pedido)[0]
-    assert r["confianca"] == "alternativa" and "Há mais do que um código que começa assim." in r["duvida"]
+    assert r["confianca"] == FALTA_CONFIRMAR and "Há mais do que um código que começa assim." in r["duvida"]
     fontes = [{"tipo": "web", "url": "https://www.fornecedor1.pt/p/5sy", "fornecedor": "fornecedor1.pt",
                "texto": "Disjuntor Siemens 5SY4116-7 1P C16", "pdfs": [], "ref": None, "lista": False,
                "nome": "Disjuntor Siemens 5SY4116-7 1P C16"}]
@@ -6807,8 +6834,12 @@ def test_conversa__motor_falhou_e_as_fixas_nao_perguntam_a_marca(qapp):
 def test_motor_pausa__limites_pedidos():
     import app.servicos.pausa_motor as pm
     import app.ui.conversa as conversa
-    assert (oc.LIMITE_POR_MODELO_S, oc.LIMITE_TOTAL_S, oc.SOBRECARGAS_SEGUIDAS) == (45.0, 60.0, 2)
-    assert pm.PAUSA_S == 300 and conversa.PRAZO_MOTOR_S == 10
+    x = parametros.v()
+    assert (x.motor_modelo_s, x.motor_total_s, x.motor_503_seguidos) == (45, 60, 2)
+    assert x.motor_pausa_minutos * 60 == 300 and conversa.PRAZO_MOTOR_S == 10
+    pausa = pm.PausaDoMotor(relogio=lambda: 0.0)
+    pausa.pausar()  # sem segundos: os do regras.toml
+    assert pausa._ate == 300
     assert max(n.limite_s for n in NIVEIS.values()) <= 45
     assert AVISO_PAUSA == "Motor sobrecarregado; resultados sem motor."  # sem "IA" nos textos visíveis
 
@@ -6844,7 +6875,7 @@ def test_motor_pausa__dois_503_seguidos_desiste_em_todos_os_modelos(monkeypatch)
 
 
 def test_motor_pausa__um_modelo_lento_espera_no_maximo_o_limite(monkeypatch, servidor_lento):
-    monkeypatch.setattr(oc, "LIMITE_POR_MODELO_S", 0.4)
+    valores(monkeypatch, motor_modelo_s=0.4)
     monkeypatch.setattr(oc, "_CHEIO", {})
     servidor_lento.demora = {"lento": 5}
     cfg = OpenAIConfig(nome="X", base_url=servidor_lento.url, modelo="lento")
@@ -6856,10 +6887,10 @@ def test_motor_pausa__um_modelo_lento_espera_no_maximo_o_limite(monkeypatch, ser
 
 def test_motor_pausa__o_pedido_inteiro_espera_no_maximo_o_total(monkeypatch, servidor_lento):
     monkeypatch.setattr(oc, "LIMITE_COM_RESERVA_S", 0.4)
-    monkeypatch.setattr(oc, "LIMITE_POR_MODELO_S", 5.0)
+    valores(monkeypatch, motor_modelo_s=5.0)
     # 1,6 s no total: o primeiro modelo gasta 0,4 s mais a ligação nova (cerca de 0,35 s), e a reserva só se tenta se
     # sobrar pelo menos 0,5 s
-    monkeypatch.setattr(oc, "LIMITE_TOTAL_S", 1.6)
+    valores(monkeypatch, motor_total_s=1.6)
     monkeypatch.setattr(oc, "_CHEIO", {})
     servidor_lento.demora = {"lento": 5, "reserva": 5}
     cfg = OpenAIConfig(nome="X", base_url=servidor_lento.url, modelo="lento", modelo_reserva="reserva")
@@ -7002,10 +7033,11 @@ def test_opcoes__outro_tipo_escondido_e_sem_tipo_no_fim(store, project, monkeypa
     alternativa = {**not_found(CILINDRO), "referencia": "X-9", "confianca": "alternativa", "descricao": "Cilindro X"}
     res = ItemResult(pedido=CILINDRO, quantidade=None, resultados=[alternativa])
     s._juntar_opcoes(res)
-    assert [r["referencia"] for r in res.resultados] == ["X-9", "DSBC-1", "D-2", "T-1"]  # sem tipo: no fim de tudo
-    assert "O nome não diz se é um cilindro pneumático" in res.resultados[-1]["porque"]
+    # por grupos: Falta confirmar (as opções; a sem tipo no fim do grupo) e depois Muito parecido (regras 5.2, 5.4)
+    assert [r["referencia"] for r in res.resultados] == ["DSBC-1", "D-2", "T-1", "X-9"]
+    assert "O nome não diz se é um cilindro pneumático" in res.resultados[2]["porque"]
     assert sorted(r["referencia"] for r in res.escondidas) == ["A-1", "C-1", "F-1"]
-    assert all(r["confianca"] == OPCAO and "Escondida" in r["porque"] for r in res.escondidas)
+    assert all(r["confianca"] == FALTA_CONFIRMAR and "Escondida" in r["porque"] for r in res.escondidas)
     assert res.n_opcoes == 3  # as escondidas não contam
     assert res.processo["opcoes_escondidas"][0].startswith("3 opções de outro tipo escondidas")
 
@@ -7091,25 +7123,26 @@ def test_referencia_certa__le_so_a_zona_do_produto_e_mostra_a_linha(store, proje
     res = sem_resposta("fonte de alimentação 24V 5A")
     s._na_web(res)
     [r] = res.resultados
-    assert (r["confianca"], r["referencia"]) == (OPCAO, "") and "vários produtos" in r["duvida"] and log == []
+    assert (r["confianca"], r["referencia"]) == (FALTA_CONFIRMAR, "") and "vários produtos" in r["duvida"] and log == []
 
 
 def test_referencia_certa__nivel_pelas_caracteristicas_nunca_pela_semelhanca():
-    """Regra 2: tudo conforme, "provável"; algo por confirmar, "a confirmar"; algo diferente, "alternativa" com o
-    motivo. A semelhança das palavras (aqui baixa: 0,30) não decide o nível."""
+    """Tudo confere, Igual; algo por confirmar, Falta confirmar; algo que não confere, Não serve com o motivo. A
+    semelhança das palavras (aqui baixa: 0,30) não decide o resultado (regras 4.1, 4.2, 4.4, 4.7)."""
     completo = XS612 + ", NO, 3 wires"
     [r] = rank_candidates([_cand_tm("XS612B1PAL2", completo, 0.30)], SENSOR_TM)
-    assert r["confianca"] == "provável" and "Todas as medidas pedidas conferem" in r["porque"]
+    assert r["confianca"] == IGUAL and "todas as características pedidas conferem" in r["porque"]
     [r] = rank_candidates([_cand_tm("XS612B1PAL2", XS612, 0.30)], SENSOR_TM)  # o título não diz NO nem 3 fios
     assert r["confianca"] == A_CONFIRMAR and "NO" in r["porque"] and "3 fios" in r["porque"]
     [r] = rank_candidates([_cand_tm("XS612B1PAL2", XS612, 0.30, texto="Output 1 NO\nWiring 3-wire")], SENSOR_TM)
-    assert r["confianca"] == "provável"  # a página do produto confirma o que o título não diz
+    assert r["confianca"] == IGUAL  # a página do produto confirma o que o título não diz
     [r] = rank_candidates([_cand_tm("XS112B3PAL2", XS112, 0.95)], SENSOR_TM)
-    assert r["confianca"] == "alternativa" and "12-24 V em vez de 12-48 V" in r["porque"]
+    assert r["confianca"] == NAO_SERVE and "12-24 V em vez de 12-48 V" in r["porque"]
 
 
 def test_referencia_certa__menos_caracteristicas_diferentes_primeiro():
-    """Regra 3: primeiro o que tem menos características diferentes; a semelhança só desempata."""
+    """Primeiro o valor exato, depois o superior; o que não confere fica excluído. A semelhança só desempata (regras
+    3.2, 4.1, 5.3)."""
     def c(ref, nome, score):
         return candidate(FONTE_PSU, None, ref, "Siemens", "f", nome, f"https://x/{ref}", score=score)
     out = rank_candidates([
@@ -7117,8 +7150,8 @@ def test_referencia_certa__menos_caracteristicas_diferentes_primeiro():
         c("6EP1334-2BA20", "Fonte de alimentação SITOP PSU100S 24 V DC/10 A monofásica 120/230 V AC", 0.60),
         c("6EP1333-2BA20", "Fonte de alimentação SITOP PSU100S 24 V DC/5 A monofásica 120/230 V AC", 0.20)], FONTE_PSU)
     assert [(r["referencia"], r["confianca"]) for r in out] == [
-        ("6EP1333-2BA20", "provável"), ("6EP1334-2BA20", "alternativa"), ("6EP1333-2BL20", "alternativa")]
-    assert "gama PSU100L em vez de PSU100S" in out[2]["porque"]
+        ("6EP1333-2BA20", IGUAL), ("6EP1334-2BA20", IGUAL), ("6EP1333-2BL20", NAO_SERVE)]
+    assert "10 A, pediu 5 A." in out[1]["duvida"] and "Muda: gama PSU100L em vez de PSU100S." in out[2]["duvida"]
 
 
 def test_referencia_certa__subtipos_sao_tipos_diferentes():
@@ -7139,8 +7172,8 @@ def test_referencia_certa__subtipos_sao_tipos_diferentes():
 def test_referencia_certa__saida_contacto_fios_corrente_e_cabo_em_portugues_e_ingles():
     """Regra 5: PNP/NPN, NO/NC, número de fios, AC/DC e comprimento do cabo comparam-se, em português e em inglês."""
     c = comparar(SENSOR_TM, "Inductive sensor M12, Sn 4 mm, NPN, NC, 2-wire, 12...48 VAC, cable 5 m", "", "Telemecanique")
-    assert set(c.diferentes) == {"NPN em vez de PNP", "NC em vez de NO", "2 fios em vez de 3 fios", "AC em vez de DC",
-                                 "comprimento do cabo 5 m em vez de comprimento do cabo 2 m"}
+    assert set(c.diferentes) == {"NPN em vez de PNP", "NC em vez de NO", "2 fios em vez de 3 fios", "AC em vez de DC"}
+    assert "comprimento do cabo 5 m, pediu comprimento do cabo 2 m" in c.acima  # mínima (regra 3.2)
     for nome in ("SENSOR INDUTIVO M12 4MM PNP NA 3 FIOS 12-48VCC CABO 2M",  # como as lojas escrevem
                  "Inductive sensor M12, Sn 4 mm, PNP, normally open, 3 wires, 12-48 V direct current, cable length 2 m"):
         c = comparar(SENSOR_TM, nome, "", "Telemecanique")
@@ -7161,10 +7194,10 @@ def test_referencia_certa__uma_gama_nao_e_uma_referencia():
     nome = "Fonte de alimentação SITOP {} 24 V DC/5 A monofásica 120/230 V AC"
     [r] = rank_candidates([candidate(FONTE_PSU, None, "6EP1333-2BA20", "Siemens", "f", nome.format("PSU100S"),
                                      "https://x/a", score=0.4)], FONTE_PSU)
-    assert r["confianca"] == "provável" and "Pediu PSU100S" not in (r["duvida"] or "")
+    assert r["confianca"] == IGUAL and "Pediu PSU100S" not in (r["duvida"] or "")
     assert ["gama", "PSU100S", "PSU100S", CONFERE] in r["medidas"]
     c = comparar(FONTE_PSU, nome.format("PSU100L"), "", "Siemens")
-    assert c.diferentes == ("gama PSU100L em vez de PSU100S",)
+    assert not c.diferentes and c.muda == ("gama PSU100L em vez de PSU100S",)  # flexível na mesma marca (2.3)
 
 
 def exa_com_titulos(links: list[tuple[str, str]]) -> httpx.MockTransport:
@@ -7189,7 +7222,7 @@ def com_exa_titulos(store, project, links: list[tuple[str, str]], log=None, tmp=
 
 def test_referencia_certa__codigo_no_titulo_de_pagina_que_nao_se_le(win, store, chave_exa, monkeypatch, tmp_path):
     """Regra 7: uma página que não se lê, com um código no título, mostra o código com "Código no título; página não
-    verificada". Fica "opção", acima das alternativas com características diferentes, e só se guarda com confirmação.
+    verificada". Fica "Falta confirmar", acima dos "Muito parecido", e só se guarda com confirmação (regras 5.2, 4.12).
     O robots.txt e o HTTP 403 nunca se contornam."""
     log = []
     v = win.vista()
@@ -7201,7 +7234,7 @@ def test_referencia_certa__codigo_no_titulo_de_pagina_que_nao_se_le(win, store, 
     res = ItemResult(pedido, None, resultados=[diferente])
     s._na_web(res)
     refs = [(r["referencia"], r["confianca"]) for r in res.resultados]
-    assert refs == [("QSL-10H", OPCAO), ("KQ2L10-02AS", OPCAO), ("QSL-8H", "alternativa")]
+    assert refs == [("QSL-10H", FALTA_CONFIRMAR), ("KQ2L10-02AS", FALTA_CONFIRMAR), ("QSL-8H", MUITO_PARECIDO)]
     r = res.resultados[0]
     assert r["verificado"] is False and r["duvida"].startswith("Código no título; página não verificada")
     assert "/privado/" not in " ".join(log)  # o robots.txt não deixa: nem se pede
@@ -7242,7 +7275,7 @@ def test_referencia_certa__low_mostra_ja_sem_motor_e_o_motor_tem_15_s(store, pro
     assert NIVEIS["low"].motor_total_s == 15 and NIVEIS["medium"].motor_total_s is None
     vistos = []
     s = pesquisador_niveis(store, project, "low")
-    s.parcial, s.nivel = vistos.append, replace(s.nivel, motor_total_s=0.3)
+    s.parcial, s.nivel = vistos.append, replace(s.nivel, motor_total=0.3)
     r = s.search_item(Engine(_MotorLento()), "tubo pneumático 12 mm")
     assert [x.resultados[0]["referencia"] for x in vistos] == ["PUN-12X2-BL"] and vistos[0].motor is None
     assert r.motor is None and r.erro is None and r.resultados[0]["referencia"] == "PUN-12X2-BL"
@@ -7272,9 +7305,10 @@ FONTES_24V_5A = [("FA-1", "Fonte de alimentação 24 V DC 5 A 120 W calha DIN", 
                  ("FA-3", "Fonte de alimentação 24 V DC 5 A 120 W calha DIN", "Siemens")]
 
 
-def test_referencia_certa__varios_que_servem_ficam_a_confirmar_com_o_que_os_distingue():
-    """Regra 11: vários produtos conferem em tudo e o pedido não tem código: nenhum é "provável". Ficam todos "a
-    confirmar", com quantos são e o que os distingue. Sem motor (rank_candidates) e com motor (postprocess)."""
+def test_referencia_certa__varios_que_servem_ficam_iguais_com_o_que_os_distingue():
+    """Vários produtos servem e o pedido não tem código: ficam todos Igual, com quantos são e o que os distingue
+    (regra 4.4); o de corrente superior também serve, mas vem depois dos exatos (3.2, 5.3). Sem motor
+    (rank_candidates) e com motor (postprocess)."""
     pedido = "fonte 24V 5A"
 
     def cand(i, ref, nome, marca):  # rank_candidates tira os campos internos a cada candidato: um novo de cada vez
@@ -7284,21 +7318,21 @@ def test_referencia_certa__varios_que_servem_ficam_a_confirmar_com_o_que_os_dist
     cands.append(candidate(pedido, None, "FA-10", "Siemens", "f", "Fonte de alimentação 24 V DC 10 A 240 W", "https://x/b",
                            score=0.95))
     out = rank_candidates(cands, pedido)
-    assert [(r["referencia"], r["confianca"]) for r in out[:3]] == [(x[0], A_CONFIRMAR) for x in FONTES_24V_5A]
-    assert out[3]["referencia"] == "FA-10" and out[3]["confianca"] == "alternativa"
-    for r in out[:3]:
-        assert r["duvida"].startswith("3 produtos servem; indique mais características (distinguem-se por: marca")
-        assert "todas as medidas pedidas conferem" in r["porque"]
-    # um só que confere continua "provável"
+    assert [(r["referencia"], r["confianca"]) for r in out[:3]] == [(x[0], IGUAL) for x in FONTES_24V_5A]
+    assert out[3]["referencia"] == "FA-10" and out[3]["confianca"] == IGUAL and "10 A, pediu 5 A" in out[3]["duvida"]
+    for r in out:
+        assert r["duvida"].startswith("4 produtos servem; indique mais características (distinguem-se por: marca")
+        assert "todas as características pedidas conferem" in r["porque"]
+    # um só que confere: Igual, sem texto de empate
     [r] = rank_candidates([cand(0, *FONTES_24V_5A[0])], pedido)
-    assert r["confianca"] == "provável"
+    assert r["confianca"] == IGUAL and "servem" not in r["duvida"]
     fontes = [{"tipo": "web", "url": f"https://www.fornecedor1.pt/p/{ref}", "fornecedor": "fornecedor1.pt",
                "texto": f"{nome} {marca} {ref}", "pdfs": [], "ref": None, "lista": False, "nome": f"{nome} {ref}"}
               for ref, nome, marca in FONTES_24V_5A[:2]]
     out = postprocess([{"referencia": "FA-1", "fonte": 1, "confianca": "provável", "marca": "Mean Well"},
                        {"referencia": "FA-2", "fonte": 2, "confianca": "provável", "marca": "Phoenix Contact"}],
                       pedido=pedido, quantidade=None, sources=fontes, allowed=ALLOWED, rejected=set())
-    assert [r["confianca"] for r in out] == [A_CONFIRMAR, A_CONFIRMAR]
+    assert [r["confianca"] for r in out] == [IGUAL, IGUAL]
     assert all(r["duvida"].startswith("2 produtos servem; indique mais características") for r in out)
 
 
@@ -7336,8 +7370,8 @@ def test_referencia_certa__gama_diferente_na_pagina_do_produto():
     nome = "6EP1333-1LB00 SITOP"
     pagina = "Descrição\nSITOP PSU100L 24V / 5A\nFonte de alimentação estabilizada\nEntrada: 120/230V AC"
     c = comparar(FONTE_PSU, nome, pagina, "Siemens")
-    assert "gama PSU100L em vez de PSU100S" in c.diferentes
-    assert ("gama", "PSU100S", "PSU100L (na página)", NAO_CONFERE) in c.medidas
+    assert "gama PSU100L (na página) em vez de PSU100S" in c.muda and not c.diferentes  # flexível (regras 2.3, 3.2)
+    assert ("gama", "PSU100S", "PSU100L (na página)", MUDA) in c.medidas
     c = comparar(FONTE_PSU, nome, pagina + "\nSubstitui a SITOP PSU100S", "Siemens")
     assert not [d for d in c.diferentes if d.startswith("gama")]
     c = comparar(FONTE_PSU, nome, "Fonte de alimentação estabilizada 24V / 5A", "Siemens")
@@ -7364,10 +7398,10 @@ def test_referencia_certa__pagina_do_produto_tambem_contradiz():
     # sem motor (rank_candidates) e com motor (postprocess, com a zona do produto em "medidas")
     [r] = rank_candidates([candidate(FONTE_PSU, None, "6EP1436-3BA00", "Siemens", "f", nome, "https://x/m", score=0.9,
                                      texto=MODULAR)], FONTE_PSU)
-    assert r["confianca"] == "alternativa" and "20 A (na página) em vez de 5 A" in r["porque"]
+    assert r["confianca"] == NAO_SERVE and r["excluido"] and "20 A (na página) em vez de 5 A" in r["porque"]
     fonte = {"tipo": "web", "url": "https://www.fornecedor1.pt/p/6ep1436", "fornecedor": "fornecedor1.pt",
              "texto": f"{nome} 6EP1436-3BA00\n{MODULAR}", "pdfs": [], "ref": None, "lista": False, "nome": nome}
-    for extra, conf in (({"medidas": MODULAR}, "alternativa"), ({}, A_CONFIRMAR)):
+    for extra, conf in (({"medidas": MODULAR}, NAO_SERVE), ({}, FALTA_CONFIRMAR)):
         [r] = postprocess([{"referencia": "6EP1436-3BA00", "fonte": 1, "confianca": "provável"}], pedido=FONTE_PSU,
                           quantidade=None, sources=[{**fonte, **extra}], allowed=ALLOWED, rejected=set())
         assert r["confianca"] == conf, (extra, r["porque"])
@@ -7384,8 +7418,8 @@ def test_referencia_certa__palavras_sem_valor_tecnico_nao_contam(pedido, contam)
     """Regra 17: as palavras do pedido em si ("preciso", "urgente", "orçamento", "cliente") e o destino ("para o
     quadro", "para a máquina de embalar") não são características. As técnicas desconhecidas continuam por confirmar."""
     c = comparar(pedido, "Produto X")
-    assert [m[1] for m in c.medidas if m[0] == "característica"] == contam
-    assert all(m[3] == POR_CONFIRMAR for m in c.medidas if m[0] == "característica")
+    assert [m[1] for m in c.medidas if m[0] in ("característica", "compatível com")] == contam  # regra 2.5
+    assert all(m[3] == POR_CONFIRMAR for m in c.medidas if m[0] in ("característica", "compatível com"))
     assert sugestoes(pedido) == []  # "quadro" já não pergunta "Queria dizer quatro?"
 
 
@@ -7486,41 +7520,43 @@ def test_exa__serie_pistas_so_escolhem_o_que_abrir():
 
 def test_exa__serie_abre_a_variante_e_confirma_na_pagina_do_artigo(store, project, chave_exa, tmp_path):
     """Pesquisar na mesma: a página da série lista as variantes; abre-se só a do código com "3/8" e "MS", e é a página
-    do artigo que confirma (provável). Não se pede nenhuma pesquisa a mais à Exa."""
+    do artigo que confirma (Igual, regra 4.4). Não se pede nenhuma pesquisa a mais à Exa."""
     log, pedidos = [], []
     s = com_exa(store, project, [[URL_MN1H]], pedidos, log=log, tmp=tmp_path)
     res = s.procurar_na_web("eletroválvula Festo 2/2 vias G3/8 latão")
     r = next(x for x in res.resultados if x["referencia"] == "MN1H-2-3/8-MS")
-    assert r["confianca"] == "provável" and r["link"] == "https://www.festo.com/pt/pt/a/161727"
+    assert r["confianca"] == IGUAL and r["link"] == "https://www.festo.com/pt/pt/a/161727"
     assert [u for u in log if "/a/" in u] == ["https://www.festo.com/pt/pt/a/161727"]  # só essa
     assert len(pedidos) == 1
     assert any("escolhida pelo código (3/8, MS)" in x for x in res.processo["exa"])
 
 
 def test_exa__serie_rosca_npt_na_pagina_do_artigo_nao_confere(store, project, chave_exa, tmp_path):
-    """O "3/8" do código escolheu a variante, mas a página do artigo diz 3/8 NPT: não é G3/8."""
+    """O "3/8" do código escolheu a variante, mas a página do artigo diz 3/8 NPT: não é G3/8, não serve (regras 3.2,
+    4.1)."""
     s = com_exa(store, project, [[URL_MN2H]], tmp=tmp_path)
     res = s.procurar_na_web("eletroválvula Festo 2/2 vias G3/8 latão")
     r = next(x for x in res.resultados if x["referencia"] == "MN2H-2-3/8-MS")
-    assert r["confianca"] == "alternativa" and "3/8 NPT" in r["porque"]
+    assert r["confianca"] == NAO_SERVE and r["excluido"] and "3/8 NPT" in r["porque"]
     assert [m[3] for m in r["medidas"] if m[0] == "rosca"] == [NAO_CONFERE]
 
 
 def test_exa__serie_empatadas_ou_artigo_nao_lido_ficam_opcao_com_o_codigo(store, project, chave_exa, tmp_path):
-    """Empatadas demais: nenhum artigo se abre, cada uma fica opção com o código da página da série, não verificada.
-    Um artigo que não se lê (aqui, 404) também fica opção."""
+    """Empatadas demais: nenhum artigo se abre, cada uma fica opção (Falta confirmar) com o código da página da série,
+    não verificada. Um artigo que não se lê (aqui, 404) também (regras 4.2, 4.12)."""
     log = []
     s = com_exa(store, project, [[URL_MN1H]], log=log, tmp=tmp_path)
     res = s.procurar_na_web("eletroválvula Festo 2/2 latão")
     assert not [u for u in log if "/a/" in u]
     opcoes = {r["referencia"]: r for r in res.resultados if r["referencia"].startswith("MN1H-")}
     assert set(opcoes) == {"MN1H-2-1/4-MS", "MN1H-2-3/8-MS", "MN1H-2-1 1/2-MS"}
-    assert all(r["confianca"] == OPCAO and r["verificado"] is False and r["duvida"].startswith("Variante da série")
+    assert all(r["confianca"] == FALTA_CONFIRMAR and r["opcao"] and r["verificado"] is False
+               and r["duvida"].startswith("Variante da série")
                for r in opcoes.values())
     s = com_exa(store, project, [[URL_MN1H]], tmp=tmp_path / "b")
     res = s.procurar_na_web("eletroválvula Festo 2/2 G1/4 latão")  # o artigo 161725 não existe no site falso
     r = next(x for x in res.resultados if x["referencia"] == "MN1H-2-1/4-MS")
-    assert r["confianca"] == OPCAO and r["verificado"] is False and "não foi lida" in r["porque"]
+    assert r["confianca"] == FALTA_CONFIRMAR and r["opcao"] and r["verificado"] is False and "não foi lida" in r["porque"]
 
 
 # ====================================================================================================================
@@ -7553,9 +7589,9 @@ def test_avaliacao__ler_e_juntar_casos(tmp_path):
     assert {"XS612B1PAL2", "6EP1333-2BA20", "MN1H-2-3/8-MS"} <= refs
 
 
-def test_avaliacao__contas_e_errado_com_confianca():
-    """Certa em 1.º, nas 5 primeiras, não encontrou; "errado com confiança" é um provável ou exato que não é a certa.
-    Com "nenhuma", qualquer provável ou exato é erro."""
+def test_avaliacao__contas_e_igual_errado():
+    """Certa em 1.º, nas 5 primeiras, não encontrou; "Igual errado" é uma 1.ª linha Igual que não é a certa (os
+    nomes antigos "provável" e "exato" são Igual). Com "nenhuma", qualquer Igual é erro (regra 10.4)."""
     casos = [av.Caso("a", ["A-1"]), av.Caso("b", ["B-1"]), av.Caso("c", ["C-1"]), av.Caso("d", ["D-1"]),
              av.Caso("e", [])]
     tabela = {"a": [_r("A-1", "provável"), _r("X")],
@@ -7565,9 +7601,9 @@ def test_avaliacao__contas_e_errado_com_confianca():
               "e": [_r("Q", "exato")]}
     rel = av.avaliar(casos, tabela.__getitem__)
     c = rel.contas()
-    assert (c["casos"], c["primeiro"], c["top5"], c["nao_encontrou"], c["errado_com_confianca"]) == (5, 1, 3, 1, 2)
+    assert (c["casos"], c["primeiro"], c["top5"], c["nao_encontrou"], c["igual_errado"]) == (5, 1, 3, 1, 2)
     assert [a.certo for a in rel.casos] == [True, False, False, False, False]
-    assert av.avaliar_caso(av.Caso("e", []), [_r("Q", "a confirmar")]).certo  # "nenhuma" sem confiança: certo
+    assert av.avaliar_caso(av.Caso("e", []), [_r("Q", "a confirmar")]).certo  # "nenhuma" sem Igual: certo
     falhou = av.avaliar([av.Caso("f", ["F-1"])], lambda p: 1 / 0)  # um caso que falha não para os outros
     assert falhou.casos[0].causa == av.NAO_ENCONTROU
 
@@ -7590,7 +7626,7 @@ def test_avaliacao__certa_verificada_ou_pagina_nao_verificada():
     uma página que não se leu: fica opção, e não é erro de nível). Verificada mas só como opção, é erro de nível."""
     nao_lida = {**_r("6EP1333-2BA20", "opção"), "verificado": False}
     casos = [av.Caso("a", ["A-1"]), av.Caso("b", ["6EP1333-2BA20"]), av.Caso("c", ["C-1"])]
-    tabela = {"a": [_r("A-1", "provável")], "b": [nao_lida, _r("X")], "c": [_r("C-1", "opção")]}
+    tabela = {"a": [_r("A-1", "provável")], "b": [nao_lida, _r("X")], "c": [{**_r("C-1", FALTA_CONFIRMAR), "opcao": True}]}
     rel = av.avaliar(casos, tabela.__getitem__)
     c = rel.contas()
     assert (c["primeiro"], c["primeiro_verificada"], c["primeiro_nao_verificada"]) == (3, 2, 1)
@@ -7616,7 +7652,7 @@ def test_avaliacao__reservados_so_em_percentagem_e_comparacao_com_a_anterior(tmp
     t = av.texto(depois, av.ler_estado(ultima))
     assert "pedido secreto" not in t and "Reservados: 1 casos; certa em 1.º 0%" in t
     assert "Melhorou desde a última avaliação: 1\n  pedido visivel" in t and "Piorou desde a última avaliação: 1 (1 reservados)" in t
-    assert av.ler_estado(tmp_path / "nao_existe.json") is None and "Igual" not in av.texto(depois)
+    assert av.ler_estado(tmp_path / "nao_existe.json") is None and "Igual à última" not in av.texto(depois)
 
 
 def test_avaliacao__respostas_gravadas_so_vao_a_rede_com_atualizar(tmp_path):
@@ -7732,8 +7768,9 @@ def test_avaliacao__tabela_dos_modos_com_o_que_cada_um_gastou(tmp_path):
     falhou = av.Relatorio([av.avaliar_caso(caso, [])])
     linhas = av.tabela_modos({"lojas": (falhou, av.Gasto(sites=7)), "exa": (certo, g)}).splitlines()
     assert linhas[0].split()[:3] == ["Modo", "Certa", "1.º"] and len(linhas) == 3
-    assert linhas[1].split() == ["lojas", "0/1", "0", "0", "1", "0", "0", "0", "7"]
-    assert linhas[2].split() == ["exa", "1/1", "1", "1", "0", "0", "0", "1", "(1", "da", "rede)", "2"]
+    assert linhas[1].split() == ["lojas", "0/1", "0", "0", "1", "0", "0", "0", "0", "7"]
+    assert linhas[2].split() == ["exa", "1/1", "1", "1", "0", "0", "0", "0", "1", "(1", "da", "rede)", "2"]
+    assert "Igual errado  Certa excluída" in linhas[0]
 
 
 def test_avaliacao__menu_da_tabela_juntar_depois_de_guardar(win, tmp_path):
@@ -7796,18 +7833,17 @@ def test_questionario__respostas_vao_depois_do_pedido_inicial():
     assert "·" not in simplify_query(p)  # as lojas não recebem o separador
 
 
-def test_referencia_certa__pedido_inicial_pesa_mais_que_as_respostas():
-    """Falta uma palavra do pedido inicial a um produto e uma das respostas a outro: o que tem o pedido inicial vem
-    primeiro, mesmo com menos semelhança. Sem respostas, nada muda: cada falta conta igual."""
+def test_referencia_certa__respostas_contam_como_o_resto_do_pedido():
+    """Falta uma palavra do pedido inicial a um produto e uma das respostas a outro: as duas faltas contam igual
+    (regra 2.14), ficam ambas Falta confirmar e a semelhança desempata."""
     pedido = "caixa raspberry · dissipadores"
     def cands():  # rank_candidates tira os campos internos: novos de cada vez
         return [candidate(pedido, None, "CX-1", None, "f", "Caixa com dissipadores", "https://x/1", score=0.95),
                 candidate(pedido, None, "CX-2", None, "f", "Caixa raspberry preta", "https://x/2", score=0.6)]
-    assert [r["referencia"] for r in rank_candidates(cands(), pedido)] == ["CX-2", "CX-1"]
-    c = comparar(pedido, "Caixa com dissipadores")
-    assert c.obrigatorias == ("raspberry",) and set(c.em_falta) == {"raspberry"}
-    assert comparar(pedido, "Caixa raspberry preta").obrigatorias == ()
-    assert comparar("caixa raspberry dissipadores", "Caixa raspberry preta").obrigatorias == ("dissipadores",)
+    out = rank_candidates(cands(), pedido)
+    assert [(r["referencia"], r["confianca"]) for r in out] == [("CX-1", FALTA_CONFIRMAR), ("CX-2", FALTA_CONFIRMAR)]
+    assert comparar(pedido, "Caixa com dissipadores").em_falta == ("raspberry",)
+    assert comparar(pedido, "Caixa raspberry preta").em_falta == ("dissipadores",)
 
 
 def test_avaliacao__rejeitada_com_motivo_entra_como_errada(win, tmp_path):
@@ -8019,6 +8055,452 @@ def test_escrita__janela_pergunta_so_quando_ha_sugestoes(win, monkeypatch):
     v.input.setText("tubo pneumático 12 mm")
     v.send()
     assert len(perguntas) == 1 and len(pesquisas) == 1
+
+
+# ====================================================================================================================
+# REGRAS_FICHEIRO
+# Os números e as listas das regras de pesquisa estão só no regras.toml; o REGRAS.md usa os nomes e acaba com a tabela
+# dos valores atuais, gerada pelo scripts\regras.py. Sem ficheiro, vale a última cópia boa; sem ela, não se pesquisa.
+# ====================================================================================================================
+def _script_regras():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("script_regras", RAIZ / "scripts" / "regras.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_regras_ficheiro__tabela_do_regras_md_em_dia():
+    """A tabela do fim do REGRAS.md é a que o scripts\regras.py gera do regras.toml (corra-o depois de mudar um
+    valor)."""
+    s = _script_regras()
+    md = (RAIZ / "REGRAS.md").read_text(encoding="utf-8")
+    assert s.documento_em_dia(md, (RAIZ / "regras.toml").read_text(encoding="utf-8"),
+                              (RAIZ / "config.json").read_text(encoding="utf-8")) == md
+
+
+def test_regras_ficheiro__cada_nome_do_regras_md_esta_no_ficheiro():
+    """O REGRAS.md não tem números: cada nome que usa está no regras.toml (o limite mensal da Exa, no config.json), e
+    cada valor do ficheiro é usado numa regra."""
+    md = (RAIZ / "REGRAS.md").read_text(encoding="utf-8").split("## Valores atuais")[0]
+    nomes = set(re.findall(r"`([a-z][a-z0-9_]*)`", md)) - {"regras", "config"}
+    assert nomes == set(parametros.NOMES_DOS_VALORES) | {"exa_limite_mensal"}
+
+
+def test_regras_ficheiro__sem_ficheiro_vale_a_copia_boa_e_avisa(tmp_path):
+    texto = (RAIZ / "regras.toml").read_text(encoding="utf-8")
+    ficheiro, copia = tmp_path / "regras.toml", tmp_path / "data" / "regras_ok.toml"
+    ficheiro.write_text(texto, encoding="utf-8")
+    try:
+        regras, aviso = regras_mod.carregar(ficheiro, copia)
+        assert aviso is None and copia.read_text(encoding="utf-8") == texto  # a cópia boa grava-se
+        ficheiro.write_text(texto.replace("exa_pesquisas = 2", "exa_pesquisas = dois"), encoding="utf-8")
+        regras, aviso = regras_mod.carregar(ficheiro, copia)
+        assert regras.valores.exa_pesquisas == 2 and "última versão boa" in aviso
+        ficheiro.unlink()
+        regras, aviso = regras_mod.carregar(ficheiro, copia)
+        assert "não existe" in aviso
+        copia.unlink()
+        with pytest.raises(regras_mod.RegrasInvalidas, match="não há uma cópia boa"):
+            regras_mod.carregar(ficheiro, copia)
+    finally:
+        parametros.definir(REGRAS)
+
+
+def test_regras_ficheiro__valor_em_falta_ou_a_mais_e_erro():
+    texto = (RAIZ / "regras.toml").read_text(encoding="utf-8")
+    with pytest.raises(regras_mod.RegrasInvalidas, match="faltam valores: por_grupo"):
+        regras_mod.interpretar(re.sub(r"(?m)^por_grupo = .*$", "", texto))
+    with pytest.raises(regras_mod.RegrasInvalidas, match="desconhecidos: por_grupos"):
+        regras_mod.interpretar(texto.replace("por_grupo = 5", "por_grupo = 5\npor_grupos = 5"))
+    with pytest.raises(regras_mod.RegrasInvalidas, match="mais do que um tipo"):
+        regras_mod.interpretar(texto.replace('flexivel = ["cor da luz"', 'flexivel = ["corrente", "cor da luz"'))
+
+
+def test_regras_ficheiro__sem_regras_nao_se_pesquisa(monkeypatch):
+    """Não há valores de origem no código: sem o regras.toml carregado, o domínio falha com a explicação."""
+    monkeypatch.setattr(parametros, "_atual", None)
+    with pytest.raises(RuntimeError, match="regras.toml"):
+        parametros.v()
+
+
+def test_regras_ficheiro__tipo_de_cada_caracteristica_e_excecoes_por_material():
+    """Uma tabela geral e exceções por tipo de material: na iluminação a potência é flexível, nos cabos a cor é fixa, nas
+    fontes a corrente e a potência são mínimas (regras 3.2, 3.3)."""
+    r = parametros.atual()
+    assert r.tipo("potência", "disjuntor 16A") == "fixa" and r.tipo("cor", "caixa estanque") == "flexível"
+    assert r.tipo("potência", "projetor LED 30W") == "flexível" and r.limite("potência", "projetor") == 10
+    assert r.tipo("cor", "cabo H07V-K 2,5 azul") == "fixa" and r.tipo("corrente", "fonte 24V 5A") == "mínima"
+    assert r.tipo("poder de corte") == "mínima" and r.limite("cor da luz") == 500
+    assert r.tipo("uma coisa que não está na tabela") == "fixa"
+
+
+def test_regras_ficheiro__regras_sem_teste_pelo_numero_citado():
+    s = _script_regras()
+    md = "## 3. X\n\n3.1 Uma.\n\n3.2 Outra.\n\n4.1 Mais uma.\n"
+    assert s.sem_teste(md, '"""Confere (regra 3.1)."""\n"""(regras 3.2 e 4.1)"""') == []
+    assert s.sem_teste(md, '"""(regra 3.1)"""') == ["3.2", "4.1"]
+
+
+# ====================================================================================================================
+# LEITURAS
+# As leituras e os estados de cada característica da versão 3 do REGRAS.md: fixa, mínima e flexível, intervalos, só o
+# máximo, modelos e opções, dimensões, marcas, "para", "sem X" e o estado do produto.
+# ====================================================================================================================
+from app.dominio.caracteristicas import _ler, estado_lido, MUDA
+
+
+def _estados(pedido: str, produto: str, **kw) -> dict[str, str]:
+    return {m[0]: m[3] for m in comparar(pedido, produto, **kw).medidas}
+
+
+@pytest.mark.parametrize("texto, tipo, valor", [
+    ("Termóstato -20 a +70 °C", "°C", (-20.0, 70.0)), ("temperatura máx. 80 ºC", "°C", (float("-inf"), 80.0)),
+    ("Projetor 6000K", "K", (6000.0, 6000.0)), ("tripé de 1,5m de altura", "altura", (1500.0, 1500.0)),
+    ("tripé regulável de 0,9 a 1,6 m", "altura", (900.0, 1600.0)), ("tripé até 165 cm", "altura", (float("-inf"), 1650.0)),
+    ("alcance até 2 m", "alcance", (float("-inf"), 2000.0)), ("Disjuntor curva C 6-63 A", "A", (6.0, 63.0)),
+])
+def test_leituras__temperatura_cor_da_luz_altura_e_maximos(texto, tipo, valor):
+    """O que só diz o máximo lê-se como (sem mínimo, máximo); "-20 a +70 °C" é um intervalo e não "20 A" (regras 3.10,
+    3.12)."""
+    c = _ler(texto)
+    assert valor in c[tipo] and not (tipo == "°C" and c.get("A"))
+
+
+def test_leituras__minima_superior_confere_e_mostra_o_pedido():
+    """Uma mínima confere se for igual ou superior, e mostra "10 kA, pediu 6 kA" (regras 3.2, 4.10)."""
+    c = comparar("Disjuntor 16A 6kA", "Disjuntor 16A 10kA curva C")
+    assert c.cumpre is True and not c.diferentes and c.acima == ("10 kA, pediu 6 kA",)
+    assert comparar("Caixa IP65", "Caixa estanque IP66").acima == ("IP66, pediu IP65",)
+
+
+def test_leituras__fontes_corrente_minima_ate_ao_maximo_de_vezes():
+    """Numa fonte, a corrente e a potência são mínimas até `fonte_max_vezes` vezes a pedida (regra 3.2)."""
+    assert comparar("Fonte 24V 5A", "Fonte de alimentação 24V 10A").acima == ("10 A, pediu 5 A",)
+    assert comparar("Fonte 24V 5A", "Fonte de alimentação 24V 20A").diferentes == ("20 A em vez de 5 A",)
+    assert comparar("Fonte 24V 120W", "Fonte 24V 100W").diferentes  # abaixo não serve
+    assert comparar("Disjuntor 16A", "Disjuntor 20A").diferentes  # fora das fontes a corrente é fixa
+
+
+def test_leituras__flexivel_muda_dentro_do_limite():
+    """Uma flexível muda dentro do limite e não confere fora dele; sem limite, qualquer diferença só muda. Na iluminação
+    a potência é flexível; nos cabos a cor é fixa (regras 3.1, 3.2)."""
+    assert comparar("Projetor 30W 6000K", "Projetor LED 30W 6500K").muda == ("6500 K em vez de 6000 K",)
+    assert comparar("Projetor 30W 6000K", "Projetor LED 30W 4000K").diferentes
+    assert comparar("Projetor 30W", "Projetor LED 32W").muda and comparar("Projetor 30W", "Projetor LED 50W").diferentes
+    assert comparar("Botoneira azul", "Botoneira preta").muda == ("cor preto em vez de cor azul",)
+    assert comparar("Cabo azul 1,5mm2", "Cabo preto 1,5mm2").diferentes
+
+
+def test_leituras__a_zona_do_produto_chega():
+    """Um valor na tabela do produto conta, mesmo que o nome não diga essa característica (regra 3.6)."""
+    c = comparar("Fonte 24V", "Fonte de alimentação", "Tensão de saída 12 V", pagina_do_produto=True)
+    assert c.diferentes == ("12 V (na página) em vez de 24 V",)
+
+
+def test_leituras__nome_e_pagina_contraditorios_ficam_por_confirmar():
+    """O nome diz 24 V e a tabela do produto diz 12 V: por confirmar, com aviso (regra 3.7)."""
+    c = comparar("Fonte 24V", "Fonte de alimentação 24V", "Tensão de saída 12 V", pagina_do_produto=True)
+    assert not c.diferentes and c.em_falta and c.avisos == ("Atenção: o nome diz 24 V, a página diz 12 V",)
+
+
+def test_leituras__medida_sem_rotulo_nunca_exclui():
+    """Uma medida em mm sem dizer o que mede que não bate fica por confirmar (regra 3.8)."""
+    c = comparar("Tubo 8 mm", "Tubo poliuretano 6 mm")
+    assert not c.diferentes and _estados("Tubo 8 mm", "Tubo poliuretano 6 mm")["medida"] == POR_CONFIRMAR
+
+
+def test_leituras__dimensao_a_mais():
+    """Uma dimensão a mais confere e mostra-se; maior ou igual a uma das pedidas, fica por confirmar (regra 3.9)."""
+    assert comparar("Caixa 100x100", "Caixa estanque 100x100x50").acima == ("100x100x50, pediu 100x100",)
+    assert _estados("Caixa 100x100", "Caixa estanque 100x100x150")["dimensões"] == POR_CONFIRMAR
+    assert _estados("Caixa 100x100", "Caixa estanque 100x100x100")["dimensões"] == POR_CONFIRMAR
+    assert comparar("Caixa 100x150", "Caixa estanque 100x100x50").diferentes
+
+
+def test_leituras__medida_regulavel_e_so_o_maximo():
+    """Regulável: confere dentro. Só com o máximo: por confirmar se couber; fora, muda no limite da flexível, senão não
+    confere (regra 3.10)."""
+    pedido = "Projetor 30W 6000K tripé 1,5m"
+    assert _estados(pedido, "Projetor 30W 6000K tripé regulável de 0,9 a 1,6 m")["altura"] == CONFERE
+    assert _estados(pedido, "Projetor 30W 6000K tripé até 165 cm")["altura"] == POR_CONFIRMAR
+    assert _estados(pedido, "Projetor 30W 6000K tripé até 1,4 m")["altura"] == MUDA
+    assert _estados(pedido, "Projetor 30W 6000K tripé até 103 cm")["altura"] == NAO_CONFERE
+
+
+def test_leituras__intervalos_so_cobrem_na_tensao_regulacao_e_funcionamento():
+    """Uma tensão de alimentação, uma gama de regulação e uma temperatura de funcionamento cobrem o pedido. Num
+    disjuntor, "C 6-63 A" é uma série de modelos. Um pedido de regulação "2,5-4 A" precisa dessa gama; um valor único
+    confere dentro dela. Os outros intervalos ficam por confirmar (regra 3.11)."""
+    assert _estados("Relé 24 V", "Relé de interface 10-30 V")["tensão"] == CONFERE
+    assert _estados("Termóstato 70 °C", "Termóstato -20 a +80 °C")["temperatura"] == CONFERE
+    assert _estados("Disjuntor C 16A", "Disjuntor curva C 6-63 A")["corrente"] == POR_CONFIRMAR
+    assert _estados("Disjuntor C 80A", "Disjuntor curva C 6-63 A")["corrente"] == NAO_CONFERE
+    assert _estados("Relé térmico 2,5-4 A", "Relé térmico LRD 2,5-4 A")["corrente"] == CONFERE
+    assert _estados("Relé térmico 2,5-4 A", "Relé térmico LRD 1,6-2,5 A")["corrente"] == NAO_CONFERE
+    assert _estados("Relé térmico 3 A", "Relé térmico LRD 2,5-4 A")["corrente"] == CONFERE
+    assert _estados("Motor 1 kW", "Motor 0,5-2 kW")["potência"] == POR_CONFIRMAR
+
+
+def test_leituras__valor_maximo_suportado():
+    """"Máx." é mínima na pressão e na temperatura; noutra característica, "até X" é o máximo de uma regulável sem
+    mínimo (regra 3.12)."""
+    assert _estados("Pressostato 10 bar", "Pressostato pressão máx. 16 bar")["pressão"] == CONFERE
+    assert _estados("Pressostato 20 bar", "Pressostato pressão máx. 16 bar")["pressão"] == NAO_CONFERE
+    assert _estados("Sensor alcance 1 m", "Sensor fotoelétrico alcance até 2 m")["alcance"] == POR_CONFIRMAR
+    assert _estados("Sensor alcance 3 m", "Sensor fotoelétrico alcance até 2 m")["alcance"] == NAO_CONFERE
+
+
+def test_leituras__opcoes_e_modelos():
+    """"/" só diz opções na tensão, AC/DC, PNP/NPN, NO/NC e frequência; noutras, por confirmar. Modelos diferentes:
+    por confirmar com "escolha o modelo", e não confere se o pedido não estiver entre eles (regra 3.13)."""
+    assert _estados("Bobina 230 V", "Bobina 24/230 V")["tensão"] == CONFERE
+    c = comparar("Relé 16 A", "Relé 16/20 A")
+    assert not c.diferentes and "não se sabe se são opções" in c.em_falta[0]
+    c = comparar("Bobina 230 V", "Bobina disponível em 24 V ou 230 V")
+    assert not c.diferentes and "escolha o modelo" in c.em_falta[0]
+    assert comparar("Bobina 110 V", "Bobina disponível em 24 V ou 230 V").diferentes
+
+
+def test_leituras__sem_x_nao_confere():
+    """"Com tripé" e o produto diz "sem tripé" ou "tripé vendido à parte": não confere (regra 3.14)."""
+    assert comparar("Projetor com tripé", "Projetor LED sem tripé").diferentes == ("sem tripé",)
+    assert comparar("Projetor com tripé", "Projetor LED, tripé vendido à parte").diferentes == ("sem tripé",)
+    assert not comparar("Projetor com tripé", "Projetor LED com tripé").diferentes
+
+
+def test_leituras__nomes_antigos_de_marcas():
+    """Merlin Gerin é hoje Schneider Electric: confere, com o aviso (regra 3.20)."""
+    c = comparar("Disjuntor Merlin Gerin 16A", "Disjuntor 16A", marca="Schneider Electric")
+    assert not c.em_falta and not c.diferentes and c.avisos == ("Merlin Gerin é hoje Schneider Electric",)
+    assert comparar("Interruptor Bticino", "Interruptor", marca="Legrand").diferentes  # 3.21
+
+
+def test_leituras__telemecanique_no_comando_e_nos_sensores():
+    """Num contactor, Telemecanique é Schneider Electric; num sensor, fica por confirmar, nunca Não serve (regra
+    3.22)."""
+    c = comparar("Contactor Telemecanique 9A", "Contactor 9A", marca="Schneider Electric")
+    assert not c.diferentes and not c.em_falta and c.avisos
+    c = comparar("Sensor indutivo Telemecanique", "Sensor indutivo", marca="Schneider Electric")
+    assert not c.diferentes and c.em_falta and _estados("Sensor indutivo Schneider", "Sensor indutivo",
+                                                         marca="Telemecanique")["marca"] == POR_CONFIRMAR
+
+
+def test_leituras__para_um_lugar_nao_conta_para_um_produto_e_compativel_com():
+    """"Para uso exterior" não conta; "para Raspberry Pi 5" é "compatível com"; fora da lista e sem tipo, marca nem
+    modelo, não conta (regra 2.5)."""
+    assert not comparar("Cabo para uso exterior 3G2,5", "Cabo H07RN-F 3G2,5").em_falta
+    assert _estados("Caixa para Raspberry Pi 5", "Caixa preta").get("compatível com") == POR_CONFIRMAR
+    assert not comparar("Luva para soldar", "Luva de proteção").em_falta
+
+
+def test_leituras__gama_flexivel_so_na_mesma_marca():
+    """Outra gama da mesma família muda se for da marca da gama pedida, não confere se for de outra, e fica por
+    confirmar sem se saber a marca da gama (regras 2.3, 3.2)."""
+    pedido, produto = "Fonte 24V 5A gama SITOP PSU100S", "SITOP PSU100L 24V 5A"
+    assert comparar(pedido, produto, marca="Siemens", marca_da_gama="Siemens").muda == ("gama PSU100L em vez de PSU100S",)
+    assert comparar(pedido, produto, marca="Mean Well", marca_da_gama="Siemens").diferentes
+    assert _estados(pedido, produto, marca="Siemens")["gama"] == POR_CONFIRMAR
+
+
+@pytest.mark.parametrize("nome, zona, pedido, estado", [
+    ("Variador usado", "", "", "usado"), ("Variador", "Estado: Usado", "", "usado"),
+    ("Variador", "Pode ser usado em máquinas", "", None), ("Tomada", "socket outlet 16 A", "", None),
+    ("Disjuntor", "Produto recondicionado pelo fabricante", "", "recondicionado"),
+    ("Disjuntor", "Outlet de fim de série", "", None), ("Disjuntor recondicionado", "", "disjuntor recondicionado", None),
+])
+def test_leituras__estado_do_produto(nome, zona, pedido, estado):
+    """Usado e outlet só no nome ou num campo de estado; recondicionado em toda a zona do produto; "pode ser usado em"
+    e "socket outlet" não contam; o pedido que diz o estado aceita-o (regra 4.11)."""
+    assert estado_lido(nome, zona, pedido) == estado
+
+
+# ====================================================================================================================
+# resultado: Igual, Falta confirmar, Muito parecido, Não serve; a ordem e o que se mostra (REGRAS.md, secções 4, 5, 11)
+# ====================================================================================================================
+from app.dominio.regras import chave_ordem, estado_do_produto, ordenar
+from app.dominio.modelos import nivel
+
+PROJETOR = "Projetor 30W, 6000K, tripé de 1,5m de altura"
+
+
+def _resultado(pedido: str, produto: str, codigo: str | None = None, ref: str | None = None, **kw) -> dict:
+    """comparar + decidir, como a pesquisa faz a cada linha."""
+    c = comparar(pedido, produto, **{k: v for k, v in kw.items() if k in ("marca", "marca_da_gama")})
+    return decidir(codigo, bool(codigo) and codigo == ref, False, 0, bool(codigo), c, ref=ref, texto=produto,
+                   **{k: v for k, v in kw.items() if k in ("estado", "pagina_lida")})
+
+
+@pytest.mark.parametrize("pedido, produto, kw, resultado, texto", [
+    (PROJETOR, "Projetor LED 30W 6500K com tripé regulável de 0,9 a 1,6 m", {}, MUITO_PARECIDO,
+     "Muda: 6500 K em vez de 6000 K."),
+    (PROJETOR, "Projetor LED 30W 6000K com tripé até 165 cm", {}, FALTA_CONFIRMAR, "confirme se chega ao pedido"),
+    (PROJETOR, "Projetor LED 30W 6000K com tripé até 103 cm", {}, NAO_SERVE, "altura até 1030 mm em vez de altura 1,5 m"),
+    ("Fonte 24V 5A", "Fonte de alimentação 24V DC 10A", {}, IGUAL, "10 A, pediu 5 A."),
+    ("Fonte 24V 5A", "Fonte de alimentação 24V DC 20A", {}, NAO_SERVE, "20 A em vez de 5 A"),
+    ("Fonte 24V 5A gama PSU100S", "Fonte de alimentação SITOP PSU100L 24V DC 5A",
+     {"marca": "Siemens", "marca_da_gama": "Siemens"}, MUITO_PARECIDO, "Muda: gama PSU100L em vez de PSU100S."),
+    ("Sensor indutivo PNP NO", "Sensor indutivo M12 PNP NC", {}, NAO_SERVE, "NC em vez de NO"),
+    ("Disjuntor 16A 6kA", "Disjuntor 1P 16A 10kA curva C", {}, IGUAL, "10 kA, pediu 6 kA."),
+    ("Disjuntor 16A 6kA", "Disjuntor 1P 25A 6kA curva C", {}, NAO_SERVE, "25 A em vez de 16 A"),
+    ("Eletroválvula G3/8", "Eletroválvula 2/2 vias 3/8 NPT", {}, NAO_SERVE, "3/8 NPT em vez de G3/8"),
+])
+def test_resultado__exemplos_obrigatorios(pedido, produto, kw, resultado, texto):
+    """Os exemplos da secção 11 do REGRAS.md (regras 4.1 a 4.4, 4.10, 3.2, 3.10)."""
+    d = _resultado(pedido, produto, **kw)
+    assert d["confianca"] == resultado and texto in d["duvida"], d
+
+
+def test_resultado__codigo_diferente_numa_letra_fica_falta_confirmar():
+    """MNH1H-2-3/8-MS pedido, MN1H-2-3/8-MS encontrado: no máximo Falta confirmar, com os dois códigos (regra 4.5;
+    exemplo obrigatório da secção 11)."""
+    produto = "Electroválvula MN1H-2-3/8-MS 2/2 G3/8"
+    d = _resultado("MNH1H-2-3/8-MS", produto, "MNH1H-2-3/8-MS", "MN1H-2-3/8-MS")
+    assert d["confianca"] == FALTA_CONFIRMAR and "Pediu MNH1H-2-3/8-MS, encontrei MN1H-2-3/8-MS" in d["duvida"]
+
+
+def test_resultado__a_gama_so_muda_na_mesma_marca():
+    """Outra gama da mesma família: Muito parecido se a marca da gama pedida é a do produto; Não serve se é outra; sem
+    se saber a marca da gama, Falta confirmar (regras 2.3, 3.2)."""
+    pedido, produto = "Fonte 24V 5A gama PSU100S", "Fonte de alimentação SITOP PSU100L 24V DC 5A"
+    assert _resultado(pedido, produto, marca="Siemens", marca_da_gama="Mean Well")["confianca"] == NAO_SERVE
+    d = _resultado(pedido, produto, marca="Siemens")
+    assert d["confianca"] == FALTA_CONFIRMAR and "confirme a marca" in d["duvida"]
+
+
+def test_resultado__o_codigo_pedido_nunca_se_exclui():
+    """O código pedido com uma característica que não confere fica Falta confirmar, com aviso; nunca Não serve
+    (regra 4.6)."""
+    produto = "iC60N disjuntor 1P 16A curva C A9F74116"
+    d = _resultado("disjuntor A9F74116 25A", produto, "A9F74116", "A9F74116")
+    assert d["confianca"] == FALTA_CONFIRMAR and d["alerta"].startswith("Atenção:") and "16 A em vez de 25 A" in d["alerta"]
+    [r] = ordenar([{"referencia": "A9F74116", "confianca": d["confianca"], "este": True}])
+    assert not r.get("excluido")
+
+
+def test_resultado__mudam_demais_nao_serve():
+    """Mais de `flexiveis_max` características que mudam: Não serve (regras 4.1, 4.3)."""
+    from app.dominio.caracteristicas import Comparacao
+    muda = ("a em vez de b", "c em vez de d", "e em vez de f")
+    for n, esperado in ((2, MUITO_PARECIDO), (3, NAO_SERVE)):
+        c = Comparacao(medidas=(("x", "b", "a", MUDA),), muda=muda[:n])
+        assert decidir(None, False, False, 0, False, c)["confianca"] == esperado
+
+
+@pytest.mark.parametrize("kw, resultado, texto", [
+    ({"estado": "recondicionado"}, NAO_SERVE, "o produto é recondicionado"),
+    ({"estado": "novo ou recondicionado, confirme na página"}, FALTA_CONFIRMAR, "o estado do produto"),
+    ({"pagina_lida": False}, FALTA_CONFIRMAR, "a página do produto não foi lida"),
+    ({}, IGUAL, "todas as características pedidas conferem"),
+])
+def test_resultado__estado_e_pagina_nao_lida(kw, resultado, texto):
+    """Recondicionado: Não serve; um estado que não se sabe ou a página que não se leu: Falta confirmar (regras 4.1,
+    4.2, 4.11)."""
+    d = _resultado("Fonte 24V 5A", "Fonte de alimentação 24V DC 5A", **kw)
+    assert d["confianca"] == resultado and texto in d["motivo"], d
+
+
+def test_resultado__estado_do_produto_pelo_nome_ou_pela_loja():
+    """O estado lê-se no nome e na zona do produto, ou no que a loja diz; o pedido que o pede não exclui (regra 4.11)."""
+    assert estado_do_produto("", "Fonte 24V 5A (recondicionado)", "", "fonte 24V 5A") == "recondicionado"
+    assert estado_do_produto("", "Fonte 24V 5A (recondicionado)", "", "fonte 24V 5A recondicionada") == ""
+    assert estado_do_produto("", "Fonte 24V 5A", "Pode ser usado em quadros", "fonte 24V 5A") == ""
+
+
+def _l(ref: str, conf: str, medidas=(), **extra) -> dict:
+    return {"referencia": ref, "confianca": conf, "medidas": [list(m) for m in medidas], **extra}
+
+
+def test_resultado__ordem_por_grupos_e_dentro_do_grupo():
+    """Primeiro o código pedido; depois Igual, Falta confirmar, Muito parecido; em cada grupo menos por confirmar, o
+    exato antes do superior, o fornecedor habitual; no fim do grupo os esgotados e as linhas sem código. Os Não serve
+    ficam no fim, excluídos (regras 5.1 a 5.4, 4.1)."""
+    exato = ("corrente", "5 A", "5 A", CONFERE)
+    linhas = [
+        _l("N-1", NAO_SERVE, [("corrente", "5 A", "20 A", NAO_CONFERE)]),
+        _l("M-1", MUITO_PARECIDO, [("cor da luz", "6000 K", "6500 K", MUDA)]),
+        _l("F-2", FALTA_CONFIRMAR, [("corrente", "5 A", "", POR_CONFIRMAR), ("tensão", "24 V", "", POR_CONFIRMAR)]),
+        _l("", FALTA_CONFIRMAR),
+        _l("F-1", FALTA_CONFIRMAR, [("corrente", "5 A", "", POR_CONFIRMAR)]),
+        _l("I-3", IGUAL, [exato], esgotado=True),
+        _l("I-1", IGUAL, [("corrente", "5 A", "10 A, pediu 5 A", CONFERE)]),
+        _l("I-2", IGUAL, [exato], fornecedor="outra.pt"),
+        _l("I-S", IGUAL, [exato], fornecedor="loja.sonepar.pt"),
+        _l("E-1", FALTA_CONFIRMAR, este=True),
+    ]
+    out = ordenar(linhas)
+    assert [r["referencia"] for r in out] == ["E-1", "I-S", "I-2", "I-1", "I-3", "F-1", "F-2", "", "M-1", "N-1"]
+    assert [r["referencia"] for r in out if r.get("excluido")] == ["N-1"]
+
+
+def test_resultado__mais_n_por_grupo():
+    """No máximo `por_grupo` linhas por grupo à vista; as outras ficam em "mais N". O código pedido não conta
+    (regra 5.6)."""
+    out = ordenar([_l("E", IGUAL, este=True)] + [_l(f"I-{i}", IGUAL) for i in range(7)] + [_l("F", FALTA_CONFIRMAR)])
+    assert [r["referencia"] for r in out if r.get("mais")] == ["I-5", "I-6"]
+    assert not out[0].get("mais") and not out[-1].get("mais")
+
+
+def test_resultado__nomes_antigos():
+    """exato e provável são Igual; a confirmar e opção, Falta confirmar; alternativa, Muito parecido (regra 4.12).
+    ordenar passa as linhas guardadas com os nomes antigos para os novos."""
+    assert [nivel(x) for x in ("exato", "provável", "a confirmar", "opção", "alternativa", NAO_SERVE)] == [
+        IGUAL, IGUAL, FALTA_CONFIRMAR, FALTA_CONFIRMAR, MUITO_PARECIDO, NAO_SERVE]
+    assert [r["confianca"] for r in ordenar([_l("A", "alternativa"), _l("B", "provável")])] == [IGUAL, MUITO_PARECIDO]
+
+
+def test_resultado__varios_iguais_continuam_iguais():
+    """Vários Igual sem código pedido: todos continuam Igual, com quantos são e o que os distingue (regra 4.4)."""
+    pedido = "fonte 24V 5A"
+    out = rank_candidates([candidate(pedido, None, ref, marca, "f", nome, f"https://x/{ref}", score=0.9 - i / 10)
+                           for i, (ref, nome, marca) in enumerate(FONTES_24V_5A)], pedido)
+    assert {r["confianca"] for r in out} == {IGUAL} and all("3 produtos servem" in r["duvida"] for r in out)
+
+
+def test_resultado__a_pesquisa_na_web_para_no_primeiro_igual():
+    """Um Igual: não se chama a Exa; só Falta confirmar: fica o botão; Muito parecido ou nada: chama (regra 6.1)."""
+    assert quando_chamar([_l("A", IGUAL), _l("B", MUITO_PARECIDO)]) == NAO
+    assert quando_chamar([_l("A", FALTA_CONFIRMAR)]) == BOTAO
+    assert quando_chamar([_l("A", MUITO_PARECIDO), _l("B", FALTA_CONFIRMAR, opcao=True)]) == CHAMAR
+
+
+def test_resultado__a_semelhanca_so_desempata():
+    """A semelhança das palavras não muda o grupo: um Falta confirmar muito parecido no nome fica depois de um Igual
+    pouco parecido (regras 4.7, 5.3)."""
+    out = ordenar([_l("PARECIDO", FALTA_CONFIRMAR, score=0.99), _l("IGUAL", IGUAL, score=0.1)])
+    assert [r["referencia"] for r in out] == ["IGUAL", "PARECIDO"]
+    assert chave_ordem(_l("X", IGUAL, score=0.1)) == chave_ordem(_l("Y", IGUAL, score=0.99))
+
+
+def test_avaliacao__igual_errado():
+    """Igual errado: a 1.ª linha é Igual e não é a certa, ou uma linha Igual é uma das erradas do pedido. Um Não serve
+    à frente não conta para a posição (regra 10.4)."""
+    caso = av.Caso("p", ["A-1"])
+    a = av.avaliar_caso(caso, [_r("X", IGUAL), _r("A-1", IGUAL)])
+    assert (a.igual_errado, a.causa, a.posicao) == (True, av.NIVEL, 2)
+    a = av.avaliar_caso(av.Caso("p", ["A-1"], erradas={"Y": "outra tensão"}), [_r("A-1", FALTA_CONFIRMAR), _r("Y", IGUAL)])
+    assert (a.igual_errado, a.causa, a.posicao) == (True, av.NIVEL, 1)
+    a = av.avaliar_caso(caso, [{**_r("X", NAO_SERVE), "excluido": True}, _r("A-1", IGUAL)])
+    assert (a.igual_errado, a.causa, a.posicao) == (False, None, 1)
+
+
+def test_avaliacao__certa_excluida():
+    """Certa excluída: a certa só está entre os Não serve. Conta à parte e o texto diz que tem de ser 0 (regra 10.4)."""
+    rel = av.Relatorio([av.avaliar_caso(av.Caso("p", ["A-1"]),
+                                        [_r("X", FALTA_CONFIRMAR), {**_r("A-1", NAO_SERVE), "excluido": True}])])
+    [a] = rel.casos
+    assert (a.certa_excluida, a.causa, a.posicao) == (True, av.EXCLUIDA, None)
+    assert rel.contas()["certa_excluida"] == 1 and "Certa excluída: 1  (tem de ser 0)" in av.texto(rel)
+
+
+def test_resultado__o_que_esta_dentro_do_codigo_pedido_nao_fica_por_confirmar():
+    """Pede-se um código: os números dentro dele ("3/8" e "2" em MNH1H-2-3/8-MS) não são características do pedido, e
+    o código pedido fica Igual (regra 4.4). Noutro código, nada muda."""
+    pedido = "Festo MNH1H-2-3/8-MS"
+    c = comparar(pedido, "Electroválvula Festo")
+    assert c.em_falta  # o comparar lê-os; quem os tira é o decidir, com o código
+    assert decidir("MNH1H-2-3/8-MS", True, False, 0, True, c, ref="MNH1H 2-3/8 MS")["confianca"] == IGUAL
+    assert decidir("MNH1H-2-3/8-MS", False, False, 0, True, c, ref="XYZ-1")["confianca"] == FALTA_CONFIRMAR
 
 
 if __name__ == "__main__":

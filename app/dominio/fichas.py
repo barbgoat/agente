@@ -1,7 +1,7 @@
 """Confirmar na ficha técnica (PDF) as medidas que ficaram "Por confirmar".
 
 A ficha só confirma: o que ela diz nunca põe uma medida em "Não confere". Se disser outro valor, a medida fica "Por
-confirmar" com "a ficha indica X" à vista, e o resultado não pode ser "provável".
+confirmar" com "a ficha indica X" à vista, e o resultado não pode ser Igual (3.23).
 
 Regras (todas têm de se cumprir, senão a medida fica como estava):
 - a referência exata do produto tem de estar escrita na ficha;
@@ -18,10 +18,10 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 
-from .caracteristicas import (_F, _FAMILIA, _N, _ROTULO_CHAVE, _TOL, _TOL_PSI, _UN_CHAVE, _UNIDADES, _contexto, _dentro,
+from .caracteristicas import (_F, _FAMILIA, _N, _ROTULO_CHAVE, _TOL, _tol_psi, _UN_CHAVE, _UNIDADES, _contexto, _dentro,
                               _escrever, _escrito, _mostrar, _n, _num, caracteristicas, CONFERE, e_contactor,
-                              nome_da_medida, NAO_CONFERE, nota_bobina, POR_CONFIRMAR)
-from .modelos import A_CONFIRMAR
+                              MUDA, nome_da_medida, NAO_CONFERE, nota_bobina, POR_CONFIRMAR)
+from .modelos import FALTA_CONFIRMAR, IGUAL, MUITO_PARECIDO
 from .regras import code_in_text
 from .texto import norm_ref, sem_acentos
 
@@ -231,7 +231,7 @@ def confirmar_na_ficha(pedido: str, produto: str, referencia: str | None, pagina
                 out.achados[chave] = (Achado(CONFERE, f"{q} ({_onde(certa)})") if certa else
                                       _indica("V", comando, "V"))
             continue
-        tol = _TOL_PSI if tipo == "bar" and psi else _TOL
+        tol = _tol_psi() if tipo == "bar" and psi else _TOL
         un = next((u for u in (_escrito(quer, tipo, v)[0] for v in valores) if u), None)
         cands = [ln for ln in linhas if _serve(tipo, ln.chave, dif, contactor)]
         if not cands:
@@ -272,8 +272,10 @@ def _frase(texto: str) -> str:
 
 
 def aplicar_ficha(r: dict, na_ficha: NaFicha) -> None:
-    """Muda a linha de resultado com o que a ficha confirmou: as medidas, a dúvida e, se agora tudo confere, a confiança
-    ("a confirmar" passa a "provável"; as alternativas continuam alternativas)."""
+    """Muda a linha de resultado com o que a ficha confirmou: as medidas, a dúvida e, se agora tudo confere, o resultado
+    (3.23: Falta confirmar passa a Igual, ou a Muito parecido se alguma muda). Se a ficha diz outro valor, fica Falta
+    confirmar, com "a ficha técnica indica X". Uma linha que fica Falta confirmar por outra razão (teto: outro código, a
+    página não lida) não sobe."""
     if not na_ficha.achados and not na_ficha.aviso:
         return  # a ficha não diz nada destas medidas: a linha fica como estava
     medidas = r.get("medidas") or []
@@ -289,23 +291,24 @@ def aplicar_ficha(r: dict, na_ficha: NaFicha) -> None:
         elif a.indica:
             indicas.append(f"{linha[0]} {linha[1]}, a ficha técnica indica {a.indica}")
     restantes = [_por_confirmar(m) for m in medidas if m[3] == POR_CONFIRMAR]
-    duvida = re.sub(r"Por confirmar: [^.]*\.\s?", "", r.get("duvida") or "").strip()
+    duvida = re.sub(r"(?:Falta|Por) confirmar: [^.]*\.\s?", "", r.get("duvida") or "").strip()
     nota = na_ficha.nota + "." if na_ficha.nota and na_ficha.nota not in duvida else ""  # a página pode já o ter dito
     partes = [f"Atenção: {'; '.join(indicas)}." if indicas else "",
-              f"Por confirmar: {', '.join(restantes)}." if restantes else "",
+              f"Falta confirmar: {', '.join(restantes)}." if restantes else "",
               _frase("; ".join(varios)) if varios else "", duvida, nota, na_ficha.aviso]
     r["duvida"] = " ".join(p for p in partes if p) or None
-    if indicas and r.get("confianca") == "provável":
-        r["confianca"] = A_CONFIRMAR
-    if r.get("confianca") == A_CONFIRMAR and not restantes and not any(m[3] == NAO_CONFERE for m in medidas):
-        r["confianca"] = "provável"
-        r["porque"] = ("Provável: corresponde à descrição do pedido. Todas as medidas pedidas conferem (as que o nome "
-                       "não dizia, na ficha técnica).")
-    elif r.get("confianca") == A_CONFIRMAR and restantes:
-        r["porque"] = (f"A confirmar: nenhuma medida contradiz o pedido, mas falta confirmar {', '.join(restantes)}"
+    if indicas and r.get("confianca") in (IGUAL, MUITO_PARECIDO):
+        r["confianca"] = FALTA_CONFIRMAR
+    if (r.get("confianca") == FALTA_CONFIRMAR and not restantes and not r.get("teto")
+            and not any(m[3] == NAO_CONFERE for m in medidas)):
+        muda = [f"{m[0]} {m[2]}" for m in medidas if m[3] == MUDA]
+        r["confianca"] = MUITO_PARECIDO if muda else IGUAL
+        r["porque"] = (f"Muito parecido: muda {'; '.join(muda)}." if muda else
+                       "Igual: todas as características pedidas conferem (as que o nome não dizia, na ficha técnica).")
+    elif r.get("confianca") == FALTA_CONFIRMAR and restantes:
+        porque = re.sub(r"\s?Falta confirmar: [^.]*\.", "", r.get("porque") or "").strip()
+        r["porque"] = (f"Falta confirmar: {', '.join(restantes)}"
                        + (" (a ficha técnica indica outro valor)." if indicas else
                           " (a ficha técnica tem vários valores conforme a tensão)." if varios else
-                          " (não está no nome, na página nem na ficha técnica)."))
-    elif r.get("confianca") == "exato" and r.get("porque"):  # o "Por confirmar" do motivo passa a ser o que resta
-        porque = re.sub(r"\s?Por confirmar: [^.]*\.", "", r["porque"]).strip()
-        r["porque"] = porque + (f" Por confirmar: {', '.join(restantes)}." if restantes else "")
+                          " (não está no nome, na página nem na ficha técnica).")
+                       + (f" {porque}" if r.get("teto") and porque and not porque.startswith("Falta confirmar") else ""))

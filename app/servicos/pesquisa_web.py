@@ -1,13 +1,12 @@
 """Pesquisa aberta na Web (Exa), depois das lojas: descobre páginas de fabricantes e lê nelas a referência.
 
-- No máximo MAX_PESQUISAS por pedido: em português e, só se essa não der nada, em inglês.
+- No máximo exa_pesquisas por pedido: em português e, só se essa não der nada, em inglês.
 - A Exa só dá os links: as páginas lê-as a app, com o leitor de sempre (só os sites da lista, com o robots.txt), no
-  máximo PAGINAS_POR_PESQUISA por pesquisa e LIMITE_TOTAL_S por pedido. Pára na primeira página que dê uma referência
-  "exato" ou "provável".
-- A referência tem de estar escrita na página. Uma página de série, um PDF ou uma página que não se leu ficam "opção",
-  só com o link (a referência fica vazia: não se pode guardar).
+  máximo exa_paginas por pesquisa e exa_tempo_s por pedido. Pára na primeira página que dê uma referência Igual.
+- A referência tem de estar escrita na página. Uma página de série, um PDF ou uma página que não se leu ficam no máximo
+  Falta confirmar ("opcao": True), só com o link (a referência fica vazia: não se pode guardar).
 - Pesquisas iguais não se pagam outra vez durante 7 dias; contam-se as do mês e, no limite, não se chama.
-- Sem chave, sem créditos, sem rede ou mais de LIMITE_EXA_S: um aviso, e a pesquisa continua sem a Exa.
+- Sem chave, sem créditos, sem rede ou mais de exa_espera_s: um aviso, e a pesquisa continua sem a Exa.
 Quando se chama (e o pedido vago) decide-se em pesquisa.py, com as regras de dominio/descoberta_web.py e essenciais.py.
 """
 from __future__ import annotations
@@ -18,26 +17,24 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import Callable
 
-from ..dominio.descoberta_web import (CATEGORIA, CODIGO_NO_TITULO, LISTA, MAX_VARIANTES, PDF, SERIE, SERIE_ESCOLHA,
+from ..dominio import parametros
+
+from ..dominio.descoberta_web import (CATEGORIA, CODIGO_NO_TITULO, LISTA, PDF, SERIE, SERIE_ESCOLHA,
                                       VARIANTE_NAO_LIDA, chave_da_pesquisa, escolher_variantes,
                                       codigo_no_titulo, contador_texto,
                                       em_ingles, ordenar_links, sem_lingua)
 from ..dominio.caracteristicas import outra_versao
 from ..dominio.dominios_web import host_of, matching_domain, url_allowed
-from ..dominio.modelos import OPCAO, LinkWeb, PaginaFabricante, Site
+from ..dominio.modelos import FALTA_CONFIRMAR, IGUAL, LinkWeb, PaginaFabricante, Site
 from ..dominio.portas import Definicoes, ErroDescoberta, Ligacoes
 from ..dominio.regras import candidate, rank_candidates
 from ..dominio.texto import as_written, norm_ref, relevance
 
-LIMITE_EXA_S = 8.0          # espera máxima por cada pesquisa da Exa
-LIMITE_TOTAL_S = 20.0       # tudo o que a Web acrescenta a um pedido (pesquisas e páginas)
-PAGINAS_POR_PESQUISA = 4    # links abertos (ou mostrados, se forem PDF) por pesquisa
-MAX_PESQUISAS = 2           # português e inglês
 PAIS = "PT"
 TEMPO_PAGINA_S = 8.0        # espera máxima por uma página
 TEXTO_PARA_SEMELHANCA = 1500  # o começo da página, onde está o produto, conta para a semelhança com o pedido
 PREFIXO = "Pesquisa na Web (Exa)"
-BONS = ("exato", "provável")
+BONS = (IGUAL,)  # pára no primeiro Igual (6.1)
 
 
 def _s(segundos: float) -> str:
@@ -132,7 +129,7 @@ class PesquisaWeb:
         ex = ThreadPoolExecutor(4)
         try:
             self._procurar(out, pedido, quantidade, set(ja), set(rejeitadas), max_alt,
-                           lambda: LIMITE_TOTAL_S - (time.monotonic() - inicio), ex)
+                           lambda: parametros.v().exa_tempo_s - (time.monotonic() - inicio), ex)
         finally:
             ex.shutdown(wait=False, cancel_futures=True)
             out.contador = self.contador()
@@ -150,12 +147,12 @@ class PesquisaWeb:
         vistos: set[str] = set()
         refs: set[str] = set()
         series = feitas = 0
-        for i, (lingua, texto) in enumerate(textos[:MAX_PESQUISAS]):
+        for i, (lingua, texto) in enumerate(textos[:parametros.v().exa_pesquisas]):
             if i and (cands or series):
                 out.processo.append(f"Pesquisa em {lingua}: não feita, porque a primeira já deu resultados.")
                 break
             if restante() < 1:
-                out.avisos.append(f"Exa: passaram {LIMITE_TOTAL_S:g} s; a pesquisa em {lingua} não se fez.")
+                out.avisos.append(f"Exa: passaram {parametros.v().exa_tempo_s:g} s; a pesquisa em {lingua} não se fez.")
                 break
             links = self._descobrir(texto, lingua, out, ex, restante)
             if links is None:
@@ -163,7 +160,7 @@ class PesquisaWeb:
             feitas += 1
             parar, n = False, 0
             for link in ordenar_links([x for x in links if url_allowed(x.url, self.sites)]):
-                if n >= PAGINAS_POR_PESQUISA:
+                if n >= parametros.v().exa_paginas:
                     break
                 chave = sem_lingua(link.url)
                 if chave in vistos:
@@ -171,7 +168,7 @@ class PesquisaWeb:
                 vistos.add(chave)
                 n += 1
                 if restante() < 0.5:
-                    out.avisos.append(f"Exa: passaram {LIMITE_TOTAL_S:g} s; as outras páginas ficaram por abrir.")
+                    out.avisos.append(f"Exa: passaram {parametros.v().exa_tempo_s:g} s; as outras páginas ficaram por abrir.")
                     parar = True
                     break
                 pag = self._ler(link.url, ex, min(TEMPO_PAGINA_S, restante()))
@@ -224,8 +221,8 @@ class PesquisaWeb:
             out.processo.append(f"Pesquisa em {lingua}: não feita, limite do mês atingido.")
             return None
         self.progress(f"Pesquisa na Web (Exa): {texto}")
-        espera = max(0.1, min(LIMITE_EXA_S, restante()))
-        futuro = ex.submit(self.lig.descoberta.descobrir, texto, sites, PAIS, LIMITE_EXA_S)
+        espera = max(0.1, min(parametros.v().exa_espera_s, restante()))
+        futuro = ex.submit(self.lig.descoberta.descobrir, texto, sites, PAIS, parametros.v().exa_espera_s)
         try:
             links = futuro.result(timeout=espera)
         except ErroDescoberta as e:
@@ -263,7 +260,7 @@ class PesquisaWeb:
                    site: str, ja: set[str], rejeitadas: set[str], refs: set[str], nao_lidas: list,
                    ex: ThreadPoolExecutor, restante: Callable[[], float]) -> tuple[list[dict], bool]:
         """Uma página de série que lista as variantes: abre as páginas de artigo das que têm mais pistas do pedido no
-        código (até MAX_VARIANTES; nunca um código montado). As pistas só escolhem o que abrir: confirma a página do
+        código (até exa_variantes; nunca um código montado). As pistas só escolhem o que abrir: confirma a página do
         artigo. Empatadas demais: nenhuma se abre, ficam opções com o código. (candidatos, parar)"""
         abrir, empatadas, pistas = escolher_variantes(serie.variantes, pedido)
         nome_serie = serie.serie or serie.nome
@@ -274,14 +271,14 @@ class PesquisaWeb:
         if empatadas:
             out.processo.append(f"{serie.url}: {len(empatadas)} variantes servem igualmente pelo código ("
                                 + ", ".join(c for c, _ in empatadas[:6]) + (", ..." if len(empatadas) > 6 else "")
-                                + f"); nenhuma se abriu (no máximo {MAX_VARIANTES}).")
+                                + f"); nenhuma se abriu (no máximo {parametros.v().exa_variantes}).")
             for cod, url in empatadas[:6]:
                 self._opcao_variante(out, pedido, quantidade, serie, site, cod, url, "", ja, rejeitadas, refs)
             return [], False
         cands: list[dict] = []
         for cod, url in abrir:
             if restante() < 0.5:
-                out.avisos.append(f"Exa: passaram {LIMITE_TOTAL_S:g} s; as variantes da série {nome_serie} ficaram por "
+                out.avisos.append(f"Exa: passaram {parametros.v().exa_tempo_s:g} s; as variantes da série {nome_serie} ficaram por "
                                   "abrir.")
                 self._opcao_variante(out, pedido, quantidade, serie, site, cod, url, "sem tempo", ja, rejeitadas, refs)
                 continue
@@ -321,10 +318,10 @@ class PesquisaWeb:
         out.opcoes.append({
             "pedido": pedido, "quantidade": quantidade, "referencia": cod, "marca": serie.marca,
             "fornecedor": f"Exa · {site}", "descricao": f"{serie.nome} {cod}"[:160], "preco": None, "data": None,
-            "datasheet": None, "link": url, "confianca": OPCAO, "origem": "exa", "verificado": False, "motor": None,
+            "datasheet": None, "link": url, "confianca": FALTA_CONFIRMAR, "opcao": True, "origem": "exa", "verificado": False, "motor": None,
             "duvida": f"{VARIANTE_NAO_LIDA}" + (f" ({motivo})" if motivo else "") + " Abra o link e confirme as "
                       "medidas antes de a guardar.",
-            "porque": f"Opção: o código {cod} está escrito na página da série {serie.serie or serie.nome} de {site}; a "
+            "porque": f"Falta confirmar: o código {cod} está escrito na página da série {serie.serie or serie.nome} de {site}; a "
                       "página do artigo não foi lida, por isso nenhuma medida foi confirmada."})
 
     # ------------------------------------------------------------------ uma página
@@ -337,8 +334,8 @@ class PesquisaWeb:
             out.opcoes.append({
                 "pedido": pedido, "quantidade": quantidade, "referencia": "", "marca": pag.marca,
                 "fornecedor": f"Exa · {site}", "descricao": (descricao or "")[:160] or None, "preco": None, "data": None,
-                "datasheet": pag.datasheet, "link": link.url, "confianca": OPCAO, "origem": "exa", "verificado": True,
-                "motor": None, "duvida": duvida, "porque": f"Opção: {porque}"})
+                "datasheet": pag.datasheet, "link": link.url, "confianca": FALTA_CONFIRMAR, "opcao": True, "origem": "exa", "verificado": True,
+                "motor": None, "duvida": duvida, "porque": f"Falta confirmar: {porque}"})
 
         nome = pag.nome or link.titulo
         if norm_ref(link.url) in rejeitadas:  # rejeitada pelo link (não tinha referência)

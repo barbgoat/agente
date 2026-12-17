@@ -12,6 +12,7 @@ import time
 import httpx
 
 from ..infra.config import OpenAIConfig
+from ..dominio import parametros
 from ..dominio.dominios_web import domain_allowed, host_of
 from ..dominio.portas import (Image, LLMError, LLMResult, MetricaPedido, Metricas, MotorLLM, MotorSobrecarregado,
                               SEM_METRICAS)
@@ -27,9 +28,6 @@ KEY_HOSTS = ["openrouter.ai", "together.xyz", "together.ai", "groq.com", "openai
 SOBRECARGA = (500, 502, 503, 504, 529)
 ESPERAS_S = (2.0, 6.0)
 ESPERAS_COM_RESERVA_S = ()       # com modelo de reserva, um erro de sobrecarga passa logo para ela
-SOBRECARGAS_SEGUIDAS = 2         # dois erros de sobrecarga seguidos (em qualquer modelo): desiste e segue sem motor
-LIMITE_POR_MODELO_S = 45.0       # espera máxima por um modelo, com as repetições
-LIMITE_TOTAL_S = 60.0            # espera máxima pelo pedido inteiro: todos os modelos e todas as tentativas
 LIMITE_COM_RESERVA_S = 30.0      # havendo outro modelo a seguir: ao fim deste tempo (com repetições) passa para ele
 CHEIO_DURANTE_S = 120.0          # depois de uma sobrecarga ou demora, salta esse modelo durante este tempo
 LIMITE_DIARIO_DURANTE_S = 3600.0  # idem, quando se gastaram os pedidos do dia (Gemini gratuito: 20 no 3.8-flash)
@@ -116,7 +114,7 @@ class OpenAICompatProvider(MotorLLM):
         esperas = ESPERAS_S if esperas is None else esperas
         seguidas = [0] if seguidas is None else seguidas
         if fim is None:
-            fim = time.monotonic() + LIMITE_POR_MODELO_S
+            fim = time.monotonic() + parametros.v().motor_modelo_s
         for tentativa in range(len(esperas) + 1):
             timeout = max(0.1, fim - time.monotonic())
             t0 = time.perf_counter()
@@ -131,7 +129,7 @@ class OpenAICompatProvider(MotorLLM):
             self._registar(payload.get("model", ""), t0, r)
             if r.status_code in SOBRECARGA:
                 seguidas[0] += 1
-                if seguidas[0] >= SOBRECARGAS_SEGUIDAS:
+                if seguidas[0] >= parametros.v().motor_503_seguidos:
                     raise _Desiste(r.status_code, payload.get("model", ""))
             else:
                 seguidas[0] = 0
@@ -184,9 +182,9 @@ class OpenAICompatProvider(MotorLLM):
                 ordem = [(reserva, "low"), (model, "low")]
         elif simples:
             ordem = [(model, "low")]
-        limite = min(LIMITE_COM_RESERVA_S if self.limite_s is None else self.limite_s, LIMITE_POR_MODELO_S)
+        limite = min(LIMITE_COM_RESERVA_S if self.limite_s is None else self.limite_s, parametros.v().motor_modelo_s)
         t0 = time.perf_counter()
-        fim_total = time.monotonic() + LIMITE_TOTAL_S
+        fim_total = time.monotonic() + parametros.v().motor_total_s
         seguidas = [0]       # erros de sobrecarga seguidos, em todos os modelos deste pedido
         tentados: list[str] = []
         for i, (m, esforco) in enumerate(ordem):
@@ -199,7 +197,7 @@ class OpenAICompatProvider(MotorLLM):
             if fim_total - agora < 0.5:
                 raise MotorSobrecarregado(self._msg_demora(tentados or [m]))
             tentados.append(m)
-            fim = min(agora + (LIMITE_POR_MODELO_S if ultimo else limite), fim_total)
+            fim = min(agora + (parametros.v().motor_modelo_s if ultimo else limite), fim_total)
             try:
                 resp = self._pedir(m, system, user_content, schema, max_tokens,
                                    ESPERAS_S if ultimo else ESPERAS_COM_RESERVA_S, fim=fim, esforco=esforco,
@@ -231,8 +229,8 @@ class OpenAICompatProvider(MotorLLM):
     def _msg_demora(self, modelos: list[str]) -> str:
         quais = " e ".join(modelos)
         return (f"{self.nome}: {'os modelos' if len(modelos) > 1 else 'o modelo'} {quais} não "
-                f"{'responderam' if len(modelos) > 1 else 'respondeu'} a tempo (no máximo {LIMITE_POR_MODELO_S:g} s "
-                f"por modelo e {LIMITE_TOTAL_S:g} s por pedido).")
+                f"{'responderam' if len(modelos) > 1 else 'respondeu'} a tempo (no máximo {parametros.v().motor_modelo_s:g} s "
+                f"por modelo e {parametros.v().motor_total_s:g} s por pedido).")
 
     def _msg_sobrecarga(self, status: int, modelos: list[str]) -> str:
         quais = " e ".join(modelos)
@@ -311,7 +309,7 @@ class _Demora(_Sobrecarga):
 
 
 class _Desiste(_Sobrecarga):
-    """Erros de sobrecarga seguidos (SOBRECARGAS_SEGUIDAS): não vale a pena tentar mais nenhum modelo."""
+    """Erros de sobrecarga seguidos (motor_503_seguidos, regras.toml): não vale a pena tentar mais nenhum modelo."""
 
 
 class _Limite(_Sobrecarga):

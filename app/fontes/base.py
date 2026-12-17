@@ -91,13 +91,13 @@ class Fonte:
     def ler_ficha(self, url: str) -> Ficha:
         """O texto da ficha técnica (PDF) até 12 páginas e 8 MB, só com o pypdf, com o leitor de sempre (só os sites
         permitidos, com o robots.txt). Fica guardada 30 dias: a mesma ficha não se volta a descarregar."""
-        from ..extracao.pdf import MAX_PDF_BYTES, paginas_pdf
+        from ..extracao.pdf import max_pdf_bytes, paginas_pdf
         from ..infra import cache_fichas
         guardada = cache_fichas.ler_ficha(url)
         if guardada is not None:
             return Ficha(url, guardada)
         try:
-            r = self.web.get(url, max_bytes=MAX_PDF_BYTES)
+            r = self.web.get(url, max_bytes=max_pdf_bytes())
         except Exception as e:  # sem rede, domínio ou robots.txt, ficha grande demais
             return Ficha(url, erro=str(e) or type(e).__name__)
         if r.status_code >= 400:
@@ -111,9 +111,9 @@ class Fonte:
     def ref_da_ficha(self, pdf_url: str, nome: str, url: str) -> str | None:
         """Referência do fabricante lida na ficha técnica (PDF), só quando é inequívoca."""
         from ..extracao.referencias import ref_from_datasheet
-        from ..extracao.pdf import MAX_PDF_BYTES, texto_pdf
+        from ..extracao.pdf import max_pdf_bytes, texto_pdf
         try:
-            r = self.web.get(pdf_url, max_bytes=MAX_PDF_BYTES)
+            r = self.web.get(pdf_url, max_bytes=max_pdf_bytes())
             if r.status_code >= 400:
                 return None
             return ref_from_datasheet(texto_pdf(r.content), nome, url)

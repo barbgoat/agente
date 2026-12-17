@@ -4,10 +4,12 @@ from __future__ import annotations
 import csv
 from pathlib import Path
 
+from ..dominio.modelos import nivel
+
 COLUMNS = [
     ("referencia", "Referência"), ("marca", "Marca"), ("fornecedor", "Fornecedor"),
     ("descricao", "Descrição"), ("preco", "Preço"), ("data", "Data consulta"),
-    ("datasheet", "Datasheet"), ("link", "Página de origem"), ("confianca", "Confiança"),
+    ("datasheet", "Datasheet"), ("link", "Página de origem"), ("confianca", "Resultado"),
     ("quantidade", "Qtd."), ("pedido", "Material pedido"), ("motor", "Motor"), ("duvida", "Dúvida"),
 ]
 
@@ -18,6 +20,8 @@ def _row(r: dict) -> list:
         v = r.get(key)
         if key == "pedido" and v is None:
             v = r.get("pedido_original")
+        if key == "confianca":
+            v = nivel(v)  # os registos antigos com o nome de hoje (4.12)
         if key == "quantidade" and isinstance(v, float) and v.is_integer():
             v = int(v)
         out.append("" if v is None else v)

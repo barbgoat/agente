@@ -1,6 +1,6 @@
 """Fichas técnicas já lidas: o texto de cada página, guardado por endereço em data/fichas/ (não se guarda o PDF).
 
-Uma ficha lida há menos de VALIDADE_DIAS não se volta a descarregar.
+Uma ficha lida há menos de ficha_dias (regras.toml, 3.23) não se volta a descarregar.
 """
 from __future__ import annotations
 
@@ -10,10 +10,10 @@ import time
 from pathlib import Path
 
 from .config import DATA_DIR
+from ..dominio import parametros
 from .ficheiros import gravar, ler
 
 PASTA = DATA_DIR / "fichas"
-VALIDADE_DIAS = 30
 
 
 def _ficheiro(url: str, pasta: Path) -> Path:
@@ -27,7 +27,7 @@ def ler_ficha(url: str, pasta: Path | None = None) -> list[str] | None:
         d = json.loads(ler(f))
     except (OSError, ValueError):
         return None
-    if d.get("url") != url or time.time() - float(d.get("lida_em", 0)) > VALIDADE_DIAS * 86400:
+    if d.get("url") != url or time.time() - float(d.get("lida_em", 0)) > parametros.v().ficha_dias * 86400:
         return None
     paginas = d.get("paginas")
     return paginas if isinstance(paginas, list) and all(isinstance(p, str) for p in paginas) else None

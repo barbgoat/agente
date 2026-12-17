@@ -13,7 +13,7 @@ set QT_QPA_PLATFORM=offscreen
 set QT_QPA_FONTDIR=C:\Windows\Fonts
 
 REM ---- grupos: as areas de cada um (o nome de cada teste comeca por test_<area>__)
-set "G_REGRAS=caracteristicas regras texto fase2_comparacao referencia_certa codigos tipos escrita fichas paginas confirmacao fontes_pode_servir"
+set "G_REGRAS=caracteristicas regras texto fase2_comparacao referencia_certa codigos tipos escrita fichas paginas confirmacao fontes_pode_servir regras_ficheiro leituras resultado"
 set "G_PESQUISA=fase1_pesquisa exa catalogo_fontes robustez local_confirmado opcoes niveis motor_falha motor_pausa avisos_motor teste_ligacao servicos avaliacao"
 set "G_INTERFACE=ui janela conversa pesquisa_guiada questionario instancia_unica"
 set "G_DADOS=copias fase3_validacao_bd fase4_orcamento_emails fase5_fotos fase6_sync logs arquitetura dependencias"

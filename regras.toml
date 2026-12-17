@@ -1,0 +1,122 @@
+# Números e listas das regras de pesquisa (REGRAS.md). É o único sítio onde estão: o código não tem valores próprios.
+# Depois de mudar um valor, corra scripts\regras.py para atualizar a tabela do fim do REGRAS.md.
+# Se este ficheiro faltar ou tiver um erro, a app usa a última cópia boa (data\regras_ok.toml) e avisa.
+
+[valores]
+# 2. Perceber o pedido
+perguntas_de_escrita = 2      # perguntas sobre palavras mal escritas, por pedido (2.6)
+marca_letras = 6              # letras de uma marca para se reconhecer com um pequeno erro (2.7)
+tolerancia_psi_pct = 2        # tolerância quando um dos lados está em psi (2.9)
+# 3. Características
+fonte_max_vezes = 2           # corrente ou potência de uma fonte: até este número de vezes a pedida (3.2)
+cor_da_luz_k = 500            # diferença de cor da luz aceite, em K (3.2)
+lumenes_pct = 15              # diferença de fluxo luminoso aceite (3.2)
+altura_pct = 10               # diferença de altura aceite (3.2, 3.10)
+potencia_iluminacao_pct = 10  # diferença de potência aceite na iluminação (3.2)
+ficha_paginas = 12            # páginas lidas de uma ficha técnica (3.23)
+ficha_mb = 8                  # tamanho máximo de uma ficha técnica (3.23)
+ficha_espera_s = 8            # espera pelas fichas técnicas (3.23)
+ficha_dias = 30               # dias que uma ficha lida fica guardada (3.23)
+# 4. Resultado e 5. Ordem
+flexiveis_max = 2             # características flexíveis que podem mudar (4.1, 4.3)
+mais_proximos = 3             # "Mais próximos, não cumprem o pedido" (4.9)
+por_grupo = 5                 # linhas por grupo antes de "mais N" (5.6)
+# 6. Onde procurar
+base_espera_s = 8             # espera pela loja para confirmar uma referência guardada (6.2)
+motor_termos = 4              # termos de pesquisa que o motor propõe (6.5)
+toda_a_web_pesquisas = 1      # pesquisas por clique em "Procurar em toda a web" (6.7)
+# 7. Exa
+exa_pesquisas = 2             # pesquisas por pedido (7.2)
+exa_paginas = 4               # páginas abertas por pesquisa (7.2)
+exa_variantes = 2             # variantes de uma série abertas (7.2, 7.5)
+exa_tempo_s = 20              # tempo total da Exa por pedido (7.2)
+exa_cache_dias = 7            # dias em que uma pesquisa igual não se paga (7.9)
+exa_limite_botao_pct = 80     # acima desta parte do limite mensal, a Exa só corre com o botão (7.9)
+exa_espera_s = 8              # espera por cada pesquisa da Exa (7.9)
+# 8. Esforço e tempos
+low_motor_s = 15              # tempo do motor em LOW (8.1)
+rondas_max = 2                # pedidos ao motor por material (8.2, 9.4)
+medium_espera_s = 30          # espera pelo modelo principal em MEDIUM (8.2)
+high_espera_s = 45            # espera pelo modelo principal em HIGH (8.3)
+high_paginas_vezes = 2        # páginas por site em HIGH, em vezes as de MEDIUM (8.3)
+motor_modelo_s = 45           # espera máxima por um modelo (8.4)
+motor_total_s = 60            # espera máxima por um pedido ao motor (8.4)
+motor_503_seguidos = 2        # erros de sobrecarga seguidos até continuar sem motor (8.4)
+motor_pausa_minutos = 5       # pausa do motor depois disso (8.4)
+# 9. Perguntas
+perguntas_max = 6             # perguntas do motor por material (9.2)
+pesquisas_max = 12            # pesquisas de várias opções marcadas (9.5)
+# 10. Aprender
+avaliacao_top = 5             # "a certa nas N primeiras" (10.4)
+
+# 3.2 Tipo de cada característica, pelo nome com que aparece no "Porquê?". Uma que não esteja aqui é fixa (3.3).
+[tipos]
+fixa = ["o que é", "versão", "norma", "montagem", "tensão", "AC/DC", "fases", "corrente", "curva", "polos",
+        "sensibilidade", "tipo", "potência", "frequência", "secção", "condutores", "tipo de cabo", "diâmetro", "curso",
+        "comprimento", "dimensões", "polegadas", "rosca", "vias", "bucim", "pressão", "temperatura", "material",
+        "saída", "contacto (NO/NC)", "contactos", "fios", "sinal", "alcance", "conector", "casquilho", "categoria",
+        "compatível com", "conjunto", "marca", "característica"]
+minima = ["poder de corte", "poder de corte (Icu)", "poder de corte (Icn)", "proteção", "proteção ao choque",
+          "tensão de isolamento", "tensão de impulso", "corrente condicional de curto-circuito (Inc)",
+          "corrente máxima de descarga", "corrente de impulso", "corrente nominal de descarga", "comprimento do cabo"]
+flexivel = ["cor da luz", "fluxo luminoso", "altura", "cor", "gama"]
+
+# o limite de cada flexível: o nome do valor em [valores] (sem limite: qualquer diferença só muda)
+[limites]
+"cor da luz" = "cor_da_luz_k"
+"fluxo luminoso" = "lumenes_pct"
+altura = "altura_pct"
+
+# Exceções por tipo de material (3.2): aplicam-se quando o pedido é deste material (o que nomeia primeiro, 2.4).
+# "palavras": o início do nome do material, sem acentos.
+[excecoes.iluminacao]
+palavras = ["lampada", "projetor", "projector", "luminaria", "armadura", "holofote", "downlight", "aplique",
+            "painel led", "fita led", "foco led", "tubo led"]
+flexivel = ["potência"]
+limites = { "potência" = "potencia_iluminacao_pct" }
+
+[excecoes.cabos]
+palavras = ["cabo", "fio", "condutor"]
+fixa = ["cor"]
+
+[excecoes.fontes]
+palavras = ["fonte", "power supply", "psu"]
+minima = ["corrente", "potência"]
+maximo_vezes = "fonte_max_vezes"
+
+# 3.20 Nomes antigos de uma marca (só nomes antigos: marcas do mesmo grupo que continuam a existir não entram)
+[marcas.antigas]
+"merlin gerin" = "Schneider Electric"
+"moeller" = "Eaton"
+
+# 3.22 Telemecanique: em comando é Schneider Electric; em sensores é a marca própria Telemecanique Sensors
+[marcas.telemecanique]
+comando = ["contactor", "contator", "rele", "disjuntor-motor", "disjuntor motor", "guarda-motor", "guarda motor",
+           "botao", "botoneira", "sinalizador", "besouro", "seletor", "comutador", "arrancador"]
+sensores = ["sensor", "detetor", "detector", "fim de curso", "fim-de-curso", "interruptor de posicao", "pressostato",
+            "fotoeletrico", "fotoelectrico", "indutivo", "capacitivo", "ultrassonico", "ultrasonico"]
+
+# 2.5 "Para" seguido destas palavras é um lugar ou um uso: não conta
+[pedido]
+lugares_e_usos = ["quadro", "quadros", "obra", "obras", "exterior", "interior", "uso", "casa", "habitacao", "cozinha",
+                  "casa de banho", "wc", "garagem", "jardim", "escritorio", "armazem", "fabrica", "oficina", "maquina",
+                  "maquinas", "linha", "instalacao", "parede", "teto", "tecto", "chao", "piso", "cliente", "loja"]
+
+# 2.10 Medidas de comprimento de cada tipo de material: com mais de uma, uma medida sem rótulo é ambígua
+[pedido.medidas_de_comprimento]
+tripe = ["altura", "comprimento do cabo"]
+
+# 4.11 Estado do produto
+[estado]
+recondicionado = ["recondicionad", "refurbished", "reacondicionad", "remanufactured"]
+usado = ["usado", "usada", "used", "segunda mao", "second hand", "pre-owned"]
+outlet = ["outlet"]
+# não contam (o texto diz outra coisa com a mesma palavra)
+nao_contam = ["socket outlet", "power outlet", "wall outlet", "outlet box", "pode ser usado", "podem ser usados",
+              "usado em", "usada em", "usado para", "usada para", "used in", "used for", "used with", "can be used",
+              "is used", "are used"]
+campos = ["estado", "condicao", "condition"]
+
+# 5.3 Fornecedores habituais, pela ordem de preferência
+[ordem]
+fornecedores_habituais = ["loja.sonepar.pt"]

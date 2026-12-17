@@ -16,8 +16,6 @@ from itertools import product
 
 from ..dominio.medidas import MARCAS_POR_AREA
 
-MAX_PESQUISAS = 12  # várias opções marcadas multiplicam as pesquisas: limite para não sobrecarregar os sites
-
 ELETRICO, AUTOMACAO, PNEUMATICO = "Elétrico", "Automação", "Pneumático / mecânico"
 TIPOS = (ELETRICO, AUTOMACAO, PNEUMATICO)
 MEDIDAS, REQUISITOS, MARCA = "Medidas", "Requisitos", "Marca"

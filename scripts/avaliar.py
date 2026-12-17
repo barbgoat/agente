@@ -61,6 +61,8 @@ def pesquisador(pasta_projetos: Path, atualizar: bool, exa: bool = True, refazer
     from app.servicos.pesquisa import Searcher
     from main import ligacoes
 
+    from app.infra.regras import carregar
+    carregar()
     cfg = Config.load()
     cfg.exa.ativo = exa
     gravado = TransporteGravado(atualizar=atualizar, refazer=refazer)

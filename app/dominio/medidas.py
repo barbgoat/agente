@@ -6,6 +6,7 @@ from functools import lru_cache
 from typing import Iterable
 
 from .texto import normalize_text, sem_acentos
+from . import parametros
 
 # A lista única das marcas: a mesma serve para ler o pedido (MARCAS_COMUNS, mais abaixo) e para perguntar a marca nas
 # perguntas guiadas (ui/familias.py usa MARCAS_POR_AREA). Uma marca nova entra aqui e passa a valer nos dois sítios.
@@ -227,7 +228,7 @@ def _marca_parecida(termo: str) -> str | None:
         return None
     melhor = None
     for m in sorted(MARCAS_COMUNS):
-        if len(m) < 6 or m[0] != termo[0] or abs(len(m) - len(termo)) > 2:
+        if len(m) < parametros.v().marca_letras or m[0] != termo[0] or abs(len(m) - len(termo)) > 2:
             continue
         if len(m) <= 6 and len(m) == len(termo) and sorted(m) != sorted(termo):
             continue
