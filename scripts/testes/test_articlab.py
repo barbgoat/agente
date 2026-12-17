@@ -88,7 +88,7 @@ from app.servicos.orcamento import parse_line, parse_text, read_file
 from app.servicos.pedidos import build_drafts, items_without_price
 from app.servicos.pesquisa import ItemResult, Searcher
 from app.servicos.projetos import nome_de_pasta, Projetos
-from app.servicos.validacao import can_reject, can_validate, reject, validate
+from app.servicos.validacao import MOTIVOS, OUTRO_MOTIVO, can_reject, can_validate, reject, validate
 from app.sync.lan import receber_de_novo, sign, SyncService, verify
 from app.ui.familias import (AUTOMACAO, compor, compor_livre, ELETRICO, familia, FAMILIAS, familias_dos_tipos, MARCA,
                              MAX_PESQUISAS, MEDIDAS, PNEUMATICO, REQUISITOS, total)
@@ -7547,7 +7547,7 @@ def test_avaliacao__ler_e_juntar_casos(tmp_path):
     casos = av.ler_casos(f)
     assert [(c.pedido, c.certas, c.reservado) for c in casos] == [
         ("fonte 24V 5A", ["FA-1", "FA-2"], False), ("racor para mangueira de jardim", [], True)]
-    assert f.read_text(encoding="utf-8").splitlines()[0] == "pedido,referencia_certa,notas,reservado"
+    assert f.read_text(encoding="utf-8").splitlines()[0] == "pedido,referencia_certa,notas,reservado,erradas"
     # o ficheiro do repositório tem os três casos iniciais
     refs = {c.certas[0] for c in av.ler_casos()}
     assert {"XS612B1PAL2", "6EP1333-2BA20", "MN1H-2-3/8-MS"} <= refs
@@ -7667,6 +7667,48 @@ def test_avaliacao__script_junta_o_que_o_botao_da_web_daria():
     assert chamadas == [("lojas", True), ("web", {"A1"})]
 
 
+def test_avaliacao__modos_so_lojas_so_exa_e_as_duas():
+    """scripts/avaliar.py --modo: "lojas" fica com o que as lojas dão (sem o botão da Web), "exa" só com a pesquisa na
+    Web, "ambas" como na app."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("avaliar", RAIZ / "scripts" / "avaliar.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    chamadas = []
+
+    class Falso:
+        def search_without_engine(self, pedido, force_web=False):
+            chamadas.append("lojas")
+            return ItemResult(pedido, None, resultados=[_r("A-1", "a confirmar")], web={"botao": PROCURAR_TAMBEM})
+
+        def procurar_na_web(self, pedido, ja=None):
+            chamadas.append("web")
+            return ItemResult(pedido, None, resultados=[_r("B-2", "provável")])
+    refs = {m: [r["referencia"] for r in mod.linhas_do_pedido(Falso(), "p", m)] for m in av.MODOS}
+    assert refs == {"lojas": ["A-1"], "exa": ["B-2"], "ambas": ["A-1", "B-2"]}
+    assert chamadas == ["lojas", "web", "lojas", "web"]
+
+
+def test_avaliacao__tabela_dos_modos_com_o_que_cada_um_gastou(tmp_path):
+    """As respostas contam-se por site (gravadas e da rede); a tabela tem uma linha por modo, com os acertos e as
+    pesquisas da Exa (as da rede gastam créditos) e os pedidos aos sites."""
+    from app.infra.gravacao_http import TransporteGravado
+    t = TransporteGravado(tmp_path, atualizar=True, rede=httpx.MockTransport(lambda r: httpx.Response(200, json={})))
+    with httpx.Client(transport=t) as c:
+        c.post("https://api.exa.ai/search", json={"q": "a"})
+        c.get("https://www.festo.com/pt/pt/a/1")
+        c.get("https://loja.sonepar.pt/p/2")
+    g = av.Gasto.de(t.por_host, t.por_host_rede)
+    assert (g.exa, g.exa_rede, g.sites) == (1, 1, 2)
+    caso = av.Caso("caixa pi 5", ["PI5"])
+    certo = av.Relatorio([av.avaliar_caso(caso, [{"referencia": "PI5", "confianca": "provável"}])])
+    falhou = av.Relatorio([av.avaliar_caso(caso, [])])
+    linhas = av.tabela_modos({"lojas": (falhou, av.Gasto(sites=7)), "exa": (certo, g)}).splitlines()
+    assert linhas[0].split()[:3] == ["Modo", "Certa", "1.º"] and len(linhas) == 3
+    assert linhas[1].split() == ["lojas", "0/1", "0", "0", "1", "0", "0", "0", "7"]
+    assert linhas[2].split() == ["exa", "1/1", "1", "1", "0", "0", "0", "1", "(1", "da", "rede)", "2"]
+
+
 def test_avaliacao__menu_da_tabela_juntar_depois_de_guardar(win, tmp_path):
     """No menu da tabela, "Juntar à avaliação" vem logo depois de "Guardar esta referência" e junta o pedido e a
     referência ao ficheiro dos casos. Uma linha "não encontrado" não se junta."""
@@ -7739,6 +7781,83 @@ def test_referencia_certa__pedido_inicial_pesa_mais_que_as_respostas():
     assert c.obrigatorias == ("raspberry",) and set(c.em_falta) == {"raspberry"}
     assert comparar(pedido, "Caixa raspberry preta").obrigatorias == ()
     assert comparar("caixa raspberry dissipadores", "Caixa raspberry preta").obrigatorias == ("dissipadores",)
+
+
+def test_avaliacao__rejeitada_com_motivo_entra_como_errada(win, tmp_path):
+    """"Rejeitar" tem os motivos. Com motivo, fica na base de dados e, se o pedido já está na avaliação (o pedido
+    inicial, sem as respostas), entra no caso como errada; sem código, pelo link. "Outro motivo..." pede o texto e,
+    cancelado, não rejeita. Um pedido que não está na avaliação não vai para o ficheiro."""
+    from PySide6.QtWidgets import QMenu
+    v = win.vista()
+    v.casos_avaliacao = tmp_path / "avaliacao.csv"
+    av.juntar_caso("caixa para raspberry pi 5", "Pi 5 Case (B/G)", v.casos_avaliacao)
+
+    def rejeitar(r, motivo):
+        m = QMenu()
+        v.t_main._preencher_menu(m, r)
+        sub = next(a for a in m.actions() if a.text() == "Rejeitar (não voltar a sugerir)").menu()
+        assert [a.text() for a in sub.actions()] == [*MOTIVOS, OUTRO_MOTIVO, "Sem motivo"]
+        next(a for a in sub.actions() if a.text() == motivo).trigger()
+    pedido = "caixa para raspberry pi 5 · Plástico ABS"
+    pi4 = linha(pedido, "alternativa", "RPI4 Case Red/White")
+    sem_cod = {**not_found(pedido), "referencia": "", "confianca": OPCAO, "origem": "exa",
+               "link": "https://pt.rs-online.com/web/p/caixas/1"}
+    outro = linha("tubo pneumático 12 mm", "provável")
+    v.t_main.add_results([pi4, sem_cod, outro])
+    rejeitar(pi4, "Outro modelo ou versão")
+    assert "Juntada à avaliação como errada" in v.status.text()
+    v.t_main.pedir_motivo = lambda _r: ""
+    rejeitar(sem_cod, OUTRO_MOTIVO)
+    assert not sem_cod["_estado"]  # cancelou
+    v.t_main.pedir_motivo = lambda _r: "não é caixa"
+    rejeitar(sem_cod, OUTRO_MOTIVO)
+    rejeitar(outro, "Outra medida")
+    [caso] = av.ler_casos(v.casos_avaliacao)
+    assert caso.erradas == {"RPI4 Case Red/White": "Outro modelo ou versão",
+                            "https://pt.rs-online.com/web/p/caixas/1": "não é caixa"}
+    motivos = {x["referencia"]: x["motivo"] for x in v.db.rejected()}
+    assert motivos["RPI4 Case Red/White"] == "Outro modelo ou versão" and motivos["PUN-12X2-BL"] == "Outra medida"
+
+
+def test_avaliacao__rejeitada_a_frente_da_certa():
+    """As erradas de um caso: conta-se quando uma aparece à frente da certa (ou nas 5 primeiras, sem a certa); a
+    comparação com a avaliação anterior dá-o como pior. A certa nunca entra como errada."""
+    caso = av.Caso("caixa pi 5", ["PI5-CASE"], erradas={"RPI4-CASE": "outro modelo", "https://x/sem": "não é caixa"})
+    def r(ref, link=""):
+        return {"referencia": ref, "link": link or f"https://x/{ref}", "confianca": "opção"}
+    assert av.avaliar_caso(caso, [r("PI5-CASE"), r("RPI4-CASE")]).errada_a_frente is False
+    assert av.avaliar_caso(caso, [r("RPI4-CASE"), r("PI5-CASE")]).errada_a_frente is True
+    assert av.avaliar_caso(caso, [r("", "https://x/sem"), r("OUTRA")]).errada_a_frente is True  # sem a certa, pelo link
+    bom = av.Relatorio([av.avaliar_caso(caso, [r("PI5-CASE"), r("RPI4-CASE")])])
+    mau = av.Relatorio([av.avaliar_caso(caso, [r("RPI4-CASE"), r("PI5-CASE")])])
+    assert av.comparar(mau.estado(), bom.estado())["piorou"] == ["caixa pi 5"]
+    assert "rejeitada à frente da certa: 1" in av.texto(mau) and mau.contas()["errada_a_frente"] == 1
+
+
+def test_avaliacao__erradas_no_ficheiro(tmp_path):
+    f = tmp_path / "avaliacao.csv"
+    assert av.juntar_errada("caixa pi 5", "RPI4-CASE", "outro modelo", f) is None  # o pedido não está na avaliação
+    av.juntar_caso("caixa pi 5", "PI5-CASE", f)
+    assert av.juntar_errada("caixa pi 5", "pi5 case", "x", f).startswith("Não se juntou como errada")
+    assert av.juntar_errada("Caixa  pi 5", "RPI4-CASE", "outro; modelo | velho", f).startswith("Juntada")
+    [c] = av.ler_casos(f)
+    assert c.certas == ["PI5-CASE"] and c.erradas == {"RPI4-CASE": "outro, modelo / velho"}
+
+
+def test_fase3_validacao_bd__rejeitadas_de_versao_anterior_ganham_motivo(tmp_path):
+    """Uma base de dados de uma versão sem o motivo das rejeitadas abre e passa a guardá-lo."""
+    import sqlite3
+    f = tmp_path / "antiga.db"
+    con = sqlite3.connect(f)
+    con.execute("CREATE TABLE rejeitadas (id TEXT PRIMARY KEY, referencia TEXT NOT NULL, marca TEXT, fornecedor TEXT, "
+                "pedido_original TEXT, motor TEXT, data TEXT, ativa INTEGER NOT NULL DEFAULT 1, "
+                "updated_at REAL NOT NULL, changed_at REAL NOT NULL DEFAULT 0)")
+    con.commit()
+    con.close()
+    db = ProjectDB(f)
+    db.reject({"referencia": "RPI4-CASE", "pedido": "caixa pi 5", "motivo": "outro modelo"})
+    assert [(x["referencia"], x["motivo"]) for x in db.rejected()] == [("RPI4-CASE", "outro modelo")]
+    db.close()
 
 
 # ====================================================================================================================

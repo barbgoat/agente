@@ -1,4 +1,4 @@
-pedido,referencia_certa,notas,reservado
-"sensor indutivo Telemecanique cilíndrico M12, deteção 4 mm, PNP, NO, 3 fios, 12-48 V DC, cabo 2 m, corpo em latão niquelado",XS612B1PAL2,sensor indutivo sem código,não
-"fonte de alimentação Siemens monofásica, entrada 120/230 V AC, saída 24 V DC 5 A, gama SITOP PSU100S",6EP1333-2BA20,gama no pedido; a de 20 A está na mesma página,não
-eletroválvula Festo 2/2 vias G3/8 latão,MN1H-2-3/8-MS,material do corpo só em inglês na página (brass),não
+pedido,referencia_certa,notas,reservado,erradas
+"sensor indutivo Telemecanique cilíndrico M12, deteção 4 mm, PNP, NO, 3 fios, 12-48 V DC, cabo 2 m, corpo em latão niquelado",XS612B1PAL2,sensor indutivo sem código,não,
+"fonte de alimentação Siemens monofásica, entrada 120/230 V AC, saída 24 V DC 5 A, gama SITOP PSU100S",6EP1333-2BA20,gama no pedido; a de 20 A está na mesma página,não,
+eletroválvula Festo 2/2 vias G3/8 latão,MN1H-2-3/8-MS,material do corpo só em inglês na página (brass),não,

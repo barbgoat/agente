@@ -9,6 +9,16 @@ def can_validate(r: dict) -> bool:
     return bool(r.get("referencia")) and r["referencia"] != NAO_ENCONTRADO
 
 
+# os motivos do menu "Rejeitar" (o último pede o texto)
+MOTIVOS = ("Outro modelo ou versão", "Outro material", "Outra medida", "Não é o produto pedido")
+OUTRO_MOTIVO = "Outro motivo..."
+
+
+def chave_rejeitada(r: dict) -> str:
+    """O que fica rejeitado: o código ou, sem ele, o link da página."""
+    return r["referencia"] if can_validate(r) else r.get("link") or ""
+
+
 def can_reject(r: dict) -> bool:
     """Rejeita-se pela referência ou, sem ela, pelo link da página (ex.: uma página que não se pôde ler)."""
     return can_validate(r) or bool(r.get("link"))
@@ -48,6 +58,6 @@ def reject(db: RepositorioProjeto, r: dict) -> None:
     """Regista a referência como rejeitada (não volta a ser sugerida) e o erro do motor."""
     if not can_reject(r):
         return
-    db.reject(r if can_validate(r) else {**r, "referencia": r["link"]})
+    db.reject({**r, "referencia": chave_rejeitada(r)})
     if r.get("comparacao_id"):
         db.mark_comparison(r["comparacao_id"], False)

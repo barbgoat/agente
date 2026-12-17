@@ -8,6 +8,7 @@ pedidos a mais (429) e erros do servidor (5xx).
 from __future__ import annotations
 
 import base64
+from collections import Counter
 import hashlib
 import json
 from pathlib import Path
@@ -30,6 +31,8 @@ class TransporteGravado(httpx.BaseTransport):
         self.atualizar = atualizar
         self._rede = rede
         self.da_cache = self.da_rede = 0  # contas para o resumo
+        self.por_host: Counter[str] = Counter()       # pedidos por site (gravados ou da rede)
+        self.por_host_rede: Counter[str] = Counter()  # só os que foram à rede
 
     def _ficheiro(self, request: httpx.Request) -> Path:
         corpo = request.read()
@@ -38,6 +41,7 @@ class TransporteGravado(httpx.BaseTransport):
 
     def handle_request(self, request: httpx.Request) -> httpx.Response:
         f = self._ficheiro(request)
+        self.por_host[request.url.host] += 1
         if not self.atualizar:
             if not f.exists():
                 raise SemCache(f"não está gravado (use --atualizar): {request.method} {request.url}", request=request)
@@ -53,6 +57,7 @@ class TransporteGravado(httpx.BaseTransport):
         corpo = b"".join(r.stream)
         r.close()
         self.da_rede += 1
+        self.por_host_rede[request.url.host] += 1
         if r.status_code not in NAO_GRAVAR and r.status_code < 500:
             self.pasta.mkdir(parents=True, exist_ok=True)
             f.write_text(json.dumps({"url": str(request.url), "status": r.status_code,

@@ -70,6 +70,7 @@ CREATE TABLE IF NOT EXISTS rejeitadas (
     pedido_original TEXT,
     motor TEXT,
     data TEXT,
+    motivo TEXT,
     ativa INTEGER NOT NULL DEFAULT 1,
     updated_at REAL NOT NULL,
     changed_at REAL NOT NULL DEFAULT 0
@@ -181,6 +182,8 @@ class ProjectDB:
         self.conn.row_factory = sqlite3.Row
         try:
             self.conn.executescript(SCHEMA)
+            if "motivo" not in {r[1] for r in self.conn.execute("PRAGMA table_info(rejeitadas)")}:
+                self.conn.execute("ALTER TABLE rejeitadas ADD COLUMN motivo TEXT")  # base de uma versão anterior
             self.conn.commit()
         except sqlite3.Error:
             self.conn.close()  # senão o ficheiro ficava preso, e no Windows não se podia repor
@@ -344,10 +347,10 @@ class ProjectDB:
         if not ref or ref.lower() == NAO_ENCONTRADO or norm_ref(ref) in self.rejected_set():
             return
         self.conn.execute(
-            "INSERT INTO rejeitadas(id,referencia,marca,fornecedor,pedido_original,motor,data,ativa,updated_at,changed_at) "
-            "VALUES(?,?,?,?,?,?,?,1,?,?)",
+            "INSERT INTO rejeitadas(id,referencia,marca,fornecedor,pedido_original,motor,data,motivo,ativa,updated_at,"
+            "changed_at) VALUES(?,?,?,?,?,?,?,?,1,?,?)",
             (str(uuid.uuid4()), ref, item.get("marca"), item.get("fornecedor"), item.get("pedido_original")
-             or item.get("pedido"), item.get("motor"), today(), *_now2()))
+             or item.get("pedido"), item.get("motor"), today(), item.get("motivo") or None, *_now2()))
         self.conn.commit()
 
     def _unreject(self, ref: str) -> None:

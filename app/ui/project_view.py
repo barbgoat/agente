@@ -21,6 +21,7 @@ from ..dominio.modelos import NAO_ENCONTRADO, OPCAO, Projeto
 from ..servicos.exportacao import export
 from ..dominio.portas import DefinicoesPrograma, Image, LeitorWeb
 from ..dominio import caracteristicas
+from ..dominio.caracteristicas import pedido_inicial
 from ..dominio.niveis import NIVEIS
 from ..dominio.regras import codigo_trocado, not_found
 from ..servicos.pesquisa import ItemResult, Searcher
@@ -28,7 +29,7 @@ from ..servicos.questionario import perguntar
 from ..servicos.pausa_motor import AVISO as AVISO_PAUSA, PAUSA
 from ..dominio.questionario import pesquisa_unica
 from ..dominio.texto import codigo_no_pedido, norm_ref
-from ..servicos.validacao import can_reject, can_validate, reject, validate
+from ..servicos.validacao import can_reject, can_validate, chave_rejeitada, reject, validate
 from .nivel import SeletorNivel
 from .conversa import PainelConversa
 from .processo import ProcessoDialog
@@ -265,7 +266,8 @@ class ProjectView(QWidget):
         avaliação da pesquisa (scripts/avaliar.py). Vai só o pedido e a referência, nunca o projeto, o cliente ou o
         preço."""
         try:
-            self._status(avaliacao.juntar_caso(r["pedido"], r["referencia"], self.casos_avaliacao))
+            # só o pedido inicial (sem as respostas às perguntas): é esse que a avaliação testa
+            self._status(avaliacao.juntar_caso(pedido_inicial(r["pedido"]), r["referencia"], self.casos_avaliacao))
         except OSError as e:
             self._status(f"Não se juntou à avaliação: {e.strerror or e}.")
 
@@ -875,11 +877,19 @@ class ProjectView(QWidget):
         self._run(job, done)
 
     def _reject(self, table: ResultsTable, rows: list[dict]) -> None:
+        avaliadas = []
         for r in rows:
             reject(self.db, r)
             table.mark(r, "rejeitado")
+            if r.get("motivo") and r.get("pedido"):  # com motivo e o pedido na avaliação: entra como errada
+                try:
+                    if feito := avaliacao.juntar_errada(pedido_inicial(r["pedido"]), chave_rejeitada(r), r["motivo"],
+                                                        self.casos_avaliacao):
+                        avaliadas.append(feito)
+                except OSError as e:
+                    avaliadas.append(f"Não se juntou à avaliação: {e.strerror or e}.")
         if rows:
-            self._status(f"{len(rows)} referência(s) rejeitada(s).")
+            self._status(" ".join([f"{len(rows)} referência(s) rejeitada(s).", *avaliadas]))
 
     def validate_checked(self) -> None:
         any_ = False

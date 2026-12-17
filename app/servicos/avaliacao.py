@@ -1,13 +1,16 @@
 """A avaliação da pesquisa: pedidos com a referência certa conhecida, e quantos a pesquisa acerta.
 
 Os casos estão em avaliacao/avaliacao.csv (vai para o git: só a descrição do material e a referência, nunca clientes nem
-preços). Colunas: pedido, referencia_certa (várias separadas por ";", ou "nenhuma"), notas, reservado ("sim" ou "não").
+preços). Colunas: pedido, referencia_certa (várias separadas por ";", ou "nenhuma"), notas, reservado ("sim" ou "não"),
+erradas (as rejeitadas com motivo, "REF | motivo" separadas por ";"; sem código, o link da página).
 Os casos reservados não servem para afinar as regras: no relatório só contam em percentagem, sem mostrar os pedidos.
 
 Para cada caso conta-se: a certa em 1.º, a certa nas 5 primeiras, não encontrou, e "errado com confiança" (um
 "provável" ou "exato" que não é a referência certa), que tem de ser 0. A certa em 1.º separa-se em "verificada" (lida
 na página) e "página não verificada" (o código só no título de uma página que não se leu: fica opção, e bem). Num caso "nenhuma" (não há produto que sirva),
 qualquer "provável" ou "exato" é erro. Os erros dizem a causa: não encontrou, ordem, nível ou leitura da página.
+As erradas são exemplos do que não serve: conta-se quantas vezes uma aparece à frente da certa (ou nas 5 primeiras,
+se a certa não aparece).
 
 Só biblioteca padrão: o script scripts/avaliar.py faz as pesquisas e dá os resultados a avaliar().
 """
@@ -21,7 +24,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 CASOS = Path(__file__).resolve().parents[2] / "avaliacao" / "avaliacao.csv"
-COLUNAS = ["pedido", "referencia_certa", "notas", "reservado"]
+COLUNAS = ["pedido", "referencia_certa", "notas", "reservado", "erradas"]
 NENHUMA = "nenhuma"
 COM_CONFIANCA = ("exato", "provável")
 TOP = 5
@@ -39,6 +42,7 @@ class Caso:
     certas: list[str]           # vazia: "nenhuma" (não há produto que sirva)
     notas: str = ""
     reservado: bool = False
+    erradas: dict[str, str] = field(default_factory=dict)  # referência (ou link) rejeitada -> motivo
 
 
 @dataclass
@@ -49,6 +53,7 @@ class Avaliado:
     errado_com_confianca: bool
     causa: str | None           # None: está certo
     verificada: bool = True     # a linha da certa foi lida na página (False: só o código no título)
+    errada_a_frente: bool = False  # uma rejeitada com motivo à frente da certa (ou nas 5 primeiras, sem a certa)
 
     @property
     def certo(self) -> bool:
@@ -73,12 +78,13 @@ class Relatorio:
                 "primeiro_nao_verificada": sum(c.posicao == 1 and not c.verificada for c in cs),
                 "top5": sum(c.posicao is not None and c.posicao <= TOP for c in cs),
                 "nao_encontrou": sum(c.causa == NAO_ENCONTROU for c in cs),
-                "errado_com_confianca": sum(c.errado_com_confianca for c in cs), "causas": causas}
+                "errado_com_confianca": sum(c.errado_com_confianca for c in cs),
+                "errada_a_frente": sum(c.errada_a_frente for c in cs), "causas": causas}
 
     def estado(self) -> dict:
         """Para guardar (ultima.json) e comparar com a avaliação seguinte."""
         return {c.pedido: {"posicao": c.posicao, "errado_com_confianca": c.errado_com_confianca, "causa": c.causa,
-                           "verificada": c.verificada} for c in self.casos}
+                           "verificada": c.verificada, "errada_a_frente": c.errada_a_frente} for c in self.casos}
 
 
 def norm(ref: str) -> str:
@@ -97,9 +103,15 @@ def ler_casos(caminho: Path = CASOS) -> list[Caso]:
             if not pedido or pedido.startswith("#"):
                 continue
             refs = [x.strip() for x in (linha.get("referencia_certa") or "").split(";") if x.strip()]
+            erradas = {}
+            for x in (linha.get("erradas") or "").split(";"):
+                ref, _, motivo = x.partition("|")
+                if ref.strip():
+                    erradas[ref.strip()] = motivo.strip()
             out.append(Caso(pedido, [] if [r.lower() for r in refs] == [NENHUMA] else refs,
                             (linha.get("notas") or "").strip(),
-                            (linha.get("reservado") or "").strip().lower() in ("sim", "s", "yes", "true", "1")))
+                            (linha.get("reservado") or "").strip().lower() in ("sim", "s", "yes", "true", "1"),
+                            erradas))
     return out
 
 
@@ -109,7 +121,8 @@ def gravar_casos(casos: Iterable[Caso], caminho: Path = CASOS) -> None:
         w = csv.writer(f)
         w.writerow(COLUNAS)
         for c in casos:
-            w.writerow([c.pedido, ";".join(c.certas) or NENHUMA, c.notas, "sim" if c.reservado else "não"])
+            w.writerow([c.pedido, ";".join(c.certas) or NENHUMA, c.notas, "sim" if c.reservado else "não",
+                        ";".join(f"{r} | {m}" if m else r for r, m in c.erradas.items())])
 
 
 def juntar_caso(pedido: str, referencia: str, caminho: Path = CASOS, notas: str = "",
@@ -130,6 +143,29 @@ def juntar_caso(pedido: str, referencia: str, caminho: Path = CASOS, notas: str 
     return f"Juntado à avaliação: {pedido} -> {referencia}."
 
 
+def juntar_errada(pedido: str, referencia: str, motivo: str, caminho: Path = CASOS) -> str | None:
+    """Uma rejeição com motivo (menu da tabela: "Rejeitar") entra como errada no caso deste pedido, se o pedido já está
+    na avaliação (foi lá posto com "Juntar à avaliação"). Os outros pedidos não vão para o ficheiro (vai para o git).
+    referencia: o código ou, sem ele, o link. Devolve o que aconteceu, ou None se o pedido não está na avaliação."""
+    pedido, referencia = " ".join(pedido.split()), referencia.strip()
+    casos = ler_casos(caminho)
+    caso = next((c for c in casos if c.pedido.lower() == pedido.lower()), None)
+    if caso is None or not referencia:
+        return None
+    if norm(referencia) in {norm(x) for x in caso.certas}:
+        return f"Não se juntou como errada: {referencia} é uma das certas de \"{pedido}\"."
+    caso.erradas = {r: m for r, m in caso.erradas.items() if norm(r) != norm(referencia)}
+    caso.erradas[referencia] = " ".join((motivo or "").replace(";", ",").replace("|", "/").split())
+    gravar_casos(casos, caminho)
+    return f"Juntada à avaliação como errada ({motivo}): {referencia}."
+
+
+def _chave(r: dict) -> str:
+    """O que identifica uma linha: o código ou, sem ele, o link."""
+    ref = r.get("referencia") or ""
+    return norm(ref if ref and ref != "não encontrado" else r.get("link") or "")
+
+
 # ------------------------------------------------------------------ avaliar
 def avaliar_caso(caso: Caso, resultados: list[dict]) -> Avaliado:
     """resultados: as linhas da tabela, pela ordem em que aparecem."""
@@ -139,8 +175,16 @@ def avaliar_caso(caso: Caso, resultados: list[dict]) -> Avaliado:
     posicao = next((i for i, r in enumerate(com_ref, 1) if norm(r["referencia"]) in certas), None)
     errado = any(r.get("confianca") in COM_CONFIANCA and norm(r["referencia"]) not in certas for r in com_ref)
     if not certas:  # "nenhuma": só se erra dando confiança a alguma
-        return Avaliado(caso.pedido, caso.reservado, None, errado, NIVEL if errado else None)
+        return Avaliado(caso.pedido, caso.reservado, None, errado, NIVEL if errado else None,
+                        errada_a_frente=any(_chave(r) in {norm(x) for x in caso.erradas} for r in linhas[:TOP]))
     verificada = posicao is None or com_ref[posicao - 1].get("verificado") is not False
+    erradas = {norm(x) for x in caso.erradas}
+    if erradas:  # pela ordem das linhas (as sem código também, pelo link)
+        chaves = [_chave(r) for r in linhas]
+        ate = next((i for i, k in enumerate(chaves) if k in certas), TOP)
+        a_frente = any(k in erradas for k in chaves[:ate])
+    else:
+        a_frente = False
     if posicao is None:
         pagina_certa = any(norm(r.get("referencia") or "") not in certas
                            and any(c in norm(r.get("link") or "") or c in norm(r.get("descricao") or "")
@@ -152,7 +196,7 @@ def avaliar_caso(caso: Caso, resultados: list[dict]) -> Avaliado:
         causa = ORDEM
     else:
         causa = None
-    return Avaliado(caso.pedido, caso.reservado, posicao, errado, causa, verificada)
+    return Avaliado(caso.pedido, caso.reservado, posicao, errado, causa, verificada, a_frente)
 
 
 def avaliar(casos: list[Caso], pesquisar: Callable[[str], list[dict]],
@@ -172,11 +216,12 @@ def avaliar(casos: list[Caso], pesquisar: Callable[[str], list[dict]],
 # ------------------------------------------------------------------ comparar e mostrar
 def _pontos(e: dict) -> int:
     """Quanto melhor, mais: certo > a certa em 1.º com outro erro > no top 5 > mais abaixo > não está."""
+    menos = 10 if e.get("errada_a_frente") else 0  # uma rejeitada à frente da certa
     if e.get("causa") is None:
-        return (100 if e.get("verificada", True) else 80) if not e.get("errado_com_confianca") else 50
+        return ((100 if e.get("verificada", True) else 80) if not e.get("errado_com_confianca") else 50) - menos
     p = e.get("posicao")
     base = 60 if p == 1 else 40 - min(p, 20) if p else 0
-    return base - (30 if e.get("errado_com_confianca") else 0)
+    return base - (30 if e.get("errado_com_confianca") else 0) - menos
 
 
 def comparar(atual: dict, anterior: dict | None) -> dict[str, list[str]]:
@@ -219,14 +264,18 @@ def texto(rel: Relatorio, anterior: dict | None = None) -> str:
               f"  certa nas {TOP} primeiras: {c['top5']} ({_pct(c['top5'], c['casos'])})",
               f"  não encontrou: {c['nao_encontrou']}",
               f"  errado com confiança: {c['errado_com_confianca']}" + ("" if not c["errado_com_confianca"]
-                                                                         else "  (tem de ser 0)")]
+                                                                         else "  (tem de ser 0)"),
+              f"  rejeitada à frente da certa: {c['errada_a_frente']}"]
     if c["causas"]:
         linhas.append("Erros por causa: " + ", ".join(f"{k} {v}" for k, v in sorted(c["causas"].items())))
     for a in rel.casos:
         if not a.reservado and not a.certo:
             onde = f"em {a.posicao}.º" if a.posicao else "não está"
             linhas.append(f"  [{a.causa}] {a.pedido} (a certa {onde}"
-                          + ("; errado com confiança" if a.errado_com_confianca else "") + ")")
+                          + ("; errado com confiança" if a.errado_com_confianca else "")
+                          + ("; rejeitada à frente" if a.errada_a_frente else "") + ")")
+        elif not a.reservado and a.errada_a_frente:
+            linhas.append(f"  [rejeitada à frente] {a.pedido}")
     r = rel.contas(reservados=True)
     if r["casos"]:
         linhas.append(f"Reservados: {r['casos']} casos; certa em 1.º {_pct(r['primeiro'], r['casos'])} (verificada "
@@ -246,3 +295,37 @@ def texto(rel: Relatorio, anterior: dict | None = None) -> str:
         if not mudou["melhorou"] and not mudou["piorou"]:
             linhas.append("Igual à última avaliação.")
     return "\n".join(linhas)
+
+
+# ------------------------------------------------------------------ comparar os modos (só lojas, só Exa, as duas)
+LOJAS, EXA, AMBAS = "lojas", "exa", "ambas"
+MODOS = (LOJAS, EXA, AMBAS)
+HOST_EXA = "api.exa.ai"
+
+
+@dataclass
+class Gasto:
+    """O que um modo pediu: pesquisas da Exa (as da rede gastam créditos) e pedidos aos sites (lojas e fabricantes)."""
+    exa: int = 0
+    exa_rede: int = 0
+    sites: int = 0
+
+    @classmethod
+    def de(cls, por_host: dict[str, int], por_host_rede: dict[str, int]) -> "Gasto":
+        return cls(por_host.get(HOST_EXA, 0), por_host_rede.get(HOST_EXA, 0),
+                   sum(n for h, n in por_host.items() if h != HOST_EXA))
+
+
+def tabela_modos(resultados: dict[str, tuple[Relatorio, Gasto]]) -> str:
+    """Uma linha por modo, com os acertos (sem os reservados) e o que gastou. Para decidir com números se compensa
+    pesquisar só nas lojas, só na Exa ou nas duas."""
+    cab = ["Modo", "Certa 1.º", "Verificada", f"Top {TOP}", "Não encontrou", "Errado c/ conf.", "Rejeitada à frente",
+           "Pesquisas Exa", "Pedidos aos sites"]
+    linhas = [cab]
+    for modo, (rel, g) in resultados.items():
+        c = rel.contas()
+        linhas.append([modo, f"{c['primeiro']}/{c['casos']}", str(c["primeiro_verificada"]), str(c["top5"]),
+                       str(c["nao_encontrou"]), str(c["errado_com_confianca"]), str(c["errada_a_frente"]),
+                       f"{g.exa} ({g.exa_rede} da rede)" if g.exa_rede else str(g.exa), str(g.sites)])
+    larg = [max(len(l[i]) for l in linhas) for i in range(len(cab))]
+    return "\n".join("  ".join(v.ljust(larg[i]) for i, v in enumerate(l)).rstrip() for l in linhas)

@@ -303,7 +303,7 @@ Custos e falhas:
 | Opções | O botão **Opções** junta comparar motores e procurar sempre nos sites; mostra quantas estão ligadas |
 | Motor | Seletor sempre visível na barra superior; com o rato em cima, o modelo, se lê fotos e o motor de reserva (também em **Definições > Motor a usar**). Fallback opcional para o outro motor, com aviso nos resultados |
 | Comparação | Ligue **Opções > Comparar os dois motores**: correm lado a lado, com tempo e custo. O registo e a taxa de acerto ficam no separador **Comparações** |
-| Validação | Caixa por linha → **Guardar marcadas**. **Filtrar** procura nos resultados. **Rejeitar selecionadas** (ou botão direito) impede que voltem a ser sugeridas neste projeto; nos outros aparecem no fim, com a nota. Uma linha sem código (página que não se leu) guarda-se com **Guardar, escrevendo a referência...**: escreve-se o código visto na página; rejeita-se pelo link |
+| Validação | Caixa por linha → **Guardar marcadas**. **Filtrar** procura nos resultados. **Rejeitar selecionadas** (ou botão direito) impede que voltem a ser sugeridas neste projeto; nos outros aparecem no fim, com a nota. Uma linha sem código (página que não se leu) guarda-se com **Guardar, escrevendo a referência...**: escreve-se o código visto na página; rejeita-se pelo link. No botão direito, **Rejeitar** pede o motivo (outro modelo ou versão, outro material, outra medida, não é o produto pedido, outro motivo); fica na base de dados e, se o pedido já está na avaliação, entra no caso como errada |
 | orçamento.txt | Uma linha por material. Quantidade opcional: `10 x tubo 12 mm`, `disjuntor 16A ; 4`, `tubo - 3 un`, `1.000 x abraçadeira`. Medidas não são quantidades (`3x2,5 cabo RV-K`). Linhas iguais juntam-se, com as quantidades somadas. Guardar uma referência que já estava no projeto soma as quantidades (a não ser que seja o mesmo pedido com a mesma quantidade) e avisa; corrige-se no separador **Base de dados** |
 | Fotos | Último recurso: só fica ativo depois de uma pesquisa falhar e se o motor tiver visão. A descrição da foto volta à pesquisa normal |
 | Pedidos | Separador **Pedidos a fornecedores**: um rascunho de email por fornecedor para os itens validados sem preço. Só copiar, nunca enviar |
@@ -420,13 +420,18 @@ Para medir se uma mudança melhora a pesquisa: `avaliacao\avaliacao.csv` tem ped
 (`sim` ou `não`). Os reservados não servem para afinar as regras: no relatório aparecem só em percentagem.
 
 Para juntar um caso: na tabela de resultados, botão direito numa linha, **Juntar à avaliação** (logo a seguir a
-**Guardar esta referência**). Um pedido que já lá está ganha mais uma referência certa.
+**Guardar esta referência**). Um pedido que já lá está ganha mais uma referência certa. Vai só o pedido inicial, sem as respostas às perguntas. As rejeitadas com motivo desse pedido entram na coluna `erradas` (`REF | motivo`), e a avaliação conta quantas vezes uma aparece à frente da certa.
 
 ```powershell
 .venv\Scripts\python.exe scripts\avaliar.py              # com as respostas gravadas: sem rede nem créditos
 .venv\Scripts\python.exe scripts\avaliar.py --atualizar  # vai aos sites e à Exa e grava (gasta créditos da Exa)
 .venv\Scripts\python.exe scripts\avaliar.py --casos outro.csv
+.venv\Scripts\python.exe scripts\avaliar.py --modo comparar  # só lojas, só Exa e as duas, numa tabela
 ```
+
+Com `--modo` escolhe-se onde se pesquisa: `ambas` (como na app, o habitual), `lojas` (sem a Exa), `exa` (só a pesquisa
+na Web) ou `comparar` (os três, numa tabela com o que cada um acertou, as pesquisas da Exa e os pedidos aos sites). Um
+modo que ainda não correu com `--atualizar` não tem as respostas gravadas: a primeira vez é `--modo comparar --atualizar`.
 
 Cada caso pesquisa-se sem motor e sem a base local, com a pesquisa na Web ligada (e o que o botão **Procurar também
 na web** daria). Conta a certa em 1.º (separando "certa e verificada" de "encontrada, página não verificada", quando o código
@@ -456,7 +461,7 @@ e também antes de cada commit.
 | `interface` | `ui`, `janela`, `conversa`, `pesquisa_guiada`, `questionario`, `instancia_unica` |
 | `dados` | `copias`, `fase3_validacao_bd`, `fase4_orcamento_emails`, `fase5_fotos`, `fase6_sync`, `logs`, `arquitetura`, `dependencias` |
 
-814 testes, todos em `scripts\testes\test_articlab.py`, com os sites e motores falsos que usam. O ficheiro está dividido
+820 testes, todos em `scripts\testes\test_articlab.py`, com os sites e motores falsos que usam. O ficheiro está dividido
 por áreas, e o nome de cada teste começa pela área (`test_<área>__…`), por isso `correr_testes.bat niveis` corre só essa:
 
 | Área | Testa |

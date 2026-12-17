@@ -7,7 +7,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QHBoxLayout, QHeade
                                QPushButton, QSizePolicy, QStackedWidget, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
 
 from ..dominio.modelos import A_CONFIRMAR, NAO_ENCONTRADO, OPCAO, ORDEM_CONFIANCAS
-from ..servicos.validacao import can_reject, can_validate, escrever_referencia, pode_escrever_referencia
+from ..servicos.validacao import MOTIVOS, OUTRO_MOTIVO, can_reject, can_validate, escrever_referencia, pode_escrever_referencia
 from .theme import ACCENT, ACCENT_HOVER, DANGER, MUTED, OK, VIOLET, WARN, icon
 
 # ordem fixa do output
@@ -99,6 +99,7 @@ class ResultsTable(QWidget):
         self.on_avaliar = None    # junta a linha aos casos da avaliação (menu: "Juntar à avaliação")
         self.on_processo = None   # mostra como se chegou a uma linha (o que se entendeu, onde se procurou, cada medida)
         self.pedir_referencia = self._pedir_referencia  # nos testes, substitui-se a caixa de texto
+        self.pedir_motivo = self._pedir_motivo
         self.engine_name = None   # motor -> nome legível (ex: "openai" -> "OpenRouter")
 
     # ------------------------------------------------------------------ dados
@@ -240,6 +241,19 @@ class ResultsTable(QWidget):
             if self.on_validate:
                 self.on_validate([r])
 
+    def _pedir_motivo(self, r: dict) -> str | None:
+        texto, ok = QInputDialog.getText(self, "Rejeitar", "Porque não serve?")
+        return texto if ok else None
+
+    def _rejeitar(self, r: dict, motivo: str) -> None:
+        if motivo == OUTRO_MOTIVO:
+            motivo = " ".join((self.pedir_motivo(r) or "").split())
+            if not motivo:
+                return  # cancelou: não se rejeita
+        r["motivo"] = "" if motivo == "Sem motivo" else motivo
+        if self.on_reject:
+            self.on_reject([r])
+
     def mark(self, r: dict, estado: str) -> None:
         r["_estado"] = estado
         self._paint(self.rows.index(r))
@@ -322,10 +336,12 @@ class ResultsTable(QWidget):
             e.setToolTip("A página não deu o código: escreva o que viu nela (ex.: a referência do fabricante)")
             e.triggered.connect(lambda: self._guardar_escrita(r))
             m.addAction(e)
-        if can_reject(r) and not r.get("_estado"):
-            b = QAction(icon("x", DANGER), "Rejeitar (não voltar a sugerir)", m)
-            b.triggered.connect(lambda: self.on_reject and self.on_reject([r]))
-            m.addAction(b)
+        if can_reject(r) and not r.get("_estado"):  # com o motivo: fica registado (e vai para a avaliação)
+            sub = m.addMenu(icon("x", DANGER), "Rejeitar (não voltar a sugerir)")
+            for motivo in (*MOTIVOS, OUTRO_MOTIVO, "Sem motivo"):
+                b = QAction(motivo, sub)
+                b.triggered.connect(lambda _=False, mo=motivo: self._rejeitar(r, mo))
+                sub.addAction(b)
         for label, key in (("Abrir página de origem", "link"), ("Abrir datasheet", "datasheet")):
             if r.get(key):
                 a = QAction(icon("link"), label, m)
