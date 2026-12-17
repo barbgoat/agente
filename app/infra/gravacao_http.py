@@ -1,9 +1,10 @@
 """Respostas HTTP gravadas, para a avaliação (scripts/avaliar.py) dar sempre o mesmo resultado sem gastar créditos.
 
 Cada pedido (método, endereço e corpo; nunca os cabeçalhos, onde vai a chave) tem um ficheiro em data/avaliacao/cache.
-Sem atualizar, só se lê a cache: um pedido que lá não está falha como "sem ligação" e nunca vai à rede. Com atualizar
-(--atualizar), vai à rede e grava a resposta, menos as que não são do site: chave recusada (401), sem créditos (402),
-pedidos a mais (429) e erros do servidor (5xx).
+O que já está gravado lê-se sempre de lá. Sem atualizar, um pedido que lá não está falha como "sem ligação" e nunca vai
+à rede. Com atualizar (--atualizar), só o que ainda não está gravado vai à rede (os casos novos), e grava-se; com
+refazer (--refazer), volta tudo à rede. Não se gravam as respostas que não são do site: chave recusada (401), sem
+créditos (402), pedidos a mais (429) e erros do servidor (5xx).
 """
 from __future__ import annotations
 
@@ -26,9 +27,11 @@ class SemCache(httpx.ConnectError):
 
 
 class TransporteGravado(httpx.BaseTransport):
-    def __init__(self, pasta: Path = PASTA, atualizar: bool = False, rede: httpx.BaseTransport | None = None):
+    def __init__(self, pasta: Path = PASTA, atualizar: bool = False, rede: httpx.BaseTransport | None = None,
+                 refazer: bool = False):
         self.pasta = pasta
-        self.atualizar = atualizar
+        self.refazer = refazer                  # volta a pedir à rede o que já está gravado
+        self.atualizar = atualizar or refazer   # vai à rede pelo que não está gravado
         self._rede = rede
         self.da_cache = self.da_rede = 0  # contas para o resumo
         self.por_host: Counter[str] = Counter()       # pedidos por site (gravados ou da rede)
@@ -42,13 +45,13 @@ class TransporteGravado(httpx.BaseTransport):
     def handle_request(self, request: httpx.Request) -> httpx.Response:
         f = self._ficheiro(request)
         self.por_host[request.url.host] += 1
-        if not self.atualizar:
-            if not f.exists():
-                raise SemCache(f"não está gravado (use --atualizar): {request.method} {request.url}", request=request)
+        if f.exists() and not self.refazer:
             d = json.loads(f.read_text(encoding="utf-8"))
             self.da_cache += 1
             return httpx.Response(d["status"], headers=d["headers"], content=base64.b64decode(d["corpo"]),
                                   request=request)
+        if not self.atualizar:
+            raise SemCache(f"não está gravado (use --atualizar): {request.method} {request.url}", request=request)
         if self._rede is None:
             self._rede = httpx.HTTPTransport()
         r = self._rede.handle_request(request)

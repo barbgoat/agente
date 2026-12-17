@@ -7646,6 +7646,33 @@ def test_avaliacao__respostas_gravadas_so_vao_a_rede_com_atualizar(tmp_path):
     assert len(pedidos) == 2 and (ler.da_cache, ler.da_rede) == (1, 0)
 
 
+def test_avaliacao__atualizar_so_vai_a_rede_pelo_que_falta(tmp_path):
+    """Com --atualizar, o que já está gravado lê-se da gravação (não gasta créditos) e só o que falta vai à rede (os
+    casos novos). Com --refazer, volta tudo à rede, e o que vem fica gravado."""
+    from app.infra.gravacao_http import TransporteGravado
+    pedidos = []
+
+    def rede(request):
+        pedidos.append(request.url.path)
+        return httpx.Response(200, json={"n": len(pedidos)})
+
+    def transporte(**kw):
+        return TransporteGravado(tmp_path, rede=httpx.MockTransport(rede), **kw)
+    with httpx.Client(transport=transporte(atualizar=True)) as c:
+        assert c.get("https://site.pt/a").json() == {"n": 1}
+    t = transporte(atualizar=True)
+    with httpx.Client(transport=t) as c:
+        assert c.get("https://site.pt/a").json() == {"n": 1}  # gravado: não volta à rede
+        assert c.get("https://site.pt/b").json() == {"n": 2}  # caso novo: vai
+    assert pedidos == ["/a", "/b"] and (t.da_cache, t.da_rede) == (1, 1)
+    t = transporte(refazer=True)
+    with httpx.Client(transport=t) as c:
+        assert c.get("https://site.pt/a").json() == {"n": 3}
+    assert pedidos == ["/a", "/b", "/a"] and (t.da_cache, t.da_rede) == (0, 1)
+    with httpx.Client(transport=transporte()) as c:
+        assert c.get("https://site.pt/a").json() == {"n": 3}  # o que se refez ficou gravado
+
+
 def test_avaliacao__script_junta_o_que_o_botao_da_web_daria():
     """scripts/avaliar.py: sem motor e sem a base local (force_web); se ficou o botão da pesquisa na Web, o que ele dá
     vem por baixo, como na tabela."""
@@ -7817,6 +7844,34 @@ def test_avaliacao__rejeitada_com_motivo_entra_como_errada(win, tmp_path):
                             "https://pt.rs-online.com/web/p/caixas/1": "não é caixa"}
     motivos = {x["referencia"]: x["motivo"] for x in v.db.rejected()}
     assert motivos["RPI4 Case Red/White"] == "Outro modelo ou versão" and motivos["PUN-12X2-BL"] == "Outra medida"
+
+
+def test_avaliacao__juntar_traz_as_rejeitadas_com_motivo_de_antes(win, tmp_path):
+    """Rejeitar antes de "Juntar à avaliação" também conta: ao juntar, as rejeitadas com motivo do mesmo pedido inicial
+    entram como erradas. Sem motivo, ou de outro pedido, não entram."""
+    from PySide6.QtWidgets import QMenu
+    v = win.vista()
+    v.casos_avaliacao = tmp_path / "avaliacao.csv"
+
+    def clicar(r, texto, motivo=None):
+        m = QMenu()
+        v.t_main._preencher_menu(m, r)
+        a = next(a for a in m.actions() if a.text() == texto)
+        if motivo:
+            a = next(b for b in a.menu().actions() if b.text() == motivo)
+        a.trigger()
+    pedido = "suporte para calha DIN · Plástico"
+    errada, sem_motivo, certa = (linha(pedido, "alternativa", ref) for ref in ("SUP-1", "SUP-3", "SUP-2"))
+    outro = linha("tubo pneumático 12 mm", "provável")
+    v.t_main.add_results([errada, sem_motivo, certa, outro])
+    clicar(errada, "Rejeitar (não voltar a sugerir)", "Outro material")
+    clicar(sem_motivo, "Rejeitar (não voltar a sugerir)", "Sem motivo")
+    clicar(outro, "Rejeitar (não voltar a sugerir)", "Outra medida")
+    assert not v.casos_avaliacao.exists()  # o pedido ainda não estava na avaliação
+    clicar(certa, "Juntar à avaliação")
+    [caso] = av.ler_casos(v.casos_avaliacao)
+    assert (caso.pedido, caso.certas, caso.erradas) == ("suporte para calha DIN", ["SUP-2"], {"SUP-1": "Outro material"})
+    assert "1 rejeitada(s) com motivo deste pedido entraram como erradas." in v.status.text()
 
 
 def test_avaliacao__rejeitada_a_frente_da_certa():

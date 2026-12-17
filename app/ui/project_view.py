@@ -264,10 +264,19 @@ class ProjectView(QWidget):
     def _juntar_avaliacao(self, r: dict) -> None:
         """Menu da tabela, "Juntar à avaliação": este pedido, com esta referência como a certa, entra nos casos da
         avaliação da pesquisa (scripts/avaliar.py). Vai só o pedido e a referência, nunca o projeto, o cliente ou o
-        preço."""
+        preço. As rejeitadas com motivo deste pedido, de antes de ele estar na avaliação, entram também (como erradas):
+        a ordem dos cliques não conta."""
+        pedido = pedido_inicial(r["pedido"])  # sem as respostas às perguntas: é esse que a avaliação testa
         try:
-            # só o pedido inicial (sem as respostas às perguntas): é esse que a avaliação testa
-            self._status(avaliacao.juntar_caso(pedido_inicial(r["pedido"]), r["referencia"], self.casos_avaliacao))
+            partes = [avaliacao.juntar_caso(pedido, r["referencia"], self.casos_avaliacao)]
+            chave = " ".join(pedido.split()).lower()
+            antes = [x for x in self.db.rejected() if x.get("motivo")
+                     and " ".join(pedido_inicial(x.get("pedido_original") or "").split()).lower() == chave]
+            n = sum((avaliacao.juntar_errada(pedido, x["referencia"], x["motivo"], self.casos_avaliacao) or "")
+                    .startswith("Juntada") for x in antes)
+            if n:
+                partes.append(f"{n} rejeitada(s) com motivo deste pedido entraram como erradas.")
+            self._status(" ".join(partes))
         except OSError as e:
             self._status(f"Não se juntou à avaliação: {e.strerror or e}.")
 

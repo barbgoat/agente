@@ -420,11 +420,12 @@ Para medir se uma mudança melhora a pesquisa: `avaliacao\avaliacao.csv` tem ped
 (`sim` ou `não`). Os reservados não servem para afinar as regras: no relatório aparecem só em percentagem.
 
 Para juntar um caso: na tabela de resultados, botão direito numa linha, **Juntar à avaliação** (logo a seguir a
-**Guardar esta referência**). Um pedido que já lá está ganha mais uma referência certa. Vai só o pedido inicial, sem as respostas às perguntas. As rejeitadas com motivo desse pedido entram na coluna `erradas` (`REF | motivo`), e a avaliação conta quantas vezes uma aparece à frente da certa.
+**Guardar esta referência**). Um pedido que já lá está ganha mais uma referência certa. Vai só o pedido inicial, sem as respostas às perguntas. As rejeitadas com motivo desse pedido entram na coluna `erradas` (`REF | motivo`), as de antes e as de depois de o juntar (a ordem dos cliques não conta), e a avaliação conta quantas vezes uma aparece à frente da certa.
 
 ```powershell
 .venv\Scripts\python.exe scripts\avaliar.py              # com as respostas gravadas: sem rede nem créditos
-.venv\Scripts\python.exe scripts\avaliar.py --atualizar  # vai aos sites e à Exa e grava (gasta créditos da Exa)
+.venv\Scripts\python.exe scripts\avaliar.py --atualizar  # vai à rede só pelo que falta (casos novos) e grava (gasta créditos da Exa)
+.venv\Scripts\python.exe scripts\avaliar.py --refazer    # volta a pedir tudo à rede (os sites mudaram)
 .venv\Scripts\python.exe scripts\avaliar.py --casos outro.csv
 .venv\Scripts\python.exe scripts\avaliar.py --modo comparar  # só lojas, só Exa e as duas, numa tabela
 ```
@@ -439,7 +440,7 @@ só está no título de uma página que não se leu), a certa nas 5 primeiras, n
 "provável" ou "exato" que não é a certa), que tem de ser 0. Cada erro diz a causa: não encontrou, ordem, nível ou
 leitura da página. As respostas ficam em `data\avaliacao\cache` (sem as chaves; nunca as de 401, 402, 429 e 5xx), e a
 avaliação anterior em `data\avaliacao\ultima.json`, para dizer o que melhorou e o que piorou. As pesquisas na Exa da
-avaliação contam em `data\avaliacao\exa`, à parte do contador da app.
+avaliação não entram no contador da app; o resumo de cada modo diz quantas foram à rede (só essas gastam créditos).
 
 ## Testes
 
@@ -461,7 +462,7 @@ e também antes de cada commit.
 | `interface` | `ui`, `janela`, `conversa`, `pesquisa_guiada`, `questionario`, `instancia_unica` |
 | `dados` | `copias`, `fase3_validacao_bd`, `fase4_orcamento_emails`, `fase5_fotos`, `fase6_sync`, `logs`, `arquitetura`, `dependencias` |
 
-820 testes, todos em `scripts\testes\test_articlab.py`, com os sites e motores falsos que usam. O ficheiro está dividido
+822 testes, todos em `scripts\testes\test_articlab.py`, com os sites e motores falsos que usam. O ficheiro está dividido
 por áreas, e o nome de cada teste começa pela área (`test_<área>__…`), por isso `correr_testes.bat niveis` corre só essa:
 
 | Área | Testa |
