@@ -13,8 +13,9 @@ from collections.abc import Collection, Iterable
 from dataclasses import dataclass
 from functools import lru_cache
 
-from .medidas import _tem, _variantes, chave_marca, marca_reconhecida, MARCAS_COMUNS, simplify_query, tokens
+from .medidas import _distancia, _NUM as _NUMEROS, _tem, _variantes, chave_marca, marca_reconhecida, MARCAS_COMUNS, simplify_query, tokens
 from .texto import code_norm, gamas_no_pedido, sem_acentos
+from .tipos import SUBTIPOS, TIPOS
 
 Intervalo = tuple[float, float]  # (16, 16) = 16 A; (9, 13) = regulável de 9 a 13 A
 
@@ -438,18 +439,31 @@ def _ler(texto: str, ctx: frozenset = frozenset(), pedido: bool = False) -> dict
     c["_soltos"] = {(_num(x),) * 2 for x in _SOLTO.findall(t)}  # números sem unidade: "VD 20", "/24DC/ 5"
     if cabo and len(c["_soltos"]) == 1 and not (c["mm2"] or c["_mm2"]):
         c["mm2"] = c.pop("_soltos")  # "H07V-K FV 25 Azul"
+    if pedido:  # as palavras que nenhuma regra leu: ver _por_reconhecer
+        c["_resto"] = {w for w in re.findall(r"[a-z]+", t) if len(w) >= 4}
     return {k: v for k, v in c.items() if v}
 
 
 @lru_cache(maxsize=256)  # o mesmo pedido compara-se com dezenas de produtos. Só para ler: quem chama não altera o resultado
 def caracteristicas(texto: str, ctx: frozenset = frozenset()) -> dict[str, set]:
     """As características de um texto, escritas como nas lojas ("1P 16A") ou como se fala ("um polo de 16 amperes").
-    ctx: ver _ler."""
+    ctx: ver _ler. Sem as palavras que nenhuma regra leu: essas dá-as _lidas_e_resto."""
+    return {k: v for k, v in _lidas_e_resto(texto, ctx).items() if k != "_resto"}
+
+
+@lru_cache(maxsize=256)
+def _lidas_e_resto(texto: str, ctx: frozenset = frozenset()) -> dict[str, set]:
+    """Como caracteristicas, e em "_resto" as palavras que nenhuma regra leu (ver _por_reconhecer)."""
     c = _ler(texto, ctx, pedido=True)
     falado = simplify_query(texto)
     if falado != texto:
-        for k, v in _ler(falado, ctx, pedido=True).items():
+        lido = _ler(falado, ctx, pedido=True)
+        for k, v in lido.items():
             c[k] = c.get(k, set()) | v
+        # por ler fica só o que nenhuma das duas formas leu ("dezasseis" em "dezasseis amperes" leu-se como 16 A)
+        resto = c.pop("_resto", set()) & lido.get("_resto", set())
+        if resto:
+            c["_resto"] = resto
     return c
 
 
@@ -659,10 +673,167 @@ def palavras_em_falta(pedido: str, produto: str, minimo: int = 4) -> list[str]:
     return out
 
 
+# Palavras do pedido que não são características: rótulos de um valor que já se compara ("tensão 24V", "alcance 4mm"),
+# palavras de ligação e quantidades. Tudo o resto que as regras não leem é uma característica por reconhecer.
+_SO_ROTULOS = frozenset((
+    "saida", "saidas", "entrada", "entradas", "output", "input", "tensao", "corrente", "nominal", "gama", "serie",
+    "series", "familia", "corpo", "material", "tamanho", "medida", "medidas", "alimentacao", "tipo", "modelo",
+    "referencia", "codigo", "marca", "fabricante", "unidade", "unidades", "peca", "pecas", "novo", "nova", "original",
+    "rosca", "diametro", "curso", "comprimento", "pressao", "alcance", "cabo", "cable", "fios", "contacto", "contactos",
+    "polos", "polo", "vias", "modulos", "potencia", "frequencia", "ligacao", "montagem", "standard", "normal", "igual",
+    "equivalente", "semelhante", "compativel", "urgente", "quantidade", "metro", "metros", "para", "como", "pack",
+    "conjunto", "trabalho", "maxima", "maximo", "minima", "minimo", "aprox", "cerca", "outro", "outra", "mesmo", "mesma",
+    "dois", "duas", "tres", "quatro", "cinco", "seis", "sete", "oito", "nove", "dez", "with", "from",
+    "rapido", "rapida",  # "racor rápido" é o racor de encaixe: não é outra coisa
+))
+# o que o glossário das pesquisas em inglês (descoberta_web) não traz
+_EM_INGLES = {"niquelado": "nickel", "rasante": "flush", "blindado": "shielded", "duplo": "double", "simples": "single",
+              "efeito": "acting", "estanque": "waterproof", "roscado": "threaded", "magnetico": "magnetic",
+              "cilindrico": "cylindrical", "retangular": "rectangular", "quadrado": "square"}
+
+
+def _por_reconhecer(pedido: str, ctx: frozenset, marcas: Collection[str]) -> list[str]:
+    """As palavras do pedido que nenhuma regra leu ("latao" em "eletroválvula 2/2 G3/8 latão"), pela ordem do pedido.
+    Ficam de fora o tipo do material ("eletroválvula", "sensor indutivo"), o que se pede, as marcas, as gamas e a palavra
+    antes delas, as cores, a montagem, AC/DC e os rótulos (_SO_ROTULOS): essas já se comparam noutro sítio."""
+    resto = _lidas_e_resto(pedido, ctx).get("_resto")
+    if not resto:
+        return []
+    t = " ".join(sem_acentos(pedido).split())
+    fora: set[str] = set()
+    espacos = [m.span() for tipo in (*TIPOS, *(s for subs in SUBTIPOS.values() for s in subs))
+               for m in tipo.pedido.finditer(t)]
+    for m in re.finditer(r"[a-z]+", t):  # a palavra inteira: o padrão do tipo pode ler só o início ("indutiv")
+        if any(a < m.end() and m.start() < b for a, b in espacos):
+            fora.add(m[0])
+    for g in gamas_no_pedido(pedido):
+        if m := re.search(rf"([a-z]+)\s+{re.escape(sem_acentos(g))}\b", t):
+            fora.add(m[1])  # "SITOP PSU100S": a família da gama
+    o_que = o_que_se_pede(pedido)
+    out: list[str] = []
+    for w in re.findall(r"[a-z]+", t):
+        if (w not in resto or w in out or w in fora or w in _SO_ROTULOS or w in _CORRENTE or w == "schuko"
+                or w in _UNIDADES or _CLASSE_OU_UNIDADE.fullmatch(w) or w in marcas or marca_reconhecida(w, marcas)
+                or (o_que and not falta_palavra(w, {o_que}))
+                or any(re.fullmatch(f, w) for f in (*_CORES.values(), *_ABREVIATURAS.values()))
+                or any(mo.fullmatch(w) for _, mo in _MONTAGEM)):
+            continue
+        out.append(w)
+    return out
+
+
+# a mesma coisa dita de outras maneiras, no texto do produto (sem acentos, em minúsculas). Formas dos racores: o
+# cotovelo é o joelho, o "em L" e o "elbow"; o reto é o direito e o "straight"; o T é o "tee"
+_COTOVELO = r"\b(?:cotovelo|joelho|elbow|angular|curva|em\s+l|l-?(?:fitting|shaped|connector))\b"
+_RETO = r"\b(?:reto|recto|direito|straight)\b"
+_EM_T = r"\b(?:em\s+t|tee|t-?(?:fitting|connector))\b"
+_SINONIMOS = {"cotovelo": _COTOVELO, "joelho": _COTOVELO, "angular": _COTOVELO, "reto": _RETO, "recto": _RETO,
+              "direito": _RETO, "uniao": r"\b(?:uniao|union)\b", "reducao": r"\b(?:reducao|reducer|reducing)\b"}
+
+
+def _tem_palavra(palavra: str, tem: set[str], texto: str = "") -> bool:
+    """A palavra está no produto, em português ou em inglês ("latao" ou "brass"), ou por um sinónimo (_SINONIMOS:
+    "cotovelo" e "em L"). texto: o do produto, para os sinónimos de mais de uma palavra."""
+    if not falta_palavra(palavra, tem):
+        return True
+    if palavra in _SINONIMOS and re.search(_SINONIMOS[palavra], " ".join(sem_acentos(texto).lower().split())):
+        return True
+    from .descoberta_web import _PALAVRAS  # aqui: descoberta_web importa regras, que importa este módulo
+    en = _PALAVRAS.get(palavra) or _EM_INGLES.get(palavra)
+    return bool(en) and all(not falta_palavra(x, tem) for x in en.split())
+
+
+# ---------------------------------------------------------------- palavras que não se reconhecem: o que podem ser
+MAX_SUGESTOES = 2   # palavras a corrigir por pedido: mais do que isso cansa
+_UNIDADES_FALADAS = ("amperes", "volts", "watts", "milimetros", "metros", "polos", "bares", "quadrados")
+
+
+@lru_cache(maxsize=1)
+def _vocabulario() -> dict[str, str]:
+    """As palavras que o programa conhece (sem acentos) -> como se mostram: as marcas, os tipos de material, as palavras
+    do glossário, os sinónimos, os números por extenso e as unidades faladas."""
+    from .descoberta_web import _PALAVRAS  # aqui: descoberta_web importa regras, que importa este módulo
+    out: dict[str, str] = {}
+    for m in MARCAS_COMUNS:
+        out.setdefault(sem_acentos(m.lower()), m.title())
+    for t in (*TIPOS, *(x for subs in SUBTIPOS.values() for x in subs)):
+        for w in re.findall(r"\w+", t.nome):
+            out.setdefault(sem_acentos(w.lower()), w)
+    for fonte in (_PALAVRAS, _EM_INGLES, _SINONIMOS, _NUMEROS, _CORES, dict.fromkeys(_SO_ROTULOS),
+                  dict.fromkeys(_UNIDADES_FALADAS)):
+        for k in fonte:
+            for w in k.split():
+                out.setdefault(sem_acentos(w.lower()), w)
+    return {k: v for k, v in out.items() if len(k) >= 4 and k.isalpha()}
+
+
+def _parecidas(palavra: str) -> list[str]:
+    """As palavras conhecidas a um pequeno erro desta ("fetso" -> "Festo"; "indutvo" -> "indutivo"): a mesma primeira
+    letra, uma letra de diferença (duas nas palavras de 7 letras ou mais), a mais parecida primeiro. Até três."""
+    voc = _vocabulario()
+    if palavra in voc:
+        return []
+    limite = 1 if len(palavra) <= 6 else 2
+    cands = sorted((d, k) for k in voc if k[0] == palavra[0] and abs(len(k) - len(palavra)) <= limite
+                   and (d := _distancia(palavra, k)) <= limite)
+    # a mesma palavra noutra grafia ("eletroválvula" e "electrovalvula") só uma vez
+    unicas = {re.sub(r"c(?=t)", "", k): voc[k] for _, k in reversed(cands)}
+    return list(dict.fromkeys(unicas[re.sub(r"c(?=t)", "", k)] for _, k in cands))[:3]
+
+
+def sugestoes(pedido: str, marcas: Collection[str] = MARCAS_COMUNS) -> list[tuple[str, list[str]]]:
+    """As palavras do pedido que nenhuma regra lê e que parecem um erro de escrita de uma palavra conhecida, com o que
+    podem ser: [("Fetso", ["Festo"])]. Como o pedido as escreve. No máximo MAX_SUGESTOES. Um número por extenso já se
+    lê ("dezasseis amperes" é 16 A): não se pergunta. O nome do material conta se não for de nenhum tipo conhecido."""
+    from .tipos import tipo_do_pedido  # aqui: tipos importa este módulo
+    palavras = _por_reconhecer(pedido, frozenset(), marcas)
+    o_que = o_que_se_pede(pedido)
+    if o_que and tipo_do_pedido(pedido) is None:  # o nome do material também se pode escrever mal ("cilndro")
+        palavras = [o_que, *palavras]
+    out = []
+    for w in dict.fromkeys(palavras):
+        ops = _parecidas(w)
+        if ops:
+            out.append((_como_no_pedido(w, pedido), ops))
+    return out[:MAX_SUGESTOES]
+
+
+def corrigir(pedido: str, trocas: dict[str, str]) -> str:
+    """O pedido com as palavras trocadas pelo que a pessoa escolheu ({"Fetso": "Festo"}); a palavra inteira."""
+    for velha, nova in trocas.items():
+        if velha != nova:
+            pedido = re.sub(rf"(?<!\w){re.escape(velha)}(?!\w)", nova.replace("\\", r"\\"), pedido)
+    return pedido
+
+
+def _como_no_pedido(palavra: str, pedido: str) -> str:
+    """ "latao" -> "latão", como o pedido a escreve."""
+    return next((w for w in re.findall(r"\w+", pedido) if sem_acentos(w) == palavra), palavra)
+
+
+def o_que_distingue(pedido: str, produtos: list[tuple[str, str | None]]) -> list[str]:
+    """As características que o pedido não diz e que mudam entre estes produtos (nome, marca): pelo nome de cada um,
+    porque a página fala de tudo. Ex: "fonte 24V 5A" e três fontes de 120 W, uma de montagem em calha e outra IP67 ->
+    ["marca", "proteção"]. Até quatro."""
+    quer = caracteristicas(pedido)
+    out: list[str] = []
+    if not marcas_em(pedido) and len({chave_marca(m) for _, m in produtos if m}) > 1:
+        out.append("marca")
+    lidos = [_ler(nome) for nome, _ in produtos]
+    for k in dict.fromkeys(k for c in lidos for k in c):
+        if k.startswith("_") or k in quer:
+            continue
+        if len({frozenset(c.get(k, ())) for c in lidos}) > 1 and nome_da_medida(k) not in out:
+            out.append(nome_da_medida(k))
+    return out[:4]
+
+
 def comparar(pedido: str, produto: str, pagina: str = "", marca: str | None = None,
-             marcas: Collection[str] = MARCAS_COMUNS) -> Comparacao:
+             marcas: Collection[str] = MARCAS_COMUNS, pagina_do_produto: bool = False) -> Comparacao:
     """produto: o nome e a descrição dele. pagina: mais texto onde se pode confirmar o que o nome não diz (a ficha do
-    produto, o pedido com que foi guardado). marca: a do produto, se se souber. marcas: as que se reconhecem no pedido."""
+    produto, o pedido com que foi guardado). marca: a do produto, se se souber. marcas: as que se reconhecem no pedido.
+    pagina_do_produto: a página é só a zona do próprio produto (sem relacionados nem acessórios): aí também pode
+    contradizer ("Trifásica", "24V DC / 20A"), quando o valor pedido não aparece nela de nenhuma maneira."""
     ctx = _contexto(pedido) | _contexto(produto)  # um diferencial, um descarregador, um contactor
     dif = "dif" in ctx
     quer, tem = caracteristicas(pedido, ctx), _ler(produto, ctx)
@@ -715,6 +886,18 @@ def comparar(pedido: str, produto: str, pagina: str = "", marca: str | None = No
             em_falta.append(_juntar(tipo, faltam, quer))
             for v in sorted(faltam, key=str):
                 linha(tipo, v, f"{txt_outros} no nome; {_mostrar(tipo, v, quer)} na página", POR_CONFIRMAR)
+        elif pagina_do_produto and (contra := _contradiz_na_pagina(tipo, faltam - na_pagina, mais, tol, dif)):
+            # o nome não diz, e a página do próprio produto diz outro valor (e nunca o pedido)
+            txt = " e ".join(_do_produto(tipo, v, un, mais, k) if tipo in _UN_CHAVE else _escrever(tipo, v)
+                             for k, v in contra) + " (na página)"
+            nao = faltam - na_pagina
+            diferentes.append(f"{txt} em vez de {_juntar(tipo, nao, quer)}")
+            acima.append(tipo in ("A", "W") and all(v[0] > q[1] for _, v in contra for q in nao))
+            for v in sorted(faltam, key=str):
+                if v in na_pagina:
+                    linha(tipo, v, _na_pagina(tipo, v, quer, pagina, ctx, tol, dif, False), CONFERE)
+                else:
+                    linha(tipo, v, txt, NAO_CONFERE)
         else:
             if faltam - na_pagina:
                 em_falta.append(_juntar(tipo, faltam - na_pagina, quer))
@@ -754,6 +937,9 @@ def comparar(pedido: str, produto: str, pagina: str = "", marca: str | None = No
         ng = code_norm(g)
         no_nome, na_pag = _codigos_curtos(produto), _codigos_curtos(pagina)
         outras = [w for n, w in no_nome.items() if n != ng and _mesma_familia(n, ng)]
+        # o nome não diz a gama ("6EP1333-1LB00 SITOP"): a página do próprio produto pode dizer que é outra
+        # ("SITOP PSU100L 24V / 5A"). Só se não disser também a pedida
+        outras_pag = [w for n, w in na_pag.items() if n != ng and _mesma_familia(n, ng)]
         if ng in no_nome:
             medidas.append(("gama", g, no_nome[ng], CONFERE))
         elif outras:
@@ -761,9 +947,27 @@ def comparar(pedido: str, produto: str, pagina: str = "", marca: str | None = No
             medidas.append(("gama", g, outras[0], NAO_CONFERE))
         elif ng in na_pag:
             medidas.append(("gama", g, f"{na_pag[ng]} (na página)", CONFERE))
+        elif outras_pag:
+            diferentes.append(f"gama {outras_pag[0]} em vez de {g}")
+            medidas.append(("gama", g, f"{outras_pag[0]} (na página)", NAO_CONFERE))
         else:
             em_falta.append(f"gama {g}")
             medidas.append(("gama", g, "", POR_CONFIRMAR))
+    # uma palavra do pedido que nenhuma regra reconhece nunca se ignora: confere se o produto a diz, senão fica por
+    # confirmar (e vai para a dúvida)
+    palavras = _por_reconhecer(pedido, ctx, marcas)
+    if palavras:
+        no_produto = set(tokens(f"{produto} {pagina}"))
+        faltam = []
+        for w in palavras:
+            escrita = _como_no_pedido(w, pedido)
+            if _tem_palavra(w, no_produto, f"{produto} {pagina}"):
+                medidas.append(("característica", escrita, escrita, CONFERE))
+            else:  # parece um erro de escrita: diz-se o que pode ser ("Fetso (será Festo?)")
+                ops = _parecidas(w)
+                faltam.append(f"{escrita} (será {ops[0]}?)" if ops else escrita)
+                medidas.append(("característica", escrita, "", POR_CONFIRMAR))
+        em_falta.extend(faltam)
     if outra := _outra_coisa(pedido, produto):
         diferentes.append(outra)
         medidas.append(("o que é", o_que_se_pede(pedido) or pedido, outra, NAO_CONFERE))
@@ -855,6 +1059,21 @@ def _so_da_bobina(pagina: str, ctx: frozenset, mais: dict, pedida: set) -> dict:
             v |= c["V"]
     # "_V" (a tensão junto à potência) também confirmava: numa página de contactor deixa de contar
     return {**mais, "V": v, "_V": set(), "corrente": corrente, "_corrente": set()}
+
+
+def _contradiz_na_pagina(tipo: str, faltam: set, mais: dict, tol: float, dif: bool) -> list:
+    """Os valores (chave, valor) da página do próprio produto que dizem outra coisa do que o pedido nesta medida, se o
+    valor pedido não estiver na página de nenhuma maneira (nem como número sem unidade, como nas tabelas "Valor
+    nominal corrente de saída 1 5"). [] se não contradiz."""
+    if not faltam or tipo == "descarga":
+        return []
+    numeros = _numeros(mais)
+    if any(any(a - 1e-9 <= q[0] and q[-1] <= b + 1e-9 for a, b in numeros)
+           for q in faltam if isinstance(q, tuple) and q and all(isinstance(x, float) for x in q)):
+        return []
+    return list(dict.fromkeys(
+        (k, v) for k in _chaves(tipo, dif) for v in sorted(mais.get(k, ()), key=str)
+        if not any(_cumpre(tipo, q, {tipo: {v}}, tol) or (tipo == "lados" and not _sobra(v, q)) for q in faltam)))
 
 
 def _numeros(c: dict[str, set]) -> set[tuple[float, float]]:

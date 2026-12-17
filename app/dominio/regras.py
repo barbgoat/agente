@@ -17,7 +17,7 @@ from __future__ import annotations
 import re
 from collections.abc import Iterable
 
-from .caracteristicas import comparar, Comparacao
+from .caracteristicas import comparar, Comparacao, o_que_distingue
 from .confirmacao import confirmar_descricao, confirmar_marca, confirmar_preco, sem_precos
 from .modelos import A_CONFIRMAR, NAO_ENCONTRADO, ORDEM_CONFIANCAS, today
 from .texto import codigo_modelo, codigo_no_pedido, looks_like_code, norm_ref
@@ -197,6 +197,20 @@ def decidir(codigo: str | None, e_este: bool, variante: bool, n_variantes: int, 
     return {"confianca": conf, "duvida": " ".join(partes) or None, "alerta": alerta, "motivo": motivo}
 
 
+def varios_servem(pedido: str, produtos: list[tuple[str, str | None]]) -> str:
+    """Vários produtos conferem em tudo o que o pedido diz ("fonte 24V 5A"): nenhum é mais provável do que os outros.
+    produtos: (nome, marca) de cada um. Diz quantos são e o que os distingue (o_que_distingue)."""
+    d = o_que_distingue(pedido, produtos)
+    return (f"{len(produtos)} produtos servem; indique mais características"
+            + (f" (distinguem-se por: {', '.join(d)})." if d else " (pelo nome não se vê o que os distingue: veja os links)."))
+
+
+def _empatado(decisao: dict, empate: str) -> dict:
+    """Um dos produtos que conferem em tudo, quando há mais do que um: "a confirmar", com o empate na dúvida."""
+    return {**decisao, "confianca": A_CONFIRMAR, "duvida": " ".join(x for x in (empate, decisao["duvida"]) if x),
+            "motivo": f"A confirmar: todas as medidas pedidas conferem, mas {empate[0].lower()}{empate[1:]}"}
+
+
 def com_processo(r: dict, c: Comparacao, decisao: dict) -> dict:
     """Junta à linha o que explica o resultado: cada medida (pedido, encontrado, estado), o aviso e porque ficou com esta
     confiança. Tudo em listas e textos, para ir para JSON com a comparação."""
@@ -338,9 +352,10 @@ def postprocess(raw: list[dict], *, pedido: str, quantidade, sources: list[dict]
         c = _confirmar(r, ref, nref, src, sources)
         provas, nome = ((src.get("texto", ""), local.get("descricao") or "") if local else _provas(nref, src, sources))
         e_este = bool(codigo) and (nref == ncod or (src.get("url") and any(sources[i] is src for i in da_loja)))
-        if not local and not src.get("lista") and "medidas" in src:  # numa página, as medidas só no que é do produto
+        zona = not local and not src.get("lista") and bool(src.get("medidas"))
+        if zona:  # numa página, as medidas só no que é do produto (e aí também contradizem)
             provas = _provas(nref, {**src, "texto": src["medidas"]}, sources)[0]
-        comp = comparar(pedido, nome or c["descricao"] or "", provas, c["marca"])
+        comp = comparar(pedido, nome or c["descricao"] or "", provas, c["marca"], pagina_do_produto=zona)
         decisao = decidir(codigo, e_este, nref in variantes, len(variantes), bool(da_loja) or looks_like_code(pedido),
                           comp, conf, ref, f"{nome or ''} {provas}")
         conf, porque = decisao["confianca"], decisao["duvida"]
@@ -372,6 +387,16 @@ def postprocess(raw: list[dict], *, pedido: str, quantidade, sources: list[dict]
         })
         com_processo(out[-1], comp, decisao)
         out[-1]["_ordem"] = (len(comp.diferentes), not comp.pode_servir)
+        out[-1]["_serve"] = decisao  # "provável" antes de passar a alternativa: confere em tudo
+    # vários produtos conferem em tudo: nenhum é "provável", ficam todos "a confirmar" com o que os distingue
+    servem = [r for r in out if r["_serve"]["confianca"] == "provável"]
+    empate = varios_servem(pedido, [(r["descricao"] or "", r["marca"]) for r in servem]) if len(servem) > 1 else ""
+    for r in out:
+        decisao = r.pop("_serve")
+        if empate and any(r is s for s in servem):
+            decisao = _empatado(decisao, empate)
+            r["confianca"], r["porque"] = A_CONFIRMAR, decisao["motivo"]
+            r["duvida"] = _one_line(" ".join(x for x in (empate, r["duvida"]) if x), 300)
     # o resultado principal primeiro; nas alternativas, primeiro as que têm menos características diferentes e, entre
     # essas, as que podem servir (fonte com mais corrente)
     out.sort(key=lambda r: (_ORDEM[r["confianca"]], r.pop("_ordem")))
@@ -408,7 +433,8 @@ def rank_candidates(found: list[dict], pedido: str, max_alt: int = 3, rejected: 
     for r in found:
         texto = r.pop("_texto", "") or ""
         r["_este"] = bool(codigo) and (r.get("_este", False) or norm_ref(r["referencia"]) == ncod)
-        r["_comparacao"] = comparar(pedido, r["descricao"] or "", texto, marca=r["marca"])
+        # o texto é só o da zona do produto (texto_produto, ou a zona da página do fabricante): também contradiz
+        r["_comparacao"] = comparar(pedido, r["descricao"] or "", texto, marca=r["marca"], pagina_do_produto=True)
         r["_no_produto"] = f"{r['descricao'] or ''} {texto}"
         r["_pagina"] = texto
     def diferenca(c: Comparacao) -> tuple:
@@ -436,19 +462,30 @@ def rank_candidates(found: list[dict], pedido: str, max_alt: int = 3, rejected: 
     out = []
     ha_este = any(r["_este"] for r in unicos)
     variantes = {norm_ref(r["referencia"]) for r in unicos if codigo and norm_ref(r["referencia"]).startswith(ncod)} if not ha_este else set()
-    for i, r in enumerate(unicos[: 1 + max_alt]):
-        score, nota, este, c = r.pop("_score"), r.pop("_nota", ""), r.pop("_este"), r.pop("_comparacao")
-        no_produto = r.pop("_no_produto", "")
+
+    def decisao_de(r: dict) -> dict:
         # o nível vem das características (decidir): todas conferem, "provável"; alguma por confirmar, "a confirmar";
         # alguma diferente, "alternativa". A semelhança das palavras só ordena. Um pedido sem nada que se compare (só o
         # nome do material, ou só a marca) fica "a confirmar"
+        c = r["_comparacao"]
         proposta = "provável" if any(m[0] != "marca" for m in c.medidas) else A_CONFIRMAR
-        decisao = decidir(codigo, este, norm_ref(r["referencia"]) in variantes, len(variantes),
-                          ha_este or looks_like_code(pedido), c, proposta, r["referencia"], no_produto)
+        return decidir(codigo, r["_este"], norm_ref(r["referencia"]) in variantes, len(variantes),
+                       ha_este or looks_like_code(pedido), c, proposta, r["referencia"], r["_no_produto"])
+    decisoes = [decisao_de(r) for r in unicos]
+    # vários produtos conferem em tudo ("fonte 24V 5A"): nenhum é "provável"; ficam todos "a confirmar", com quantos são
+    # e o que os distingue. Os que conferem vêm primeiro (a ordem acima)
+    servem = [i for i, d in enumerate(decisoes) if d["confianca"] == "provável"]
+    empate = varios_servem(pedido, [(unicos[i]["descricao"] or "", unicos[i]["marca"]) for i in servem]) \
+        if len(servem) > 1 else ""
+    for i, r in enumerate(unicos[: 1 + max_alt]):
+        score, nota, este, c = r.pop("_score"), r.pop("_nota", ""), r.pop("_este"), r.pop("_comparacao")
+        r.pop("_no_produto", "")
+        decisao = _empatado(decisoes[i], empate) if empate and i in servem else decisoes[i]
         conf, porque = decisao["confianca"], decisao["duvida"]
-        if i and conf != "alternativa":
+        empatado = bool(empate) and i in servem
+        if i and conf != "alternativa" and not empatado:
             decisao = {**decisao, "motivo": "Alternativa: já há um resultado principal para este pedido. " + decisao["motivo"]}
-        r["confianca"] = conf if i == 0 else "alternativa"
+        r["confianca"] = conf if i == 0 or empatado else "alternativa"
         com_processo(r, c, decisao)
         r["duvida"] = " ".join(x for x in (porque, (
             f"{prefixo}: {nota or 'lido da página da loja'} (semelhança com o pedido {min(score, 1):.0%}). "

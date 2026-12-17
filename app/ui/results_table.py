@@ -96,6 +96,7 @@ class ResultsTable(QWidget):
         self.on_validate = None   # callbacks definidos pela vista do projeto
         self.on_reject = None
         self.on_ler = None        # lê na loja a referência das opções que ainda não a têm
+        self.on_avaliar = None    # junta a linha aos casos da avaliação (menu: "Juntar à avaliação")
         self.on_processo = None   # mostra como se chegou a uma linha (o que se entendeu, onde se procurou, cada medida)
         self.engine_name = None   # motor -> nome legível (ex: "openai" -> "OpenRouter")
 
@@ -290,12 +291,21 @@ class ResultsTable(QWidget):
         row = self.table.rowAt(pos.y())
         if row < 0:
             return
-        r = self.rows[row]
         m = QMenu(self)
+        self._preencher_menu(m, self.rows[row])
+        m.exec(self.table.viewport().mapToGlobal(pos))
+
+    def _preencher_menu(self, m: QMenu, r: dict) -> None:
         if can_validate(r) and not r.get("_estado"):
             a = QAction(icon("check", OK), "Guardar esta referência", m)
             a.triggered.connect(lambda: self.on_validate and self.on_validate([r]))
             m.addAction(a)
+        if self.on_avaliar and r.get("pedido") and r.get("referencia") and r["referencia"] != NAO_ENCONTRADO:
+            v = QAction(icon("plus"), "Juntar à avaliação", m)
+            v.setToolTip("Junta este pedido e esta referência aos casos da avaliação da pesquisa (avaliacao.csv)")
+            v.triggered.connect(lambda: self.on_avaliar(r))
+            m.addAction(v)
+        if can_validate(r) and not r.get("_estado"):
             b = QAction(icon("x", DANGER), "Rejeitar (não voltar a sugerir)", m)
             b.triggered.connect(lambda: self.on_reject and self.on_reject([r]))
             m.addAction(b)
@@ -317,4 +327,3 @@ class ResultsTable(QWidget):
         c = QAction(icon("copy"), "Copiar referência", m)
         c.triggered.connect(lambda: QGuiApplication.clipboard().setText(r.get("referencia") or ""))
         m.addAction(c)
-        m.exec(self.table.viewport().mapToGlobal(pos))

@@ -11,9 +11,15 @@
 - Em cada fase, criar os testes dessa fase (e os de regras que ainda não os tenham).
 - Não correr a bateria nem testes isolados: quem os corre é o utilizador.
 - No fim, dar um só comando para o terminal, com saída curta (só as falhas e o total), e dizer quantos testes novos
-  foram criados.
+  foram criados. O comando corre só o que a mudança pode afetar, com `scripts\correr_testes.bat <grupos e áreas>`
+  (grupos: `regras`, `pesquisa`, `interface`, `dados`; área = `test_<área>__`), e diz-se porquê:
+  - só interface (`app/ui`): as áreas dos testes novos e o grupo `interface`;
+  - serviços, sites, Exa, motor (`servicos`, `fontes`, `llm`, `extracao`, `infra`): as áreas novas e `pesquisa`;
+  - projetos, cópias, sync, registos (`dados`, `sync`): as áreas novas e `dados`;
+  - regras do domínio (`app/dominio`), uma mudança grande ou antes de um commit: a bateria completa.
 - Parar e esperar pelo resultado. Não dizer que funciona nem fazer commit antes de o utilizador o colar.
-- Se houver falhas, corrigir só essas e dar o comando só para esses testes. A bateria completa corre outra vez no fim.
+- Se houver falhas, corrigir só essas e dar o comando só para esses testes. Antes do commit, a bateria completa.
+- Uma área de testes nova entra num grupo do `.bat` (o teste `test_dependencias__cada_area_num_so_grupo` confirma).
 - Não mudar o que um teste existente espera sem dizer porquê.
 - Teste instável, a ignorar se falhar: `test_avisos_motor__time_limit_covers_the_retries` (mede tempos reais; cada
   pedido ao motor abre uma ligação nova, cerca de 0,35 s, que às vezes passa o limite do teste).

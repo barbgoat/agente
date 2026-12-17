@@ -1,0 +1,239 @@
+"""A avaliação da pesquisa: pedidos com a referência certa conhecida, e quantos a pesquisa acerta.
+
+Os casos estão em avaliacao/avaliacao.csv (vai para o git: só a descrição do material e a referência, nunca clientes nem
+preços). Colunas: pedido, referencia_certa (várias separadas por ";", ou "nenhuma"), notas, reservado ("sim" ou "não").
+Os casos reservados não servem para afinar as regras: no relatório só contam em percentagem, sem mostrar os pedidos.
+
+Para cada caso conta-se: a certa em 1.º, a certa nas 5 primeiras, não encontrou, e "errado com confiança" (um
+"provável" ou "exato" que não é a referência certa), que tem de ser 0. Num caso "nenhuma" (não há produto que sirva),
+qualquer "provável" ou "exato" é erro. Os erros dizem a causa: não encontrou, ordem, nível ou leitura da página.
+
+Só biblioteca padrão: o script scripts/avaliar.py faz as pesquisas e dá os resultados a avaliar().
+"""
+from __future__ import annotations
+
+import csv
+import json
+import re
+from collections.abc import Callable, Iterable
+from dataclasses import dataclass, field
+from pathlib import Path
+
+CASOS = Path(__file__).resolve().parents[2] / "avaliacao" / "avaliacao.csv"
+COLUNAS = ["pedido", "referencia_certa", "notas", "reservado"]
+NENHUMA = "nenhuma"
+COM_CONFIANCA = ("exato", "provável")
+TOP = 5
+
+# as causas de um erro
+NAO_ENCONTROU = "não encontrou"
+ORDEM = "ordem"                 # a certa está nos resultados, mas não em 1.º
+NIVEL = "nível"                 # um errado com confiança, ou a certa em 1.º só como alternativa ou opção
+LEITURA = "leitura da página"   # a página do produto certo está nos resultados, mas leu-se outra referência (ou nenhuma)
+
+
+@dataclass
+class Caso:
+    pedido: str
+    certas: list[str]           # vazia: "nenhuma" (não há produto que sirva)
+    notas: str = ""
+    reservado: bool = False
+
+
+@dataclass
+class Avaliado:
+    pedido: str
+    reservado: bool
+    posicao: int | None         # a posição da certa nos resultados (1 = a primeira), ou None
+    errado_com_confianca: bool
+    causa: str | None           # None: está certo
+
+    @property
+    def certo(self) -> bool:
+        return self.causa is None
+
+
+@dataclass
+class Relatorio:
+    casos: list[Avaliado] = field(default_factory=list)
+
+    def _de(self, reservados: bool) -> list[Avaliado]:
+        return [c for c in self.casos if c.reservado is reservados]
+
+    def contas(self, reservados: bool = False) -> dict:
+        cs = self._de(reservados)
+        causas: dict[str, int] = {}
+        for c in cs:
+            if c.causa:
+                causas[c.causa] = causas.get(c.causa, 0) + 1
+        return {"casos": len(cs), "primeiro": sum(c.posicao == 1 for c in cs),
+                "top5": sum(c.posicao is not None and c.posicao <= TOP for c in cs),
+                "nao_encontrou": sum(c.causa == NAO_ENCONTROU for c in cs),
+                "errado_com_confianca": sum(c.errado_com_confianca for c in cs), "causas": causas}
+
+    def estado(self) -> dict:
+        """Para guardar (ultima.json) e comparar com a avaliação seguinte."""
+        return {c.pedido: {"posicao": c.posicao, "errado_com_confianca": c.errado_com_confianca, "causa": c.causa}
+                for c in self.casos}
+
+
+def norm(ref: str) -> str:
+    """ "6EP1333-2BA20" e "6ep1333 2ba20" são a mesma referência."""
+    return re.sub(r"[^0-9A-Z]", "", (ref or "").upper())
+
+
+# ------------------------------------------------------------------ o ficheiro dos casos
+def ler_casos(caminho: Path = CASOS) -> list[Caso]:
+    if not caminho.exists():
+        return []
+    out = []
+    with caminho.open(encoding="utf-8", newline="") as f:
+        for linha in csv.DictReader(f):
+            pedido = (linha.get("pedido") or "").strip()
+            if not pedido or pedido.startswith("#"):
+                continue
+            refs = [x.strip() for x in (linha.get("referencia_certa") or "").split(";") if x.strip()]
+            out.append(Caso(pedido, [] if [r.lower() for r in refs] == [NENHUMA] else refs,
+                            (linha.get("notas") or "").strip(),
+                            (linha.get("reservado") or "").strip().lower() in ("sim", "s", "yes", "true", "1")))
+    return out
+
+
+def gravar_casos(casos: Iterable[Caso], caminho: Path = CASOS) -> None:
+    caminho.parent.mkdir(parents=True, exist_ok=True)
+    with caminho.open("w", encoding="utf-8", newline="") as f:
+        w = csv.writer(f)
+        w.writerow(COLUNAS)
+        for c in casos:
+            w.writerow([c.pedido, ";".join(c.certas) or NENHUMA, c.notas, "sim" if c.reservado else "não"])
+
+
+def juntar_caso(pedido: str, referencia: str, caminho: Path = CASOS, notas: str = "",
+                reservado: bool = False) -> str:
+    """Junta um caso (menu da tabela: "Juntar à avaliação"). Um pedido que já lá está ganha mais uma referência certa.
+    Devolve o que aconteceu, para mostrar."""
+    pedido, referencia = " ".join(pedido.split()), referencia.strip()
+    casos = ler_casos(caminho)
+    for c in casos:
+        if c.pedido.lower() == pedido.lower():
+            if norm(referencia) in {norm(x) for x in c.certas}:
+                return f"Já está na avaliação: {pedido} -> {referencia}."
+            c.certas.append(referencia)
+            gravar_casos(casos, caminho)
+            return f"Mais uma referência certa para \"{pedido}\": {referencia}."
+    casos.append(Caso(pedido, [referencia], notas, reservado))
+    gravar_casos(casos, caminho)
+    return f"Juntado à avaliação: {pedido} -> {referencia}."
+
+
+# ------------------------------------------------------------------ avaliar
+def avaliar_caso(caso: Caso, resultados: list[dict]) -> Avaliado:
+    """resultados: as linhas da tabela, pela ordem em que aparecem."""
+    certas = {norm(x) for x in caso.certas}
+    linhas = [r for r in resultados if r.get("referencia") or r.get("link")]
+    com_ref = [r for r in linhas if r.get("referencia") and r["referencia"] != "não encontrado"]
+    posicao = next((i for i, r in enumerate(com_ref, 1) if norm(r["referencia"]) in certas), None)
+    errado = any(r.get("confianca") in COM_CONFIANCA and norm(r["referencia"]) not in certas for r in com_ref)
+    if not certas:  # "nenhuma": só se erra dando confiança a alguma
+        return Avaliado(caso.pedido, caso.reservado, None, errado, NIVEL if errado else None)
+    if posicao is None:
+        pagina_certa = any(norm(r.get("referencia") or "") not in certas
+                           and any(c in norm(r.get("link") or "") or c in norm(r.get("descricao") or "")
+                                   for c in certas) for r in linhas)
+        causa = LEITURA if pagina_certa else NAO_ENCONTROU
+    elif errado or (posicao == 1 and com_ref[0].get("confianca") in ("alternativa", "opção")):
+        causa = NIVEL
+    elif posicao > 1:
+        causa = ORDEM
+    else:
+        causa = None
+    return Avaliado(caso.pedido, caso.reservado, posicao, errado, causa)
+
+
+def avaliar(casos: list[Caso], pesquisar: Callable[[str], list[dict]],
+            avisar: Callable[[str], None] = lambda m: None) -> Relatorio:
+    """pesquisar(pedido) -> as linhas da tabela. Um caso que falha conta como "não encontrou" e não para os outros."""
+    rel = Relatorio()
+    for caso in casos:
+        try:
+            linhas = pesquisar(caso.pedido)
+        except Exception as e:  # noqa: BLE001
+            avisar(f"Falhou: {caso.pedido if not caso.reservado else '(reservado)'}: {type(e).__name__}: {e}")
+            linhas = []
+        rel.casos.append(avaliar_caso(caso, linhas))
+    return rel
+
+
+# ------------------------------------------------------------------ comparar e mostrar
+def _pontos(e: dict) -> int:
+    """Quanto melhor, mais: certo > a certa em 1.º com outro erro > no top 5 > mais abaixo > não está."""
+    if e.get("causa") is None:
+        return 100 if not e.get("errado_com_confianca") else 50
+    p = e.get("posicao")
+    base = 60 if p == 1 else 40 - min(p, 20) if p else 0
+    return base - (30 if e.get("errado_com_confianca") else 0)
+
+
+def comparar(atual: dict, anterior: dict | None) -> dict[str, list[str]]:
+    """{"melhorou": [...], "piorou": [...]} pelos estados (Relatorio.estado) de duas avaliações. Casos novos não contam."""
+    out: dict[str, list[str]] = {"melhorou": [], "piorou": []}
+    for pedido, e in atual.items():
+        antes = (anterior or {}).get(pedido)
+        if antes is None:
+            continue
+        d = _pontos(e) - _pontos(antes)
+        if d:
+            out["melhorou" if d > 0 else "piorou"].append(pedido)
+    return out
+
+
+def ler_estado(caminho: Path) -> dict | None:
+    try:
+        return json.loads(caminho.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+
+
+def guardar_estado(estado: dict, caminho: Path) -> None:
+    caminho.parent.mkdir(parents=True, exist_ok=True)
+    caminho.write_text(json.dumps(estado, ensure_ascii=False, indent=1), encoding="utf-8")
+
+
+def _pct(n: int, total: int) -> str:
+    return f"{100 * n / total:.0f}%" if total else "-"
+
+
+def texto(rel: Relatorio, anterior: dict | None = None) -> str:
+    """O relatório para o terminal. Dos casos reservados, só as percentagens (nunca os pedidos)."""
+    c = rel.contas()
+    linhas = [f"Casos: {c['casos']}",
+              f"  certa em 1.º: {c['primeiro']} ({_pct(c['primeiro'], c['casos'])})",
+              f"  certa nas {TOP} primeiras: {c['top5']} ({_pct(c['top5'], c['casos'])})",
+              f"  não encontrou: {c['nao_encontrou']}",
+              f"  errado com confiança: {c['errado_com_confianca']}" + ("" if not c["errado_com_confianca"]
+                                                                         else "  (tem de ser 0)")]
+    if c["causas"]:
+        linhas.append("Erros por causa: " + ", ".join(f"{k} {v}" for k, v in sorted(c["causas"].items())))
+    for a in rel.casos:
+        if not a.reservado and not a.certo:
+            onde = f"em {a.posicao}.º" if a.posicao else "não está"
+            linhas.append(f"  [{a.causa}] {a.pedido} (a certa {onde}"
+                          + ("; errado com confiança" if a.errado_com_confianca else "") + ")")
+    r = rel.contas(reservados=True)
+    if r["casos"]:
+        linhas.append(f"Reservados: {r['casos']} casos; certa em 1.º {_pct(r['primeiro'], r['casos'])}, nas {TOP} "
+                      f"primeiras {_pct(r['top5'], r['casos'])}, errado com confiança "
+                      f"{_pct(r['errado_com_confianca'], r['casos'])}")
+    if anterior is not None:
+        reservados = {a.pedido for a in rel.casos if a.reservado}
+        mudou = comparar(rel.estado(), anterior)
+        for k in ("melhorou", "piorou"):
+            vis = [p for p in mudou[k] if p not in reservados]
+            n_res = len(mudou[k]) - len(vis)
+            if mudou[k]:
+                linhas.append(f"{k.capitalize()} desde a última avaliação: {len(mudou[k])}"
+                              + (f" ({n_res} reservados)" if n_res else "")
+                              + "".join(f"\n  {p}" for p in vis))
+        if not mudou["melhorou"] and not mudou["piorou"]:
+            linhas.append("Igual à última avaliação.")
+    return "\n".join(linhas)

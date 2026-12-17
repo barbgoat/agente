@@ -5,7 +5,7 @@ import re
 from functools import lru_cache
 from typing import Iterable
 
-from .texto import normalize_text
+from .texto import normalize_text, sem_acentos
 
 # A lista única das marcas: a mesma serve para ler o pedido (MARCAS_COMUNS, mais abaixo) e para perguntar a marca nas
 # perguntas guiadas (ui/familias.py usa MARCAS_POR_AREA). Uma marca nova entra aqui e passa a valer nos dois sítios.
@@ -220,14 +220,14 @@ def _distancia(a: str, b: str) -> int:
 @lru_cache(maxsize=8192)
 def _marca_parecida(termo: str) -> str | None:
     """A marca do ramo que o termo escreve com um pequeno erro ("telemecanqiue", "shneider"): a mesma primeira letra,
-    e uma letra de diferença (duas nas marcas compridas). Só palavras de 5 letras ou mais: "jung" ou "smc" não. Nas
-    marcas curtas (até 6 letras), a letra a mais, a menos ou trocada de lugar ("fetso"), nunca outra letra: "festa" e
-    "finger" são palavras, não a Festo e a Finder."""
+    e uma letra de diferença (duas nas marcas compridas). Só nas marcas com 6 letras ou mais: nas curtas ("Festo",
+    "Omron", "Sick") um erro de uma letra dá outra palavra ("festa"). Nas de 6 letras, a letra a mais, a menos ou
+    trocada de lugar, nunca outra letra: "finger" é uma palavra, não a Finder."""
     if len(termo) < 5 or not termo.isalpha():
         return None
     melhor = None
     for m in sorted(MARCAS_COMUNS):
-        if len(m) < 5 or m[0] != termo[0] or abs(len(m) - len(termo)) > 2:
+        if len(m) < 6 or m[0] != termo[0] or abs(len(m) - len(termo)) > 2:
             continue
         if len(m) <= 6 and len(m) == len(termo) and sorted(m) != sorted(termo):
             continue
@@ -254,13 +254,44 @@ def termos_de(nome: str, nome_curto: str = "", marca: str = "", categoria: str =
     return " ".join(toks)
 
 
-_NUM = {"um": "1", "uma": "1", "dois": "2", "duas": "2", "tres": "3", "três": "3", "quatro": "4",
-        "cinco": "5", "seis": "6", "oito": "8", "dez": "10", "doze": "12"}
-_UNITS = [  # (padrão depois do número, unidade como as lojas escrevem)
+# números por extenso, como se fala ("dezasseis", "vinte e quatro", "dois e meio", "cento e vinte", "mil")
+_NUM = {"zero": 0, "um": 1, "uma": 1, "dois": 2, "duas": 2, "tres": 3, "quatro": 4, "cinco": 5, "seis": 6, "sete": 7,
+        "oito": 8, "nove": 9, "dez": 10, "onze": 11, "doze": 12, "treze": 13, "catorze": 14, "quatorze": 14,
+        "quinze": 15, "dezasseis": 16, "dezesseis": 16, "dezassete": 17, "dezessete": 17, "dezoito": 18,
+        "dezanove": 19, "dezenove": 19, "vinte": 20, "trinta": 30, "quarenta": 40, "cinquenta": 50, "sessenta": 60,
+        "setenta": 70, "oitenta": 80, "noventa": 90, "cem": 100, "cento": 100, "duzentos": 200, "duzentas": 200,
+        "trezentos": 300, "quatrocentos": 400, "quinhentos": 500, "seiscentos": 600, "setecentos": 700,
+        "oitocentos": 800, "novecentos": 900, "mil": 1000}
+_PALAVRA_NUM = r"(?:" + "|".join(sorted({*_NUM, "três"}, key=len, reverse=True)) + r")"
+_POR_EXTENSO = rf"\b{_PALAVRA_NUM}(?:\s+(?:e\s+)?{_PALAVRA_NUM})*(?:\s+e\s+meio)?\b"
+
+
+def numero_por_extenso(texto: str) -> float | None:
+    """ "vinte e quatro" -> 24; "dois e meio" -> 2.5; "mil e duzentos" -> 1200. None se não for um número."""
+    total = atual = 0.0
+    palavras = [sem_acentos(w.lower()) for w in texto.split() if w.lower() != "e"]
+    if not palavras:
+        return None
+    for w in palavras:
+        if w == "meio":
+            atual += 0.5
+        elif w == "mil":
+            total, atual = total + (atual or 1) * 1000, 0.0
+        elif w in _NUM:
+            atual += _NUM[w]
+        else:
+            return None
+    return total + atual
+
+
+def _numero(n: float) -> str:
+    return f"{n:g}".replace(".", ",")
+_UNITS = [  # (padrão depois do número, unidade como as lojas escrevem). A secção primeiro: "milímetros quadrados" não é mm
+    (r"mm2|mm²|mil[ií]metros?\s+quadrados", "mm2"),
     (r"mili\s*-?amperes?|miliamp[eé]res?|ma", "mA"), (r"amperes?|amp[eé]res?|amps?|a", "A"),
     (r"mil[ií]metros?|mm", "mm"), (r"cent[ií]metros?|cm", "cm"), (r"metros?|m", "m"),
     (r"volts?|v", "V"), (r"quilowatts?|kw", "kW"), (r"watts?|w", "W"), (r"bares?|bar", "bar"),
-    (r"polos?|p[oó]los?|p", "P"), (r"mm2|mm²|mil[ií]metros quadrados", "mm2"),
+    (r"polos?|p[oó]los?|p", "P"),
 ]
 _POLOS = {"unipolar": "1P", "bipolar": "2P", "tripolar": "3P", "tetrapolar": "4P"}
 _STOP = {"de", "do", "da", "dos", "das", "para", "com", "o", "a", "os", "as", "e", "em", "no", "na", "nos",
@@ -271,8 +302,11 @@ def simplify_query(text: str) -> str:
     """Pedido escrito "como se fala" -> termos curtos como as lojas escrevem (sem motor).
     Ex: "disjuntor de um polo de 16 amperes curva C" -> "disjuntor 1P 16A curva C"."""
     t = " " + " ".join(text.split()) + " "
-    for w, n in _NUM.items():  # "um polo", "dois polos", "quatro mm"...
-        t = re.sub(rf"(?i)\b{w}\s+(?=(?:{'|'.join(p for p, _ in _UNITS)})\b)", n + " ", t)
+    # números por extenso antes de uma unidade: "um polo", "dezasseis amperes", "vinte e quatro volts", "dois e meio
+    # milímetros quadrados". Sem unidade não se mexe ("um disjuntor")
+    unidades = "|".join(p for p, _ in _UNITS)
+    t = re.sub(rf"(?i)({_POR_EXTENSO})\s+(?:de\s+)?(?=(?:{unidades})\b)",
+               lambda m: _numero(numero_por_extenso(m[1])) + " " if numero_por_extenso(m[1]) is not None else m[0], t)
     for w, p in _POLOS.items():
         t = re.sub(rf"(?i)\b{w}\b", p, t)
     for pat, unit in _UNITS:

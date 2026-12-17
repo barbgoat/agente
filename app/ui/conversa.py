@@ -26,8 +26,8 @@ from typing import Callable
 from PySide6.QtCore import QObject, QPoint, QRect, QSize, Qt, QTimer, Signal
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QLayout, QPushButton, QScrollArea, QVBoxLayout, QWidget
 
-from ..dominio.questionario import (AEspera, GuiaoMotor, MAX_PESQUISAS, NAO_SEI, numero, OUTRO, Pergunta,
-                                    pergunta_da_quantidade, pergunta_do_tipo, Questionario, Resumo)
+from ..dominio.questionario import (AEspera, Corrigido, GuiaoCorrecao, GuiaoMotor, MAX_PESQUISAS, NAO_SEI, numero,
+                                    OUTRO, Pergunta, pergunta_da_quantidade, pergunta_do_tipo, Questionario, Resumo)
 from ..dominio.caracteristicas import marcas_em
 from ..dominio.portas import MotorSobrecarregado
 from ..servicos.pausa_motor import PAUSA
@@ -459,9 +459,27 @@ class PainelConversa(QWidget):
         self.guiao = self._novo_guiao(texto, quantidade)
         self._mostrar_atual()
 
+    def corrigir_antes(self, texto: str, quantidade: float | None, escrito: str,
+                       sugestoes: list[tuple[str, list[str]]]) -> None:
+        """Há palavras que parecem mal escritas ("Fetso"): pergunta o que são e depois segue como sem elas (as
+        perguntas do motor, ou a pesquisa)."""
+        self._congelar(tirar=self.a_pensar())
+        self._nova_geracao()
+        self._juntar(_bolha(escrito or texto, "pessoa"))
+        self.guiao = GuiaoCorrecao(texto, quantidade, sugestoes, com_motor=self.com_motor())
+        self._mostrar_atual()
+
     def _mostrar_atual(self) -> None:
         p = self.guiao.atual()
         self._atualizar_respostas()
+        if isinstance(p, Corrigido):  # as palavras estão escolhidas: segue como se tivesse escrito assim
+            if p.com_motor:
+                self.guiao = self._novo_guiao(p.texto, p.quantidade)
+            else:
+                self.guiao = self._novo_guiao()
+                self.pesquisar.emit([{"descricao": p.texto, "quantidade": p.quantidade}])
+            self._mostrar_atual()
+            return
         if isinstance(p, AEspera):
             self.ativo = _bolha("A preparar as perguntas…", cor=MUTED)
             self._juntar(self.ativo)

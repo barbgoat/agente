@@ -81,6 +81,14 @@ o motor (não esperam por ele); **Tentar agora** acaba a pausa. As perguntas gui
 
 ## Como funciona uma pesquisa
 
+Antes de tudo, o pedido lê-se como se fala: os números por extenso antes de uma unidade passam a algarismos
+("dezasseis amperes" é 16 A, "vinte e quatro volts" é 24 V, "dois e meio milímetros quadrados" é 2,5 mm2). Uma palavra
+que nenhuma regra lê e que parece um erro de escrita de uma palavra conhecida (uma marca, um tipo de material, uma
+palavra do glossário) faz uma pergunta na conversa antes de pesquisar: *Não reconheço "Fetso". Queria dizer Festo?*,
+com a sugestão, "Fetso, está certo" e Outro (no máximo duas perguntas por pedido). Escolhida a palavra, segue como se
+tivesse sido escrita assim. Num orçamento com várias linhas não se pergunta: a sugestão aparece no que falta confirmar
+("Fetso (será Festo?)").
+
 1. **Base de dados local primeiro** (FTS5 + semelhança por n-gramas, sem IA). Responde sem ir aos sites só com uma
    referência validada que seja o código pedido, ou que seja parecida (≥ `limiar_local`) e em que nada contradiga o
    pedido: corrente, tensão, polos, curva, tipo, cor, medidas, marca, e as palavras do pedido (um diferencial não serve
@@ -389,15 +397,50 @@ analisou as páginas: o resultado, se houver, foi lido sem motor.
 de autorização, páginas, respostas dos motores nem as mensagens de erro deles. Uma máscara tapa ainda o que pareça uma
 chave, mas é só uma segurança extra. Se não for possível escrever o ficheiro, o programa funciona na mesma.
 
+## Avaliação da pesquisa
+
+Para medir se uma mudança melhora a pesquisa: `avaliacao\avaliacao.csv` tem pedidos com a referência certa conhecida
+(vai para o Git: só a descrição do material e a referência, nunca clientes nem preços). Colunas: `pedido`,
+`referencia_certa` (várias separadas por `;`, ou `nenhuma` quando não há produto que sirva), `notas` e `reservado`
+(`sim` ou `não`). Os reservados não servem para afinar as regras: no relatório aparecem só em percentagem.
+
+Para juntar um caso: na tabela de resultados, botão direito numa linha, **Juntar à avaliação** (logo a seguir a
+**Guardar esta referência**). Um pedido que já lá está ganha mais uma referência certa.
+
+```powershell
+.venv\Scripts\python.exe scripts\avaliar.py              # com as respostas gravadas: sem rede nem créditos
+.venv\Scripts\python.exe scripts\avaliar.py --atualizar  # vai aos sites e à Exa e grava (gasta créditos da Exa)
+.venv\Scripts\python.exe scripts\avaliar.py --casos outro.csv
+```
+
+Cada caso pesquisa-se sem motor e sem a base local, com a pesquisa na Web ligada (e o que o botão **Procurar também
+na web** daria). Conta a certa em 1.º, a certa nas 5 primeiras, não encontrou e **errado com confiança** (um
+"provável" ou "exato" que não é a certa), que tem de ser 0. Cada erro diz a causa: não encontrou, ordem, nível ou
+leitura da página. As respostas ficam em `data\avaliacao\cache` (sem as chaves; nunca as de 401, 402, 429 e 5xx), e a
+avaliação anterior em `data\avaliacao\ultima.json`, para dizer o que melhorou e o que piorou. As pesquisas na Exa da
+avaliação contam em `data\avaliacao\exa`, à parte do contador da app.
+
 ## Testes
 
 ```powershell
-scripts\correr_testes.bat            # todos
-scripts\correr_testes.bat ui         # só os que têm "ui" no nome (ver as áreas em baixo)
-scripts\correr_testes.bat -x         # para no primeiro erro (aceita opções do pytest)
+scripts\correr_testes.bat                     # todos
+scripts\correr_testes.bat regras              # um grupo: regras, pesquisa, interface ou dados
+scripts\correr_testes.bat interface escrita   # grupos e áreas juntos (as áreas em baixo)
+scripts\correr_testes.bat -x                  # para no primeiro erro (aceita opções do pytest)
 ```
 
-726 testes, todos em `scripts\testes\test_articlab.py`, com os sites e motores falsos que usam. O ficheiro está dividido
+Os grupos servem para não esperar pela bateria toda a cada mudança: corre-se o grupo do que mudou e as áreas dos testes
+novos. Uma mudança nas regras do domínio (`app/dominio`), que todos usam, ou uma mudança grande, corre a bateria toda,
+e também antes de cada commit.
+
+| Grupo | Áreas |
+|---|---|
+| `regras` | `caracteristicas`, `regras`, `texto`, `fase2_comparacao`, `referencia_certa`, `codigos`, `tipos`, `escrita`, `fichas`, `paginas`, `confirmacao`, `fontes_pode_servir` |
+| `pesquisa` | `fase1_pesquisa`, `exa`, `catalogo_fontes`, `robustez`, `local_confirmado`, `opcoes`, `niveis`, `motor_falha`, `motor_pausa`, `avisos_motor`, `teste_ligacao`, `servicos`, `avaliacao` |
+| `interface` | `ui`, `janela`, `conversa`, `pesquisa_guiada`, `questionario`, `instancia_unica` |
+| `dados` | `copias`, `fase3_validacao_bd`, `fase4_orcamento_emails`, `fase5_fotos`, `fase6_sync`, `logs`, `arquitetura`, `dependencias` |
+
+767 testes, todos em `scripts\testes\test_articlab.py`, com os sites e motores falsos que usam. O ficheiro está dividido
 por áreas, e o nome de cada teste começa pela área (`test_<área>__…`), por isso `correr_testes.bat niveis` corre só essa:
 
 | Área | Testa |
@@ -412,7 +455,9 @@ por áreas, e o nome de cada teste começa pela área (`test_<área>__…`), por
 | `motor_pausa`, `opcoes` | Motor sobrecarregado: limites de tempo, dois 503 seguidos, pausa de 5 minutos e "Tentar agora"; opções do catálogo por tipo de material |
 | `codigos`, `tipos`, `questionario` | Códigos-modelo, código diferente do pedido e variantes; o tipo de material sem motor; o que o pedido já diz não se pergunta |
 | `exa` | Pesquisa na Web com uma Exa e sites de fabricantes falsos: quando se chama, pedido vago, línguas, páginas, séries, cache, limite do mês e falhas (nunca chamam a Exa) |
-| `referencia_certa` | A referência certa só pela descrição: zona do produto, nível pelas características, ordem, subtipos, saída/contacto/fios/cabo, gamas, código no título, marcas, LOW sem motor primeiro, Exa desligada (casos reais: sensor Telemecanique e fonte Siemens PSU100S) |
+| `referencia_certa` | A referência certa só pela descrição: zona do produto, nível pelas características, ordem, subtipos, saída/contacto/fios/cabo, gamas, código no título, marcas (erros só a partir de 6 letras), LOW sem motor primeiro, Exa desligada, vários que servem ficam a confirmar, palavras do pedido que nenhuma regra lê (casos reais: sensor Telemecanique e fonte Siemens PSU100S) |
+| `escrita` | Números por extenso, milímetros quadrados, palavras mal escritas: sugestões, pergunta na conversa e na janela |
+| `avaliacao` | Casos da avaliação, contas e causas dos erros, reservados, comparação com a anterior, respostas gravadas, "Juntar à avaliação" |
 | `arquitetura`, `dependencias`, `servicos`, `logs` | Camadas e as suas dependências, serviços, registo de erros e métricas |
 
 Usam sites e motores simulados, por isso não gastam créditos nem precisam de rede. Um teste é instável:

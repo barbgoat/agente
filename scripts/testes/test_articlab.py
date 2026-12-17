@@ -2317,6 +2317,18 @@ def test_dependencias__o_dominio_nao_acede_ao_exterior():
         assert "open" not in chamadas, f.name
 
 
+def test_dependencias__cada_area_num_so_grupo():
+    """scripts\\correr_testes.bat corre grupos de áreas (regras, pesquisa, interface, dados): cada área de testes está
+    num só grupo e nenhuma fica de fora (uma área nova tem de entrar num grupo)."""
+    bat = (RAIZ / "scripts" / "correr_testes.bat").read_text(encoding="utf-8")
+    grupos = {g.lower(): areas.split() for g, areas in re.findall(r'set "G_(\w+)=([^"]*)"', bat)}
+    assert set(grupos) == {"regras", "pesquisa", "interface", "dados"}
+    todas = [a for areas in grupos.values() for a in areas]
+    assert len(todas) == len(set(todas)), "uma área em dois grupos"
+    no_ficheiro = set(re.findall(r"^def test_(\w+?)__", Path(__file__).read_text(encoding="utf-8"), re.M))
+    assert no_ficheiro == set(todas), (no_ficheiro - set(todas), set(todas) - no_ficheiro)
+
+
 def test_dependencias__so_a_interface_usa_o_qt():
     for f in ficheiros():
         mods = modulos_importados(f.read_text(encoding="utf-8"), "app." + camada_de(f))
@@ -2876,7 +2888,9 @@ def test_paginas__medida_so_no_nome_de_outro_produto_fica_por_confirmar():
     assert "24DC" in p.texto and "24DC" not in p.texto_produto and "24VDC" not in p.texto_produto
     r = next(x for x in extract_without_engine([p], "contactor 9A 4kW 24V DC") if x["referencia"] == "3RT2023-1AB00")
     assert _medida(r, "tensão")[3] == POR_CONFIRMAR
-    assert _medida(r, "AC/DC")[3] == POR_CONFIRMAR
+    # o DC dos outros produtos não conta; a zona deste diz "Tipo de tensão para atuação AC" e nunca DC: não confere
+    # (desde que a zona do produto também contradiz, ver test_referencia_certa__pagina_do_produto_tambem_contradiz)
+    assert _medida(r, "AC/DC")[2:] == ["AC (na página)", NAO_CONFERE]
     assert r["confianca"] != "provável"
 
 
@@ -6222,8 +6236,10 @@ def test_exa__ficha_tecnica_do_fabricante_confirma_medidas(store, project, chave
     s._na_web(res)
     r = res.resultados[0]
     assert r["referencia"] == "QSL-10H" and r["confianca"] == "provável"
-    assert ["pressão", "10 bar"] == r["medidas"][-1][:2] and r["medidas"][-1][3] == CONFERE
-    assert "ficha técnica" in r["medidas"][-1][2] and "QSL-10H: ficha técnica lida" in res.processo["fichas"][0]
+    # pela medida, não pela posição: depois dela vem a linha da forma ("cotovelo", que a página diz "em L")
+    pressao = next(m for m in r["medidas"] if m[0] == "pressão")
+    assert pressao[1] == "10 bar" and pressao[3] == CONFERE
+    assert "ficha técnica" in pressao[2] and "QSL-10H: ficha técnica lida" in res.processo["fichas"][0]
 
 
 def test_exa__nada_entra_nas_validadas_sem_guardar(store, project, chave_exa):
@@ -6974,7 +6990,8 @@ def test_exa__botao_web_liga_e_desliga_na_aplicacao_e_guarda(janela_niveis, tmp_
 SENSOR_TM = ("sensor indutivo Telemecanique cilíndrico M12, deteção 4 mm, PNP, NO, 3 fios, 12-48 V DC, cabo 2 m, "
              "corpo em latão niquelado")
 FONTE_PSU = ("fonte de alimentação Siemens monofásica, entrada 120/230 V AC, saída 24 V DC 5 A, gama SITOP PSU100S")
-XS612 = "XS612B1PAL2 - Inductive sensor, XS6, M12, brass, Sn 4 mm, PNP, cable 2 m, L54 mm, 12...48 VDC"
+XS612 = ("XS612B1PAL2 - Inductive sensor, XS6, cylindrical M12, nickel plated brass, Sn 4 mm, PNP, cable 2 m, L54 mm, "
+         "12...48 VDC")
 XS112 = "XS112B3PAL2 - Inductive sensor, XS1, M12, brass, Sn 4 mm, PNP, NO, cable 2 m, L37 mm, 12...24 VDC, flush, 3 wires"
 
 
@@ -7061,7 +7078,8 @@ def test_referencia_certa__saida_contacto_fios_corrente_e_cabo_em_portugues_e_in
     for nome in ("SENSOR INDUTIVO M12 4MM PNP NA 3 FIOS 12-48VCC CABO 2M",  # como as lojas escrevem
                  "Inductive sensor M12, Sn 4 mm, PNP, normally open, 3 wires, 12-48 V direct current, cable length 2 m"):
         c = comparar(SENSOR_TM, nome, "", "Telemecanique")
-        assert c.cumpre, (nome, c.diferentes, c.em_falta)
+        # o corpo (cilíndrico, latão niquelado) estes nomes não dizem: fica por confirmar (ver palavras_por_reconhecer)
+        assert not c.diferentes and c.em_falta == ("cilíndrico", "latão", "niquelado"), (nome, c.diferentes, c.em_falta)
     assert comparar("fonte monofásica 24V 5A", "Power supply three-phase 24 V DC 5 A").diferentes == (
         "trifásico em vez de monofásico",)
     assert "contacto" not in caracteristicas("CAIXA NO TETO 100X100")  # "NO" só conta onde há saídas ou contactos
@@ -7141,7 +7159,7 @@ def test_referencia_certa__uma_lista_de_marcas_com_pequenos_erros():
     for texto, marca in (("sensor Telemecanqiue M12", "telemecanique"), ("Pepperl+Fuchs NBB4", "pepperl"),
                          ("sensor Balluff", "balluff"), ("ifm IG5953", "ifm"), ("borne Wago", "wago"),
                          ("disjuntor Eaton", "eaton"), ("armário Rittal", "rittal"), ("cabo Murrelektronik", "murrelektronik"),
-                         ("fonte Shneider", "schneider"), ("racor Fetso", "festo")):
+                         ("fonte Shneider", "schneider"), ("sensor Siemmens", "siemens")):
         assert marcas_em(texto) == [marca], texto
     assert marcas_em("festa de fim de ano") == [] and marcas_em("proteção para finger") == []  # palavras, não marcas
 
@@ -7181,6 +7199,372 @@ def test_referencia_certa__exa_desligada_sem_resultado_bom_avisa(store, project,
     s._na_web(bom)
     assert bom.exa_desligada == "" and bom.avisos == []
     assert "botão Web (Exa)" in DESLIGADA
+
+
+FONTES_24V_5A = [("FA-1", "Fonte de alimentação 24 V DC 5 A 120 W calha DIN", "Mean Well"),
+                 ("FA-2", "Fonte de alimentação 24 V DC 5 A 120 W calha DIN", "Phoenix Contact"),
+                 ("FA-3", "Fonte de alimentação 24 V DC 5 A 120 W calha DIN", "Siemens")]
+
+
+def test_referencia_certa__varios_que_servem_ficam_a_confirmar_com_o_que_os_distingue():
+    """Regra 11: vários produtos conferem em tudo e o pedido não tem código: nenhum é "provável". Ficam todos "a
+    confirmar", com quantos são e o que os distingue. Sem motor (rank_candidates) e com motor (postprocess)."""
+    pedido = "fonte 24V 5A"
+
+    def cand(i, ref, nome, marca):  # rank_candidates tira os campos internos a cada candidato: um novo de cada vez
+        return candidate(pedido, None, ref, marca, "f", nome, f"https://x/{ref}", score=0.9 - i / 10)
+    cands = [candidate(pedido, None, ref, marca, "f", nome, f"https://x/{ref}", score=0.9 - i / 10)
+             for i, (ref, nome, marca) in enumerate(FONTES_24V_5A)]
+    cands.append(candidate(pedido, None, "FA-10", "Siemens", "f", "Fonte de alimentação 24 V DC 10 A 240 W", "https://x/b",
+                           score=0.95))
+    out = rank_candidates(cands, pedido)
+    assert [(r["referencia"], r["confianca"]) for r in out[:3]] == [(x[0], A_CONFIRMAR) for x in FONTES_24V_5A]
+    assert out[3]["referencia"] == "FA-10" and out[3]["confianca"] == "alternativa"
+    for r in out[:3]:
+        assert r["duvida"].startswith("3 produtos servem; indique mais características (distinguem-se por: marca")
+        assert "todas as medidas pedidas conferem" in r["porque"]
+    # um só que confere continua "provável"
+    [r] = rank_candidates([cand(0, *FONTES_24V_5A[0])], pedido)
+    assert r["confianca"] == "provável"
+    fontes = [{"tipo": "web", "url": f"https://www.fornecedor1.pt/p/{ref}", "fornecedor": "fornecedor1.pt",
+               "texto": f"{nome} {marca} {ref}", "pdfs": [], "ref": None, "lista": False, "nome": f"{nome} {ref}"}
+              for ref, nome, marca in FONTES_24V_5A[:2]]
+    out = postprocess([{"referencia": "FA-1", "fonte": 1, "confianca": "provável", "marca": "Mean Well"},
+                       {"referencia": "FA-2", "fonte": 2, "confianca": "provável", "marca": "Phoenix Contact"}],
+                      pedido=pedido, quantidade=None, sources=fontes, allowed=ALLOWED, rejected=set())
+    assert [r["confianca"] for r in out] == [A_CONFIRMAR, A_CONFIRMAR]
+    assert all(r["duvida"].startswith("2 produtos servem; indique mais características") for r in out)
+
+
+def test_referencia_certa__palavra_do_pedido_que_nenhuma_regra_le_nunca_se_ignora():
+    """Regra 12: uma palavra do pedido que nenhuma regra lê ("latão") é uma característica: confere se o produto a diz,
+    também em inglês ("brass"); senão fica por confirmar e aparece na dúvida."""
+    pedido = "eletroválvula Festo 2/2 vias G3/8 latão"
+    c = comparar(pedido, "Electroválvula MN1H-2-3/8-MS 2/2 G3/8 brass", "", "Festo")
+    assert ("característica", "latão", "latão", CONFERE) in c.medidas and "latão" not in c.em_falta
+    c = comparar(pedido, "Electroválvula MN1H-2-3/8-MS 2/2 G3/8", "", "Festo")
+    assert ("característica", "latão", "", POR_CONFIRMAR) in c.medidas and "latão" in c.em_falta
+    assert not [m for m in c.medidas if m[0] == "característica" and m[1] in ("vias", "Festo", "eletroválvula")]
+    [r] = rank_candidates([candidate(pedido, None, "MN1H-2-3/8-MS", "Festo", "f", "Electroválvula MN1H 2/2 G3/8",
+                                     "https://x/mn1h", score=0.9)], pedido)
+    assert r["confianca"] == A_CONFIRMAR and "latão" in f"{r['porque']} {r['duvida']}"
+
+
+@pytest.mark.parametrize("pedido, produto, confere", [
+    ("racor cotovelo 10mm", "Racor rápido em L QSL-10H", True), ("racor joelho 8 mm", "Elbow fitting 8 mm", True),
+    ("racor reto 6 mm", "Straight push-in fitting 6 mm", True), ("racor cotovelo 10mm", "Racor reto 10 mm", False),
+    ("racor reto 6 mm", "Racor em T 6 mm", False)])
+def test_referencia_certa__formas_do_racor_por_sinonimos(pedido, produto, confere):
+    """Regra 14: a forma do racor pode estar escrita de outra maneira: cotovelo é joelho, "em L" e "elbow"; reto é
+    direito e "straight". E "caracteristicas" nunca mostra as palavras por ler (são só para a comparação)."""
+    forma = pedido.split()[1]
+    c = comparar(pedido, produto)
+    linha_forma = next(m for m in c.medidas if m[0] == "característica" and m[1] == forma)
+    assert (linha_forma[3] == CONFERE) is confere, c.medidas
+    assert "_resto" not in caracteristicas(pedido)
+
+
+def test_referencia_certa__gama_diferente_na_pagina_do_produto():
+    """Regra 15: o nome não diz a gama ("6EP1333-1LB00 SITOP"), mas a página do próprio produto diz outra da mesma
+    família ("SITOP PSU100L 24V / 5A"): é diferente. Se a página disser também a pedida, confere."""
+    nome = "6EP1333-1LB00 SITOP"
+    pagina = "Descrição\nSITOP PSU100L 24V / 5A\nFonte de alimentação estabilizada\nEntrada: 120/230V AC"
+    c = comparar(FONTE_PSU, nome, pagina, "Siemens")
+    assert "gama PSU100L em vez de PSU100S" in c.diferentes
+    assert ("gama", "PSU100S", "PSU100L (na página)", NAO_CONFERE) in c.medidas
+    c = comparar(FONTE_PSU, nome, pagina + "\nSubstitui a SITOP PSU100S", "Siemens")
+    assert not [d for d in c.diferentes if d.startswith("gama")]
+    c = comparar(FONTE_PSU, nome, "Fonte de alimentação estabilizada 24V / 5A", "Siemens")
+    assert "gama PSU100S" in c.em_falta and not [d for d in c.diferentes if d.startswith("gama")]
+
+
+MODULAR = ("SITOP Modular 24V / 20A Trifásica\nFonte de alimentação estabilizada com entrada trifásica de 400-500V AC "
+           "e saída de 24V DC / 20A.\nEntrada: trifásica 400-500V AC\nSaída: 24V DC / 20A")  # a página da Sonepar
+
+
+def test_referencia_certa__pagina_do_produto_tambem_contradiz():
+    """Regra 16: o nome não diz a medida e a zona do próprio produto diz outra ("Trifásica", "24V DC / 20A"): é
+    diferente, "(na página)". Só quando o valor pedido não está na página de nenhuma maneira (nem sem unidade, como nas
+    tabelas "Valor nominal corrente de saída 1 5"), e só na zona do produto: a ficha e o pedido guardado não
+    contradizem."""
+    nome = "6EP1436-3BA00 SITOP MODULAR"
+    c = comparar(FONTE_PSU, nome, MODULAR, "Siemens", pagina_do_produto=True)
+    assert {"trifásico (na página) em vez de monofásico", "20 A (na página) em vez de 5 A"} <= set(c.diferentes)
+    assert ("corrente", "5 A", "20 A (na página)", NAO_CONFERE) in c.medidas
+    c = comparar(FONTE_PSU, nome, MODULAR, "Siemens")  # outro texto (ficha, pedido guardado): só confirma
+    assert c.diferentes == () and "5 A" in c.em_falta
+    tabela = "Valor nominal corrente de saída 1 5\nCorrente de entrada 1,2 A\nTensão de saída 24 V"
+    assert comparar("fonte 24V 5A", "6EP1333-1LB00 SITOP", tabela, "Siemens", pagina_do_produto=True).diferentes == ()
+    # sem motor (rank_candidates) e com motor (postprocess, com a zona do produto em "medidas")
+    [r] = rank_candidates([candidate(FONTE_PSU, None, "6EP1436-3BA00", "Siemens", "f", nome, "https://x/m", score=0.9,
+                                     texto=MODULAR)], FONTE_PSU)
+    assert r["confianca"] == "alternativa" and "20 A (na página) em vez de 5 A" in r["porque"]
+    fonte = {"tipo": "web", "url": "https://www.fornecedor1.pt/p/6ep1436", "fornecedor": "fornecedor1.pt",
+             "texto": f"{nome} 6EP1436-3BA00\n{MODULAR}", "pdfs": [], "ref": None, "lista": False, "nome": nome}
+    for extra, conf in (({"medidas": MODULAR}, "alternativa"), ({}, A_CONFIRMAR)):
+        [r] = postprocess([{"referencia": "6EP1436-3BA00", "fonte": 1, "confianca": "provável"}], pedido=FONTE_PSU,
+                          quantidade=None, sources=[{**fonte, **extra}], allowed=ALLOWED, rejected=set())
+        assert r["confianca"] == conf, (extra, r["porque"])
+
+
+def test_referencia_certa__erros_so_nas_marcas_com_6_letras_ou_mais():
+    """Regra 13: nas marcas curtas um erro de uma letra dá outra palavra: só se aceitam erros a partir de 6 letras."""
+    from app.dominio.caracteristicas import marcas_em
+    assert marcas_em("racor Fetso 8 mm") == [] and marcas_em("sensor Omrom") == []
+    assert marcas_em("fonte Shneider") == ["schneider"] and marcas_em("sensor Siemmens") == ["siemens"]
+    assert marcas_em("racor Festo 8 mm") == ["festo"]
+
+
+# ====================================================================================================================
+# AVALIACAO
+# A avaliação da pesquisa: casos em avaliacao/avaliacao.csv, contas (certa em 1.º, top 5, não encontrou, errado com
+# confiança), causas dos erros, reservados só em percentagem, comparação com a anterior, respostas gravadas e o menu
+# "Juntar à avaliação". Sem rede.
+# ====================================================================================================================
+from app.servicos import avaliacao as av
+
+
+def _r(ref: str, conf: str = "alternativa", link: str = "", descricao: str = "") -> dict:
+    return {"referencia": ref, "confianca": conf, "link": link or f"https://x/{ref}", "descricao": descricao}
+
+
+def test_avaliacao__ler_e_juntar_casos(tmp_path):
+    """Os casos: várias referências certas separadas por ";", "nenhuma" e reservados. Juntar um pedido que já lá está
+    acrescenta a referência; a mesma referência não se repete."""
+    f = tmp_path / "avaliacao.csv"
+    assert av.juntar_caso("fonte 24V 5A", "FA-1", f).startswith("Juntado à avaliação")
+    assert av.juntar_caso("Fonte  24V 5A", "FA-2", f).startswith("Mais uma referência certa")
+    assert av.juntar_caso("fonte 24V 5A", "fa 2", f).startswith("Já está")
+    f.write_text(f.read_text(encoding="utf-8") + 'racor para mangueira de jardim,nenhuma,,sim\n', encoding="utf-8")
+    casos = av.ler_casos(f)
+    assert [(c.pedido, c.certas, c.reservado) for c in casos] == [
+        ("fonte 24V 5A", ["FA-1", "FA-2"], False), ("racor para mangueira de jardim", [], True)]
+    assert f.read_text(encoding="utf-8").splitlines()[0] == "pedido,referencia_certa,notas,reservado"
+    # o ficheiro do repositório tem os três casos iniciais
+    refs = {c.certas[0] for c in av.ler_casos()}
+    assert {"XS612B1PAL2", "6EP1333-2BA20", "MN1H-2-3/8-MS"} <= refs
+
+
+def test_avaliacao__contas_e_errado_com_confianca():
+    """Certa em 1.º, nas 5 primeiras, não encontrou; "errado com confiança" é um provável ou exato que não é a certa.
+    Com "nenhuma", qualquer provável ou exato é erro."""
+    casos = [av.Caso("a", ["A-1"]), av.Caso("b", ["B-1"]), av.Caso("c", ["C-1"]), av.Caso("d", ["D-1"]),
+             av.Caso("e", [])]
+    tabela = {"a": [_r("A-1", "provável"), _r("X")],
+              "b": [_r("X", "a confirmar"), _r("Y"), _r("B-1")],
+              "c": [_r("Z", "a confirmar")],
+              "d": [_r("W", "provável"), _r("D-1")],
+              "e": [_r("Q", "exato")]}
+    rel = av.avaliar(casos, tabela.__getitem__)
+    c = rel.contas()
+    assert (c["casos"], c["primeiro"], c["top5"], c["nao_encontrou"], c["errado_com_confianca"]) == (5, 1, 3, 1, 2)
+    assert [a.certo for a in rel.casos] == [True, False, False, False, False]
+    assert av.avaliar_caso(av.Caso("e", []), [_r("Q", "a confirmar")]).certo  # "nenhuma" sem confiança: certo
+    falhou = av.avaliar([av.Caso("f", ["F-1"])], lambda p: 1 / 0)  # um caso que falha não para os outros
+    assert falhou.casos[0].causa == av.NAO_ENCONTROU
+
+
+def test_avaliacao__erros_por_causa():
+    """Não encontrou, ordem, nível (errado com confiança, ou a certa em 1.º só como alternativa) e leitura da página
+    (a página do produto certo está lá, mas leu-se outra referência)."""
+    caso = av.Caso("p", ["6EP1333-2BA20"])
+    for linhas, causa in (([_r("6EP1334-2BA20", "a confirmar")], av.NAO_ENCONTROU),
+                          ([_r("X", "a confirmar"), _r("6EP1333-2BA20", "alternativa")], av.ORDEM),
+                          ([_r("X", "provável"), _r("6EP1333-2BA20", "alternativa")], av.NIVEL),
+                          ([_r("6EP1333-2BA20", "alternativa")], av.NIVEL),
+                          ([_r("", "opção", link="https://mall.siemens.com/p/6EP1333-2BA20")], av.LEITURA),
+                          ([_r("6EP1333 2BA20", "a confirmar")], None)):
+        assert av.avaliar_caso(caso, linhas).causa == causa, linhas
+
+
+def test_avaliacao__reservados_so_em_percentagem_e_comparacao_com_a_anterior(tmp_path):
+    """Os reservados contam à parte e só em percentagem (nunca o pedido). A avaliação anterior fica guardada e diz-se o
+    que melhorou e o que piorou."""
+    casos = [av.Caso("pedido visivel", ["A-1"]), av.Caso("pedido secreto", ["S-1"], reservado=True)]
+    antes = av.avaliar(casos, lambda p: [_r("X", "a confirmar"), _r("A-1")] if p == "pedido visivel" else [_r("S-1")])
+    ultima = tmp_path / "ultima.json"
+    av.guardar_estado(antes.estado(), ultima)
+    depois = av.avaliar(casos, lambda p: [_r("A-1", "provável")] if p == "pedido visivel" else [_r("Z")])
+    mudou = av.comparar(depois.estado(), av.ler_estado(ultima))
+    assert mudou == {"melhorou": ["pedido visivel"], "piorou": ["pedido secreto"]}
+    t = av.texto(depois, av.ler_estado(ultima))
+    assert "pedido secreto" not in t and "Reservados: 1 casos; certa em 1.º 0%" in t
+    assert "Melhorou desde a última avaliação: 1\n  pedido visivel" in t and "Piorou desde a última avaliação: 1 (1 reservados)" in t
+    assert av.ler_estado(tmp_path / "nao_existe.json") is None and "Igual" not in av.texto(depois)
+
+
+def test_avaliacao__respostas_gravadas_so_vao_a_rede_com_atualizar(tmp_path):
+    """Sem atualizar, só a cache: o que lá não está falha como "sem ligação" e nunca vai à rede. Com atualizar, grava,
+    menos 401, 402, 429 e 5xx. A chave (cabeçalho) não entra na cache."""
+    from app.infra.gravacao_http import SemCache, TransporteGravado
+    pedidos = []
+
+    def rede(request):
+        pedidos.append(str(request.url))
+        n = 429 if "limite" in str(request.url) else 200
+        return httpx.Response(n, json={"ok": request.url.path, "corpo": request.content.decode()})
+    gravar = TransporteGravado(tmp_path, atualizar=True, rede=httpx.MockTransport(rede))
+    with httpx.Client(transport=gravar) as c:
+        assert c.post("https://api.exa.ai/search", json={"q": "a"}, headers={"x-api-key": "SEGREDO"}).status_code == 200
+        assert c.get("https://site.pt/limite").status_code == 429
+    assert len(pedidos) == 2 and len(list(tmp_path.glob("*.json"))) == 1
+    assert "SEGREDO" not in next(tmp_path.glob("*.json")).read_text(encoding="utf-8")
+    ler = TransporteGravado(tmp_path, rede=httpx.MockTransport(rede))
+    with httpx.Client(transport=ler) as c:
+        r = c.post("https://api.exa.ai/search", json={"q": "a"})
+        assert r.json()["ok"] == "/search" and '"a"' in r.json()["corpo"]
+        with pytest.raises(httpx.ConnectError):  # outro corpo: outro pedido, que não está gravado
+            c.post("https://api.exa.ai/search", json={"q": "b"})
+        with pytest.raises(SemCache):
+            c.get("https://site.pt/limite")
+    assert len(pedidos) == 2 and (ler.da_cache, ler.da_rede) == (1, 0)
+
+
+def test_avaliacao__script_junta_o_que_o_botao_da_web_daria():
+    """scripts/avaliar.py: sem motor e sem a base local (force_web); se ficou o botão da pesquisa na Web, o que ele dá
+    vem por baixo, como na tabela."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("avaliar", RAIZ / "scripts" / "avaliar.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    chamadas = []
+
+    class Falso:
+        def search_without_engine(self, pedido, force_web=False):
+            chamadas.append(("lojas", force_web))
+            return ItemResult(pedido, None, resultados=[_r("A-1", "a confirmar")], web={"botao": PROCURAR_TAMBEM})
+
+        def procurar_na_web(self, pedido, ja=None):
+            chamadas.append(("web", ja))
+            return ItemResult(pedido, None, resultados=[_r("B-2", "provável")])
+    assert [r["referencia"] for r in mod.linhas_do_pedido(Falso(), "p")] == ["A-1", "B-2"]
+    assert chamadas == [("lojas", True), ("web", {"A1"})]
+
+
+def test_avaliacao__menu_da_tabela_juntar_depois_de_guardar(win, tmp_path):
+    """No menu da tabela, "Juntar à avaliação" vem logo depois de "Guardar esta referência" e junta o pedido e a
+    referência ao ficheiro dos casos. Uma linha "não encontrado" não se junta."""
+    from PySide6.QtWidgets import QMenu
+    v = win.vista()
+    v.casos_avaliacao = tmp_path / "avaliacao.csv"
+    r = linha("tubo pneumático 12 mm", "provável")
+    v.t_main.add_results([r])
+    m = QMenu()
+    v.t_main._preencher_menu(m, r)
+    textos = [a.text() for a in m.actions()]
+    assert textos[:3] == ["Guardar esta referência", "Juntar à avaliação", "Rejeitar (não voltar a sugerir)"]
+    m.actions()[1].trigger()
+    assert [(c.pedido, c.certas) for c in av.ler_casos(v.casos_avaliacao)] == [("tubo pneumático 12 mm", ["PUN-12X2-BL"])]
+    assert v.status.text().startswith("Juntado à avaliação")
+    m2 = QMenu()
+    v.t_main._preencher_menu(m2, not_found("tubo pneumático 12 mm"))
+    assert "Juntar à avaliação" not in [a.text() for a in m2.actions()]
+
+
+# ====================================================================================================================
+# ESCRITA
+# Como as pessoas escrevem: números por extenso ("dezasseis amperes" é 16 A) e palavras que parecem mal escritas
+# ("Fetso"): o programa pergunta o que são, com o que conhece de parecido, antes de pesquisar.
+# ====================================================================================================================
+from app.dominio.caracteristicas import corrigir, sugestoes
+from app.dominio.questionario import Corrigido, ESTA_CERTO, GuiaoCorrecao
+
+
+@pytest.mark.parametrize("falado, lojas", [
+    ("disjuntor dezasseis amperes", "disjuntor 16A"), ("disjuntor de um polo de dezasseis amperes", "disjuntor 1P 16A"),
+    ("fonte vinte e quatro volts cinco amperes", "fonte 24V 5A"), ("fonte de mil e duzentos watts", "fonte 1200W"),
+    ("cilindro de cento e vinte milímetros", "cilindro 120mm"), ("um disjuntor de três polos", "disjuntor 3P"),
+    ("tubo de catorze milímetros", "tubo 14mm"), ("cabo dois e meio milímetros quadrados", "cabo 2,5mm2")])
+def test_escrita__numeros_por_extenso_antes_de_uma_unidade(falado, lojas):
+    """Os números por extenso leem-se todos (não só alguns), com "e" e "meio", quando vêm antes de uma unidade."""
+    assert simplify_query(falado) == lojas
+
+
+def test_escrita__numero_por_extenso_nao_fica_por_confirmar():
+    """ "dezasseis amperes" é 16 A: compara-se como corrente e "dezasseis" não fica por confirmar nem se pergunta."""
+    assert caracteristicas("disjuntor dezasseis amperes") == caracteristicas("disjuntor 16A")
+    c = comparar("disjuntor dezasseis amperes", "Disjuntor 1P 16A curva C")
+    assert c.em_falta == () and ("corrente", "16 A", "16 A", CONFERE) in c.medidas
+    assert sugestoes("disjuntor dezasseis amperes") == []
+
+
+def test_escrita__milimetros_quadrados_sao_seccao():
+    """ "milímetros quadrados" é mm2 (secção do cabo), não mm."""
+    assert simplify_query("cabo de seis milímetros quadrados") == "cabo 6mm2"
+    assert simplify_query("cabo 1,5 mm2") == "cabo 1,5mm2" and simplify_query("tubo 8 milímetros") == "tubo 8mm"
+
+
+@pytest.mark.parametrize("pedido, esperado", [
+    ("racor Fetso cotovelo 8 mm", [("Fetso", ["Festo"])]),            # marca curta: pergunta em vez de corrigir
+    ("contactor Omrom 9A", [("Omrom", ["Omron"])]),
+    ("sensor indutvo M12 PNP", [("indutvo", ["indutivo"])]),           # o subtipo
+    ("cilndro pneumático 32x100", [("cilndro", ["cilindro"])]),        # o nome do material
+    ("eletrovalvla Festo 5/2 G1/4", [("eletrovalvla", ["eletroválvula"])]),  # uma grafia só
+    ("disjuntor dezasseis amperes", []), (SENSOR_TM, []), (FONTE_PSU, []), ("racor cotovelo 10mm", []),
+    ("eletroválvula Festo 2/2 vias G3/8 latão", []), ("material de obra 100", [])])
+def test_escrita__palavra_parecida_com_uma_conhecida(pedido, esperado):
+    """Uma palavra que nenhuma regra lê e que está a um pequeno erro de uma conhecida (marcas, tipos, glossário,
+    números): o que pode ser. Os pedidos bem escritos não dão nada."""
+    assert sugestoes(pedido) == esperado
+
+
+def test_escrita__no_maximo_duas_e_na_duvida_sem_conversa():
+    """No máximo duas perguntas por pedido. Sem conversa (várias linhas), a sugestão vai para o que falta confirmar."""
+    assert len(sugestoes("cilndro Fetso indutvo capacitvo Omrom")) == 2
+    assert comparar("racor Fetso 8 mm", "Racor Festo QS-8").em_falta == ("Fetso (será Festo?)",)
+    assert corrigir("racor Fetso 8 mm Fetso2", {"Fetso": "Festo"}) == "racor Festo 8 mm Fetso2"  # a palavra inteira
+
+
+def test_escrita__guiao_pergunta_e_corrige():
+    """Uma pergunta por palavra: a sugestão, "está certo" ou Outro (escrever). Voltar muda a resposta."""
+    g = GuiaoCorrecao("racor Fetso cotovelo 8 mm", 2, [("Fetso", ["Festo"])])
+    p = g.atual()
+    assert p.texto == 'Não reconheço "Fetso". Queria dizer Festo?' and p.opcoes == ["Festo", ESTA_CERTO.format("Fetso")]
+    assert not p.nao_sei and p.outro
+    g.responder(["Festo"])
+    assert g.atual() == Corrigido("racor Festo cotovelo 8 mm", 2, False)
+    g.voltar()
+    g.responder([ESTA_CERTO.format("Fetso")])
+    assert g.atual().texto == "racor Fetso cotovelo 8 mm"
+    g.voltar()
+    g.responder([], "Festo AG")
+    assert g.atual().texto == "racor Festo AG cotovelo 8 mm"
+
+
+def test_escrita__conversa_pergunta_antes_de_pesquisar(qapp):
+    """Na conversa: a pergunta com as opções; escolhida a palavra, pesquisa o pedido corrigido (sem motor) ou segue
+    para as perguntas do motor com ele."""
+    c = PainelConversa()
+    enviados = []
+    c.pesquisar.connect(enviados.append)
+    c.corrigir_antes("racor Fetso cotovelo 8 mm", 2, "2 x racor Fetso cotovelo 8 mm", [("Fetso", ["Festo"])])
+    assert c.bolhas()[-1] == 'Não reconheço "Fetso". Queria dizer Festo?' and "Festo" in c.chips
+    c.chips["Festo"].click()
+    assert enviados == [[{"descricao": "racor Festo cotovelo 8 mm", "quantidade": 2}]]
+    assert c.guiao.no_inicio()  # a conversa volta ao início, pronta para outra
+    pedidos = []
+    c = PainelConversa(motor=lambda: lambda contexto: pedidos.append(contexto) or Questionario("racor", [], []))
+    c.corrigir_antes("racor Fetso cotovelo 8 mm", None, "", [("Fetso", ["Festo"])])
+    c.chips["Festo"].click()
+    assert isinstance(c.guiao, GuiaoMotor) and c.guiao.texto == "racor Festo cotovelo 8 mm"
+    c.deleteLater()
+
+
+def test_escrita__janela_pergunta_so_quando_ha_sugestoes(win, monkeypatch):
+    """Ao escrever um pedido com uma palavra que parece mal escrita, a janela pergunta antes de pesquisar; um pedido
+    com código ou bem escrito segue como antes."""
+    v = win.vista()
+    perguntas, pesquisas = [], []
+    monkeypatch.setattr(v.conversa, "corrigir_antes", lambda *a: perguntas.append(a))
+    monkeypatch.setattr(v, "search", lambda itens: pesquisas.append(itens))
+    monkeypatch.setattr(v.conversa, "com_motor", lambda: False)
+    v.input.setText("racor Fetso cotovelo 8 mm")
+    v.send()
+    assert perguntas == [("racor Fetso cotovelo 8 mm", None, "racor Fetso cotovelo 8 mm", [("Fetso", ["Festo"])])]
+    assert pesquisas == []
+    v.input.setText("tubo pneumático 12 mm")
+    v.send()
+    assert len(perguntas) == 1 and len(pesquisas) == 1
 
 
 if __name__ == "__main__":

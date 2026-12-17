@@ -15,11 +15,12 @@ from PySide6.QtWidgets import (QAbstractItemView, QFileDialog, QFrame, QHBoxLayo
                                QSizePolicy, QSplitter, QTableWidget, QTableWidgetItem, QTabWidget, QTextBrowser, QVBoxLayout,
                                QWidget)
 
-from ..servicos import orcamento, pedidos
+from ..servicos import avaliacao, orcamento, pedidos
 from ..servicos.projetos import Projetos
 from ..dominio.modelos import NAO_ENCONTRADO, OPCAO, Projeto
 from ..servicos.exportacao import export
 from ..dominio.portas import DefinicoesPrograma, Image, LeitorWeb
+from ..dominio import caracteristicas
 from ..dominio.niveis import NIVEIS
 from ..dominio.regras import codigo_trocado, not_found
 from ..servicos.pesquisa import ItemResult, Searcher
@@ -216,6 +217,7 @@ class ProjectView(QWidget):
             t.on_reject = lambda rows, t=t: self._reject(t, rows)
             t.on_ler = lambda rows, t=t: self._ler_opcoes(t, rows)
             t.on_processo = lambda r, t=t: self._ver_processo(t, r)
+            t.on_avaliar = self._juntar_avaliacao
             t.engine_name = self.main.engine_name
             t.mudou.connect(self._atualizar_acoes)
             self.res_split.addWidget(t)
@@ -255,6 +257,17 @@ class ProjectView(QWidget):
         lay.setContentsMargins(12, 12, 12, 12)
         lay.addWidget(res)
         return w
+
+    casos_avaliacao = avaliacao.CASOS  # nos testes, outro ficheiro
+
+    def _juntar_avaliacao(self, r: dict) -> None:
+        """Menu da tabela, "Juntar à avaliação": este pedido, com esta referência como a certa, entra nos casos da
+        avaliação da pesquisa (scripts/avaliar.py). Vai só o pedido e a referência, nunca o projeto, o cliente ou o
+        preço."""
+        try:
+            self._status(avaliacao.juntar_caso(r["pedido"], r["referencia"], self.casos_avaliacao))
+        except OSError as e:
+            self._status(f"Não se juntou à avaliação: {e.strerror or e}.")
 
     def _status(self, texto: str) -> None:
         self.status.setText(texto)
@@ -456,6 +469,11 @@ class ProjectView(QWidget):
             self.conversa.escrever(text)
             return
         it = orcamento.parse_line(text) if "\n" not in text else None
+        sugestoes = caracteristicas.sugestoes(it["descricao"]) if it and not codigo_no_pedido(text) else []
+        if sugestoes:  # palavras que parecem mal escritas ("Fetso"): pergunta o que são antes de pesquisar
+            self._chat_html("user", text)
+            self.conversa.corrigir_antes(it["descricao"], it["quantidade"], text, sugestoes)
+            return
         if it and not codigo_no_pedido(text) and self.conversa.com_motor():
             # com motor, o que se escreve é o começo da conversa: ele pergunta o que falta antes de pesquisar
             self._chat_html("user", text)

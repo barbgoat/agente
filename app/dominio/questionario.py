@@ -14,7 +14,7 @@ import re
 from dataclasses import dataclass, field
 from itertools import product
 
-from .caracteristicas import marcas_em
+from .caracteristicas import corrigir, marcas_em
 from .texto import sem_acentos
 
 NAO_SEI, OUTRO = "Não sei", "Outro"
@@ -321,3 +321,62 @@ class GuiaoMotor:
             self.respostas[p.chave] = [outro] if outro else list(valores)
             if p.decisiva and not self.respostas[p.chave] and self.rondas < MAX_RONDAS:
                 self.falta_motor = True  # não sabe uma coisa que decide o resto: o motor pergunta de outra maneira
+
+
+# ====================================================================================================== erros de escrita
+ESTA_CERTO = "{}, está certo"
+
+
+@dataclass
+class Corrigido:
+    """As palavras já estão escolhidas: o pedido corrigido segue para as perguntas do motor (com_motor) ou para a
+    pesquisa."""
+    texto: str
+    quantidade: float | None
+    com_motor: bool
+
+
+class GuiaoCorrecao:
+    """Antes de pesquisar: uma pergunta por palavra que parece mal escrita ("Fetso"), com o que pode ser ("Festo") e
+    "Fetso, está certo". Outro: escreve-se a palavra certa. Depois, Corrigido."""
+
+    def __init__(self, texto: str, quantidade: float | None, sugestoes: list[tuple[str, list[str]]],
+                 com_motor: bool = False):
+        self.texto = texto
+        self.quantidade = quantidade
+        self.sugestoes = sugestoes
+        self.com_motor = com_motor
+        self.trocas: dict[str, str] = {}
+        self.respondidas: set[str] = set()
+        self._antes: list[dict] = []
+
+    def no_inicio(self) -> bool:
+        return False
+
+    def pode_voltar(self) -> bool:
+        return bool(self._antes)
+
+    def voltar(self) -> None:
+        if self._antes:
+            self.__dict__.update(self._antes.pop())
+
+    def _guardar(self) -> None:
+        self._antes.append({k: copy.deepcopy(v) for k, v in self.__dict__.items() if k != "_antes"})
+
+    def atual(self) -> Pergunta | Corrigido:
+        for palavra, opcoes in self.sugestoes:
+            if palavra not in self.respondidas:
+                texto = (f'Não reconheço "{palavra}". Queria dizer {opcoes[0]}?' if len(opcoes) == 1 else
+                         f'Não reconheço "{palavra}". Queria dizer:')
+                return Pergunta(palavra, texto, [*opcoes, ESTA_CERTO.format(palavra)], nao_sei=False,
+                                dica=f"Escreva como se escreve {palavra}")
+        return Corrigido(corrigir(self.texto, self.trocas), self.quantidade, self.com_motor)
+
+    def responder(self, valores: list[str], outro: str = "") -> None:
+        p = self.atual()
+        if not isinstance(p, Pergunta):
+            return
+        self._guardar()
+        self.respondidas.add(p.chave)
+        escolha = " ".join(outro.split()) or (valores[0] if valores else p.chave)
+        self.trocas[p.chave] = p.chave if escolha == ESTA_CERTO.format(p.chave) else escolha
