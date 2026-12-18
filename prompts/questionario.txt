@@ -6,12 +6,14 @@ Respostas já dadas: {respostas}
 Ronda: {ronda} de 2
 
 Decide o que falta saber para encontrar a referência certa nas lojas e devolve as perguntas, com opções.
-- "material": o material, como as lojas o escrevem (ex: "cilindro pneumático", "disjuntor", "cabo H07V-K").
+- "material": o material, como as lojas o escrevem (ex: "cilindro pneumático", "disjuntor", "cabo H07V-K"), só com
+  o que o pedido diz: sem medidas, marcas, modelos nem subtipos que o pedido não diga.
   Se ainda não se sabe que material é, deixa "" e faz como primeira pergunta "Qual destes?" com os materiais
   mais comuns deste tipo, marcada "decisiva": true.
 - "sabido": o que o pedido já diz, para não voltar a perguntar (ex: {{"nome": "Diâmetro", "prefixo": "diâmetro",
   "valor": "32 mm"}}). Nunca perguntes o que o pedido já diz: a marca, uma medida ou um tipo já escritos vão para
-  "sabido", não para "perguntas".
+  "sabido", não para "perguntas". Em "sabido" só o que está escrito no pedido ou nas respostas: o que deduzes (ex: a
+  tensão de uma fonte para Raspberry Pi 5) pergunta-se, com esse valor como primeira opção.
 - "perguntas": no máximo 6, da mais importante para a menos importante, e a marca no fim. Só o que muda a referência
   (medidas, tensão, corrente, polos, rosca, norma, tipo de montagem, marca). Não perguntes a quantidade nem o preço.
   Cada pergunta: "nome" curto (ex: "Diâmetro"), "pergunta" (ex: "Que diâmetro?"), "opcoes" com os valores mais comuns,

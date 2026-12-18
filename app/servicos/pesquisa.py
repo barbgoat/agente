@@ -25,12 +25,12 @@ from typing import Callable
 
 from ..dominio.confirmacao import comparar_preco
 from ..dominio import parametros
-from ..dominio.descoberta_web import (BOTAO, DESLIGADA, mensagem_a_confirmar, mensagem_do_vago, mensagem_dos_extras, NAO,
-                                      nome_da_fase, PESQUISAR_NA_MESMA, PROCURAR_NOS_EXTRA,
+from ..dominio.descoberta_web import (BOTAO, DESLIGADA, FASE_MOTOR, FASE_SEM_MRO, mensagem_a_confirmar, mensagem_do_vago,
+                                      mensagem_dos_extras, NAO, nome_da_fase, PESQUISAR_NA_MESMA, PROCURAR_NOS_EXTRA,
                                       PROCURAR_TAMBEM, quando_chamar, sem_resultado_bom)
 from ..dominio.essenciais import o_que_falta
 from ..dominio.dominios_web import matching_domain
-from ..dominio.modelos import FALTA_CONFIRMAR, NAO_ENCONTRADO, NAO_SERVE, Site, today
+from ..dominio.modelos import FALTA_CONFIRMAR, IGUAL, MOTOR_DE_BUSCA, NAO_ENCONTRADO, NAO_SERVE, nivel, Site, today
 from ..dominio.caracteristicas import (comparar, CONFERE, entender, forte_primeiro, palavras_em_falta, POR_CONFIRMAR,
                                        tem_o_produto_do_para)
 from ..dominio.fichas import aplicar_ficha, confirmar_na_ficha
@@ -154,6 +154,7 @@ class Searcher:
     def _processo(self, res: "ItemResult") -> None:
         """Completa o processo: o que se entendeu do pedido, os termos e os sites (os não consultados, com o motivo)."""
         p = res.processo
+        so_exa = bool(res.web.get("contador")) and res.web.get("fase") != FASE_MOTOR  # a fase 3 não se fez
         p["pedido"] = res.pedido
         p["entendido"] = {**entender(res.pedido), "codigo": codigo_no_pedido(res.pedido)}
         p["termos"] = list(res.consultas)
@@ -165,7 +166,9 @@ class Searcher:
             if sites.get(s.domain):
                 continue
             fonte = self.lig.fonte_para(s, self.web)
-            if local:
+            if so_exa:
+                motivo = "a Exa já deu um Igual, e o motor de busca (fase 3) só se faz sem ele"
+            elif local:
                 motivo = "a base local já tinha uma referência guardada que serve (confirmada na loja)"
             elif not fonte.tem_pesquisa and fonte.catalogo_de_codigos != e_codigo:
                 motivo = "só se procura por " + ("palavras, não por código" if e_codigo else "código, não por palavras")
@@ -373,20 +376,34 @@ class Searcher:
 
     # ------------------------------------------------------------------ uma pesquisa
     def _registada(self, pedido: str, fazer: Callable[[MetricaPesquisa], ItemResult],
-                   opcoes: bool = True) -> ItemResult:
-        """Faz a pesquisa e regista o resumo dela, mesmo que falhe."""
+                   opcoes: bool = True, quantidade: float | None = None) -> ItemResult:
+        """Faz a pesquisa e regista o resumo dela, mesmo que falhe. 6.8: primeiro a Exa (fase 1, MRO, e, se não chegar,
+        fase 2, sem MRO); o motor de busca (fazer: a base, as lojas e o motor) é a fase 3, só sem um Igual da Exa.
+        opcoes: falso na comparação de motores, que compara só o motor de busca."""
         metricas = self.lig.metricas
         with self.lig.catalogos.em_pesquisa(), metricas.em_pesquisa() as pid:  # o varrimento de fundo espera
             m = MetricaPesquisa(id=pid, nivel=self.nivel.id, material=pedido, resultado="erro")
             t0 = time.perf_counter()
-            self.progress(f"{nome_da_fase(1)}: {pedido}")
             try:
-                res = fazer(m)
-                self._rejeitadas_noutros(res)
-                self._confirmar_nas_fichas(res)
-                if opcoes:
-                    self._na_web(res)
-                    self._juntar_opcoes(res)
+                web = self._fases_da_exa(pedido, quantidade) if opcoes else None
+                if web is not None and quando_chamar(web.resultados) == NAO:
+                    res = web  # a Exa deu um Igual: a fase 3 não se faz
+                    res.processo.setdefault("exa", []).append(
+                        f"{nome_da_fase(FASE_MOTOR)}: não feita, porque a Exa já deu um Igual.")
+                else:
+                    self.progress(f"{nome_da_fase(FASE_MOTOR)}: {pedido}")
+                    res = fazer(m)
+                    self._rejeitadas_noutros(res)
+                    self._confirmar_nas_fichas(res)
+                    if opcoes:
+                        self._juntar_opcoes(res)
+                    for r in res.resultados:
+                        r.setdefault("seccao", MOTOR_DE_BUSCA)
+                    if web is not None:
+                        self._juntar_fases(res, web)
+                    elif opcoes and not self.pesquisa_web().ligada() and quando_chamar(res.resultados) != NAO \
+                            and not res.erro:  # sem resultado bom: diz onde se liga a pesquisa na Web
+                        res.exa_desligada = sem_resultado_bom(res.pedido)
                 res.resultados = ordenar(res.resultados)
                 self._processo(res)
                 if not res.encontrado:
@@ -567,10 +584,42 @@ class Searcher:
         if self._web_aberta is not None:
             self._web_aberta.fechar()
 
+    def _fases_da_exa(self, pedido: str, quantidade: float | None) -> ItemResult | None:
+        """6.8: as fases 1 (MRO) e 2 (sem MRO), antes do motor de busca. None: a Exa está desligada."""
+        if not self.pesquisa_web().ligada():
+            return None
+        res = ItemResult(pedido=pedido, quantidade=quantidade, motor=None, modelo="")
+        self._na_web(res)
+        return res
+
+    def _juntar_fases(self, res: ItemResult, web: ItemResult) -> None:
+        """6.8: junta ao motor de busca (fase 3) o que a Exa deu antes. Um "não encontrado" deixa de o ser; a mesma
+        referência (ou o mesmo link) fica uma vez, na fase que a encontrou primeiro, salvo se o motor de busca a dá
+        Igual (da base, por exemplo)."""
+        iguais = {norm_ref(r["referencia"]) for r in res.resultados
+                  if r.get("referencia") and r["referencia"] != NAO_ENCONTRADO and nivel(r.get("confianca")) == IGUAL}
+        exa = [r for r in web.resultados if r["referencia"] != NAO_ENCONTRADO
+               and not (r.get("referencia") and norm_ref(r["referencia"]) in iguais)]
+        refs = {norm_ref(r["referencia"]) for r in exa if r.get("referencia")}
+        links = {r["link"] for r in exa if r.get("link")}
+        fica = [r for r in res.resultados if not (exa and r["referencia"] == NAO_ENCONTRADO)
+                and not (r.get("referencia") and r["referencia"] != NAO_ENCONTRADO and norm_ref(r["referencia"]) in refs)
+                and not (r.get("link") and r["link"] in links)]
+        res.resultados = exa + fica
+        res.n_opcoes += sum(1 for r in exa if r.get("opcao"))
+        res.avisos += [a for a in web.avisos if a not in res.avisos]
+        if "exa" in web.processo:
+            res.processo["exa"] = web.processo["exa"]
+        res.web = {**web.web, "fase": FASE_MOTOR} if web.web.get("contador") else dict(web.web)
+        if res.erro and exa:
+            res.avisos.append(f"O motor falhou: {res.erro.rstrip('. ')}. Os resultados de \"{res.pedido}\" vieram da "
+                              "pesquisa na Web, sem motor: confirme-os no link.")
+            res.erro, res.motor, res.modelo = None, None, ""
+
     def _na_web(self, res: ItemResult) -> None:
-        """Depois das lojas: a pesquisa na Web, se a base local, os catálogos e as lojas não deram exato, provável nem a
-        confirmar. Só "a confirmar": não se gasta sozinha, fica o botão. Pedido vago: não se gasta, diz-se o que falta e
-        fica o botão "Avançar Fase 2"."""
+        """A pesquisa na Web sobre o que res já tem: nada, se já há um Igual; só "a confirmar": não se gasta sozinha, fica
+        o botão. Pedido vago: não se gasta, diz-se o que falta e fica o botão "Procurar em MRO". Na pesquisa, res chega
+        vazio: a Exa é a fase 1 (6.8)."""
         web = self.pesquisa_web()
         decisao = quando_chamar(res.resultados)
         if not web.ligada():  # o motor ter falhado não impede: a Web não depende dele
@@ -615,14 +664,14 @@ class Searcher:
         res.n_opcoes += len(w.opcoes)
 
     def _botao_dos_extras(self, res: ItemResult, w: ResultadoWeb) -> None:
-        """6.8: a fase 2 fez-se sem dar um Igual, a 3 não se fez e há sites extra: fica o botão para a fase 3."""
+        """6.8: a fase 1 (MRO) fez-se sem dar um Igual, a 2 não se fez e há sites extra: fica o botão para a fase 2."""
         if w.faltam_extras:
-            res.web.update(botao=PROCURAR_NOS_EXTRA, so_fase=3,
+            res.web.update(botao=PROCURAR_NOS_EXTRA, so_fase=FASE_SEM_MRO,
                            mensagem=mensagem_dos_extras(self.pesquisa_web().extras, bool(w.linhas or w.opcoes)))
 
     def procurar_na_web(self, pedido: str, quantidade: float | None = None, ja: set[str] | None = None,
                         fase: int | None = None) -> ItemResult:
-        """Os botões "Avançar Fase 2" e "Avançar Fase 3": a pesquisa na Web deste pedido, já. ja: as
+        """Os botões "Procurar em MRO" e "Procurar sem MRO": a pesquisa na Web deste pedido, já. ja: as
         referências (normalizadas) que já estão na tabela para este pedido, para não se repetirem. Sem nada encontrado,
         não há linhas (o "não encontrado" das lojas já está na tabela). fase: só essa."""
         t0 = time.perf_counter()
@@ -683,7 +732,7 @@ class Searcher:
 
     def search_without_engine(self, pedido: str, quantidade: float | None = None,
                               force_web: bool = False) -> ItemResult:
-        return self._registada(pedido, lambda m: self._sem_motor(m, pedido, quantidade, force_web))
+        return self._registada(pedido, lambda m: self._sem_motor(m, pedido, quantidade, force_web), quantidade=quantidade)
 
     def _sem_motor(self, metrica: MetricaPesquisa, pedido: str, quantidade: float | None,
                    force_web: bool, completar: bool = True) -> ItemResult:
@@ -841,7 +890,7 @@ class Searcher:
         """recuperar: se o motor falhar, dá os resultados que se leem das páginas sem ele. opcoes: juntar todas as
         opções dos sites (não na comparação de motores, que compara só as respostas)."""
         return self._registada(pedido, lambda m: self._com_motor(m, engine, pedido, quantidade, force_web, recuperar),
-                               opcoes)
+                               opcoes, quantidade)
 
     def _com_motor(self, metrica: MetricaPesquisa, engine: Motor, pedido: str, quantidade: float | None,
                    force_web: bool, recuperar: bool) -> ItemResult:

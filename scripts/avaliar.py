@@ -45,8 +45,8 @@ ULTIMA = RAIZ / "data" / "avaliacao" / "ultima.json"
 
 
 def linhas_do_pedido(searcher, pedido: str, modo: str = avaliacao.AMBAS, itens: list | None = None) -> list[dict]:
-    """As linhas da tabela para este pedido: a pesquisa sem motor e sem a base local e, se ficou o botão "Avançar
-    Fase 2", também o que esse botão daria, por baixo. Modo "exa": só o que a
+    """As linhas da tabela para este pedido: a pesquisa sem motor e sem a base local (as fases 1 e 2 da Exa e a 3, o
+    motor de busca, 6.8) e, se ficou o botão "Procurar em MRO" (pedido vago), também o que esse botão daria, por baixo. Modo "exa": só o que a
     pesquisa na Web dá; "lojas": sem ela (o searcher vem com a Exa desligada). itens: se dado, recebe os resultados
     (ItemResult) de cada pesquisa, com o que se fez (--detalhe)."""
     guardar = itens.append if itens is not None else (lambda r: None)
@@ -59,7 +59,7 @@ def linhas_do_pedido(searcher, pedido: str, modo: str = avaliacao.AMBAS, itens: 
     if modo == avaliacao.LOJAS:
         return list(res.resultados)
     linhas = list(res.resultados)
-    if res.web.get("botao") and not res.web.get("so_fase"):  # a fase 3 já se decidiu sozinha
+    if res.web.get("botao") and not res.web.get("so_fase"):  # o "Procurar sem MRO" já se decidiu sozinho
         ja = {avaliacao.norm(r.get("referencia") or "") for r in linhas if r.get("referencia")}
         web = searcher.procurar_na_web(pedido, ja=ja)
         guardar(web)

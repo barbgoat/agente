@@ -52,7 +52,8 @@ resultados, na linha desse produto). O que não se confirma retira-se, com aviso
 a página não mostra troca-se pelo nome que a loja dá ao produto.
 
 1.7 **Código da loja e código do fabricante são campos diferentes.** O código da loja ("Código Sonepar", "Código RS",
-SKU) nunca se mostra como referência do fabricante, nem o contrário.
+SKU) nunca se mostra como referência do fabricante, nem o contrário. Numa página da Web sem referência, a coluna Referência
+mostra "Loja: AB54168", e a dúvida diz que não é a do fabricante.
 
 1.8 **O motor propõe termos e escolhe fontes, mas não decide o resultado.** O resultado vem só das regras das secções
 3 e 4.
@@ -169,7 +170,8 @@ Exceções por tipo de material, no mesmo ficheiro:
 3.3 Uma característica que a app lê e que não está na tabela é fixa.
 
 3.4 Uma palavra técnica sem regra própria ("blindado") nunca se ignora: confere se o produto a disser, senão fica por
-confirmar.
+confirmar. Também a que está no meio do nome do tipo: "latão" em "válvula latão 5/2", "para Raspberry Pi 5" em "fonte
+para Raspberry Pi 5 5,1 V" (do tipo só são as palavras do nome dele, como "pneumático" em "tubo pneumático PU").
 
 ### Onde e como se confirma
 
@@ -222,6 +224,8 @@ medidas reguláveis (3.10). Noutra característica, "até X" lê-se como o máxi
 
 3.14 **"Com X"** ("projetor com tripé"): exige o conjunto completo; é fixa. Se a página não falar de X: por confirmar.
 "Sem X" ou "X vendido à parte": não confere. "Com 2 m de cabo" não é um conjunto: é o cabo incluído (mínima).
+**"Sem X" no pedido** ("projetor sem tripé") é ao contrário: confere com "sem X" ou "X vendido à parte"; não confere
+com "com X"; se a página não falar de X, ou só disser "compatível com X": por confirmar.
 
 ### Grandezas
 
@@ -249,7 +253,12 @@ ultrassónico, fotoelétrico, magnético, também com as abreviaturas das lojas,
 diz o subtipo fica por confirmar. "Para fonte de alimentação", no nome ou na descrição da página, não faz do produto
 uma fonte. Um diferencial, um contacto auxiliar ou um acessório (tampa, suporte, bobina) não é o aparelho pedido.
 Os projetores (holofotes) são um tipo. Palavras que não dizem o material ("LED", "sim", "não", cores) não chegam
-para ser o mesmo material: um relé "com LED" não serve a um "projetor LED".
+para ser o mesmo material: um relé "com LED" não serve a um "projetor LED". Um material que não está na tabela dos
+tipos tem de partilhar com o pedido uma palavra do material, também traduzida (3.19: "Double nipple" partilha "duplo"
+com "casquilho duplo 3/4"). E tem de dizer o tipo do pedido, em português (no plural, abreviado, com sinónimos) ou como
+a app sabe que se escreve noutras línguas (casquilho = niple, nipple, bushing, lamp holder): se não o diz, o tipo fica
+por confirmar ("O que é: casquilho"), e o resultado fica no máximo Falta confirmar. Partilhar uma palavra e uma medida
+não faz de "Double check valve 3/4" um casquilho duplo. Num pedido com código, o código diz o que é.
 
 3.19 Também se comparam, em português e em inglês: AC/DC, PNP/NPN, NO/NC (NA/NF), número de fios, alcance de deteção,
 comprimento do cabo, monofásico/trifásico, cor, polos e curva. As palavras técnicas sem regra própria comparam-se
@@ -302,7 +311,7 @@ serve (4.6).
 - um código diferente do pedido, mesmo que só numa letra;
 - um código com um sufixo a mais do que o pedido;
 - o código pedido com uma característica que não confere (4.6);
-- páginas de série, PDF e links;
+- páginas de série e links (um PDF nem aparece, 7.6);
 - o sucessor de um produto descontinuado (4.11);
 - os resultados de toda a web.
 
@@ -351,16 +360,18 @@ depois a semelhança das palavras.
 
 5.7 Nas linhas da Web que não se compararam (só o link, ou um código no título), primeiro as que dizem no título a
 versão pedida ("Pi 5", 2.8); dentro disso, alternam entre os sites: uma de cada um à
-vez, para uma loja com muitas páginas não esconder as outras.
+vez, para uma loja com muitas páginas não esconder as outras. Na tabela vale depois a 5.3: primeiro as que têm menos
+características por confirmar. As que não dizem o tipo de material ("projetor", também noutras línguas) ficam no fim.
 
 ---
 
 ## 6. Onde procurar
 
-6.1 Por esta ordem: base de referências validadas, lojas, Exa nos sites de fabricantes. Quando se vai às lojas,
-pesquisam-se todas. **Pára no primeiro Igual:** com um Igual da base (6.2) ou das lojas, não vai à Exa.
-Só com Falta confirmar fica o botão, exceto se ao produto falta uma palavra do pedido que nenhuma regra conhece
-("Makita"): pode ser outra coisa, a linha não conta e a Exa corre sozinha.
+6.1 Por esta ordem (as fases da 6.8): Exa nos sites MRO, Exa nos sites sem MRO e, por fim, o motor de busca (base de
+referências validadas, lojas e motor). Quando se vai às lojas, pesquisam-se todas. **Pára no primeiro Igual:** com um
+Igual da Exa não vai ao motor de busca. Uma linha a que falta uma palavra do pedido que nenhuma regra conhece
+("Makita"), ou o tipo de material por confirmar (3.18), pode ser outra coisa: não conta como Igual, e a fase seguinte
+faz-se.
 
 6.2 A base só responde sozinha com Igual (a semelhança das palavras deixa de contar). Antes de responder, abre a página
 dela na loja: se já não existe, não a usa e continua; se o preço mudou, mostra o novo, com a data de hoje; se não
@@ -387,12 +398,15 @@ Aceita todos os países. Não serve, se o pedido não o disser: um produto só p
 "100-240 V" serve). Fora da União Europeia, ou com o país por confirmar: aviso de alfândega e de marcação CE. No máximo
 Falta confirmar (4.5).
 
-6.8 **Três fases**, e cada uma só se faz se a anterior não chegar: 1) motor de busca: a base, as lojas e o motor; 2) Exa
-nos sites predefinidos: fabricantes e lojas obrigatórias; 3) Exa nos sites extra, que se escrevem um a um nas
-Definições. Da 1 para a 2 vale a 6.1; da 2 para a 3, a 7.2 d). Quando a app não avança sozinha (6.1, 2.12), ficam os botões
-"Avançar Fase 2" e, com sites extra, "Avançar Fase 3"; cada um faz só a sua fase. Depois da 2, sem um Igual, fica o da 3. O resumo e o Porquê? dizem a fase.
-A tabela tem uma secção por fase; a da 3 chama-se "Fora de MRO's". Uma fase sem nada fica vazia, sem a linha "não encontrado"
-(numa lista de vários materiais essa linha fica, para se saber qual faltou).
+6.8 **Três fases**, e cada uma só se faz se a anterior não chegar: 1) **MRO**: Exa nos sites predefinidos (fabricantes
+e lojas obrigatórias, 7.1); 2) **Sem MRO**: Exa nos sites extra, que se escrevem um a um nas Definições; 3) **motor de
+busca**: a base, as lojas e o motor. As fases 1 e 2 só diferem nos sites. Da 1 para a 2 vale a 7.2 d); para a 3, a 6.1
+(sem um Igual da Exa). Sem a Exa (desligada, sem chave) só há a 3. Num pedido vago (2.12) a 1 não se faz sozinha: a 3
+faz-se, e fica o botão "Procurar em MRO". Quando a 1 chega e há sites extra, fica o botão "Procurar sem MRO". Cada botão
+faz só a sua fase. O resumo e o Porquê? dizem a fase. A tabela tem uma secção por fase, pela ordem: "Fase 1 · MRO",
+"Fase 2 · Sem MRO" e "Fase 3 · Motor de busca"; a mesma referência fica só na primeira fase que a deu, salvo se o motor
+de busca a dá Igual. Uma fase sem nada fica vazia, sem a linha "não encontrado" (numa lista de vários materiais essa
+linha fica, para se saber qual faltou).
 
 ---
 
@@ -401,7 +415,7 @@ A tabela tem uma secção por fase; a da 3 chama-se "Fora de MRO's". Uma fase se
 7.1 Só nos sites da lista (hoje: festo.com, smc.eu, siemens.com, telemecaniquesensors.com e as lojas). Os que são
 lojas (hoje: pt.rs-online.com, es.rs-online.com, manutan.pt, kaiserkraft.pt, vwr.com e avantorsciences.com, unisgroup.com,
 loja.sonepar.pt) estão no regras.toml, em [exa] lojas: são a **lista obrigatória**. Os **sites extra** (hoje: mauser.pt)
-escrevem-se nas Definições, em Sites permitidos, e só se pesquisam na fase 3 (6.8). Ao abrir, a app junta as lojas obrigatórias
+escrevem-se nas Definições, em Sites permitidos, e só se pesquisam na fase 2, sem MRO (6.8). Ao abrir, a app junta as lojas obrigatórias
 à lista de sites. Os outros são de fabricantes, e a marca de cada um está em
 [exa.marcas]. Os fornecedores sem loja online (compra por contacto ou cotação) não se pesquisam. A RS entra também
 pelo site de Espanha: a Exa tem poucas páginas do de Portugal (2026-12-18: nenhuma das fontes para Raspberry Pi), e o
@@ -410,18 +424,20 @@ sites permitidos).
 
 7.2 No máximo `exa_pesquisas` pesquisas por pedido, contando as em inglês, por esta ordem: a) se o pedido diz a marca
 (o nome de hoje, 3.20 e 3.22) e ela tem site na lista, só esse site; b) os sites dos fabricantes, sem o de a); c) as
-lojas obrigatórias; d) fase 3: os sites extra, com até `exa_pesquisas_extra` a mais,
+lojas obrigatórias; d) fase 2 (sem MRO): os sites extra, com até `exa_pesquisas_extra` a mais,
 só se as anteriores não deram uma linha comparada (7.10) nem um produto que sirva pelo título: com um código, o tipo
 de material, a versão pedida ("Pi 5"), se a houver, e nenhuma medida que contrarie o pedido (a RS não deixa ler as páginas, por isso nunca dá uma comparada). Um pedido de um aparelho da lista "aparelhos" (2.15), que nenhum fabricante da lista faz, salta a b).
 Todas em português; uma em inglês só se sobrar uma pesquisa, a seguir à última dos fabricantes, e nunca
 no lugar das lojas. Cada pesquisa só se faz se a anterior não deu uma linha comparada (7.10); pára na primeira página
 que dê Igual. Abrem-se primeiro os links cujo título já diz o produto forte e o tipo de material (2.15), destes
-os que dizem a versão pedida ("Pi 5"), e as lojas alternam, uma página de cada à vez. Até `exa_paginas` páginas por pesquisa (mais até `exa_variantes` de variantes de uma série) e
+os que dizem a versão pedida ("Pi 5"), depois os que dizem o tipo de material e os que não
+contrariam o pedido no título, e as lojas alternam, uma página de cada à vez (antes de contar a língua). Até `exa_paginas` páginas por pesquisa (os PDF não contam, 7.6; mais até `exa_variantes` de variantes de uma série) e
 `exa_tempo_s` por pedido. Primeiro as páginas em português, depois em inglês, as outras línguas no fim; o mesmo artigo
 noutro país só uma vez.
 
 7.3 A referência tem de estar escrita na página (no nome ou no endereço, e também no texto). Os dados escondidos da
-página (JSON-LD) não contam. As medidas só se confirmam na zona do produto (o texto corta-se em "produtos
+página (JSON-LD) não contam. Também serve a que tem o rótulo do fabricante no texto ("Ref. fabricante", "MPN", "Part number"), se a
+página só tiver uma. Um rótulo sem dizer de quem ("Referência", "SKU"), fora do site de um fabricante, é o código da loja (1.7). As medidas só se confirmam na zona do produto (o texto corta-se em "produtos
 relacionados", "acessórios", "related products"...).
 
 7.4 Uma página que compara ou lista vários produtos não se abre: fica Falta confirmar, só com o link.
@@ -435,9 +451,27 @@ só escolhe o que abrir: é a página do artigo que confirma (o "3/8" de um cód
 do que `exa_variantes`, ou um artigo que não se lê: Falta confirmar com o código, "Variante da série; página do artigo
 não lida.". Não gasta pesquisas a mais na Exa.
 
-7.6 Um PDF, uma categoria ou uma página que não se leu (só com JavaScript, robots.txt, HTTP 403, certificado): Falta
+7.6 **Um PDF (catálogo, folheto, ficha técnica) não é um produto:** não aparece na tabela, não se descarrega e não conta
+para `exa_paginas`; fica no Porquê?. A ficha técnica de um produto continua a ser lida a partir da página dele (3.23).
+Uma categoria ou uma página que não se leu (só com JavaScript, robots.txt, HTTP 403, certificado): Falta
 confirmar, só com o link. Com um código no título, mostra-o (nunca uma medida: "230VAC->5.1VDC"; "Código no título; página não verificada") e procura-o
 nas lojas (6.3); para o guardar sem essa confirmação, confirma-se, ou escreve-se a referência vista na página.
+Nestas linhas, e nas de uma página sem referência, as características comparam-se com o título, e a dúvida diz "Confere",
+"Muda" e "Por confirmar" (menos na série de um fabricante, onde depende do modelo). O que o título não diz procura-se à volta do código da loja na página lida: aí um valor só
+confirma, nunca exclui. Se o título contraria o pedido ("100 W" para "30 W"), não aparece (4.1), salvo numa série,
+numa categoria ou num pedido com código. **Outro material também não aparece**, num pedido sem código, e fica no
+Porquê? com o motivo. Só se esconde com prova; o que não se sabe fica Falta confirmar:
+- o título tem palavras que dizem o que é, nenhuma diz o tipo do pedido (3.18), e não confirma tudo o que o pedido
+  pede: "Double Knuckle Joint" ou "Caçonetes" para "casquilho duplo 3/4". Ficam: um título só com um código, a marca
+  ou palavras da página ("Produto 1", "Página"), que não diz nada; e um que confirma tudo, que pode dizer o tipo numa
+  língua que a app não conhece ("Double nipple E-3/4-3/4-MS"), a não ser que diga outro tipo da tabela dos tipos
+  ("Eletroválvula 1/4" para "racor 1/4");
+- num tipo que a tabela dos tipos não conhece, o título diz o tipo, com outras palavras, e nada do que o pedido pede,
+  num pedido com uma palavra que diz de que tipo é: "CASQUILHO E14 P/ABAJUR" ou "Caixa de casquilhos atravessantes"
+  para "casquilho duplo 3/4" ("duplo" é o que distingue um casquilho de outro). Ficam: um tipo da tabela (tem as
+  regras dele: "Racores instantâneos" para "racor cotovelo 10mm"), a série de um fabricante (depende do modelo), um
+  título só com o tipo ("Casquilhos") e um pedido só com medidas ("Parafusos de cabeça sextavada" para "parafuso
+  M8x30"): o resto pode estar na página.
 
 7.7 Uma página cujo título já diz outra versão ("RPI4 Case" para "Raspberry Pi 5") não se abre, não conta para `exa_paginas` e não aparece: fica nos excluídos,
 com o motivo.
@@ -446,13 +480,13 @@ com o motivo.
 
 7.9 Custos: uma pesquisa igual (texto, sites e país) feita há menos de `exa_cache_dias` dias não se paga outra vez;
 limite de `exa_limite_mensal` pesquisas por mês, contado em cada PC. Com mais de `exa_limite_botao_pct` do limite
-gasto, a Exa só corre com o botão "Avançar Fase 2". Sem chave, sem créditos, sem rede ou mais de `exa_espera_s` de
+gasto, a Exa só corre com o botão "Procurar em MRO". Sem chave, sem créditos, sem rede ou mais de `exa_espera_s` de
 espera: um aviso, e a pesquisa continua sem a Exa.
 
 7.10 Uma pesquisa só poupa a seguinte (7.2) se tiver dado pelo menos uma linha comparada: um produto cuja página se
 leu, com o código escrito, comparado com o pedido, que deu Igual, Falta confirmar ou Muito parecido. Não contam: uma
-página de série, um PDF, uma categoria, uma página ou uma variante que não se leu, um código só no título (7.5, 7.6), os
-Não serve, e uma linha a que falta uma palavra do pedido que nenhuma regra conhece (6.1).
+página de série, uma categoria, uma página ou uma variante que não se leu, um código só no título (7.5, 7.6), os
+Não serve, e uma linha a que falta uma palavra do pedido que nenhuma regra conhece ou o tipo de material (6.1, 3.18).
 
 ---
 
@@ -499,6 +533,28 @@ perguntas guardadas é que seguem as habituais (9.5). Pedido igual: as mesmas pa
 acentos, pontuação, a ordem nem as palavras de ligação ("caixa raspberry pi 5" = "Caixa para Raspberry Pi 5"). Com
 motor, pergunta-se sempre ao motor, e a nova resposta substitui a guardada.
 
+9.8 **Nada do que se escreveu se perde.** O texto a pesquisar tem tudo o que as regras leem no pedido escrito
+(medidas, marca, modelo, "para X", palavras técnicas, "sem X"), com os mesmos valores. Se o texto do motor perde ou
+muda alguma coisa ("projetor LED 30W 6000K" para "projetor LED 30W 6000K IP65 com tripé"), pesquisa-se o pedido tal
+como foi escrito; as respostas vão depois de " · " (2.14).
+
+9.9 **Só entra o que a pessoa disse.** O material que o motor escreve só substitui o pedido se não lhe juntar
+medidas, marcas, modelos ou subtipos ("cilindro pneumático de duplo efeito" para "cilindro"), se for do mesmo tipo
+(3.18) e se não perder um "sem" ou um "não"; as palavras do nome do tipo ("pneumático" em "cilindro pneumático") não
+contam. O que o motor dá como já sabido e o pedido não diz pergunta-se, com esse valor como opção ("Tensão: 5,1 V? O
+pedido não o diz."): antes das perguntas do motor, e a marca no fim. O que o pedido contraria não entra. Estas
+perguntas não contam para `perguntas_max`.
+
+9.10 **Antes de pesquisar, mostra-se o que se vai comparar**, por baixo do que vai pesquisar: o tipo de material
+(3.18), o código e as características em grupos, como a comparação as lê: "Tem de ser igual" (fixas), "Igual ou
+superior" (mínimas, com o máximo das fontes), "Pode diferir" (flexíveis, com o limite: "6000 K (± 500 K)") e os números
+sem unidade (só conferem com o mesmo número). Várias opções juntam-se com "ou". Sem código e sem nada que se compare
+além da marca, avisa que os resultados ficam Falta confirmar e o que acrescentar.
+
+9.11 Uma resposta escrita em "Outro" que é só um número ("24") leva a unidade das opções da pergunta, se todas as
+opções com número tiverem a mesma ("12V DC" e "24V DC": "24V DC"). Com opções de outras formas ("1/4", "3G2,5", "2
+polos"), fica como se escreveu.
+
 ---
 
 ## 10. Aprender com o utilizador
@@ -541,6 +597,8 @@ Cada exemplo é um teste.
 | Disjuntor 16A 6kA | 25A | Não serve |
 | Eletroválvula G3/8 | 3/8 NPT | Não serve |
 | MNH1H-2-3/8-MS | MN1H-2-3/8-MS | Falta confirmar |
+| Casquilho duplo 3/4 | Double nipple E-3/4-3/4-MS (o mesmo material, noutra língua) | Igual |
+| Casquilho duplo 3/4 | Double check valve 3/4 (não diz que é um casquilho) | Falta confirmar ("se é casquilho") |
 
 ---
 
@@ -580,7 +638,7 @@ mão.
 | `toda_a_web_pesquisas` | 1 | 6.7 |
 | `exa_pesquisas` | 3 | 7.2 |
 | `exa_pesquisas_extra` | 1 | 7.2 |
-| `exa_paginas` | 5 | 7.2, 7.7 |
+| `exa_paginas` | 5 | 7.2, 7.6, 7.7 |
 | `exa_variantes` | 2 | 7.2, 7.5 |
 | `exa_tempo_s` | 20 s | 7.2 |
 | `exa_cache_dias` | 7 dias | 7.9 |
@@ -596,6 +654,6 @@ mão.
 | `motor_total_s` | 60 s | 8.4 |
 | `motor_503_seguidos` | 2 | 8.4 |
 | `motor_pausa_minutos` | 5 min | 8.4 |
-| `perguntas_max` | 6 | 9.2 |
+| `perguntas_max` | 6 | 9.2, 9.9 |
 | `pesquisas_max` | 12 | 9.5 |
 | `avaliacao_top` | 5 | 10.4 |

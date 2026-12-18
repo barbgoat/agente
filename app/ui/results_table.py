@@ -11,7 +11,8 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QComboBox, QHBox
                                QLineEdit, QMenu, QPushButton, QSizePolicy, QStackedWidget, QStyle, QStyledItemDelegate,
                                QStyleOptionViewItem, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
 
-from ..dominio.modelos import FALTA_CONFIRMAR, IGUAL, MUITO_PARECIDO, NAO_ENCONTRADO, NAO_SERVE, nivel
+from ..dominio.modelos import (FALTA_CONFIRMAR, IGUAL, MOTOR_DE_BUSCA, MRO, MUITO_PARECIDO, NAO_ENCONTRADO, NAO_SERVE,
+                               nivel, SEM_MRO, seccao_da_linha)
 from ..servicos.validacao import MOTIVOS, OUTRO_MOTIVO, can_reject, can_validate, escrever_referencia, pode_escrever_referencia
 from .theme import ACCENT_HOVER, DANGER, MUTED, OK, SURFACE_2, TEXT, VIOLET, WARN, icon
 
@@ -33,8 +34,8 @@ LARANJA = "#f0883e"
 CONF_COLORS = {IGUAL: OK, FALTA_CONFIRMAR: LARANJA, MUITO_PARECIDO: VIOLET, NAO_ENCONTRADO: DANGER}
 # os resultados que a tabela mostra e filtra (os Não serve não aparecem: ficam para "N excluídos")
 RESULTADOS = (IGUAL, FALTA_CONFIRMAR, MUITO_PARECIDO, NAO_ENCONTRADO)
-# 6.8: as secções da tabela, uma por fase da pesquisa
-SECCOES = {1: "Fase 1  ·  Motor de busca", 2: "Fase 2  ·  Exa, sites predefinidos", 3: "Fase 3  ·  Fora de MRO's"}
+# 6.8: as secções da tabela, uma por fase da pesquisa, pela ordem em que se fazem
+SECCOES = {MRO: "Fase 1  ·  MRO", SEM_MRO: "Fase 2  ·  Sem MRO", MOTOR_DE_BUSCA: "Fase 3  ·  Motor de busca"}
 POR_LER = "A loja ainda não mostrou a referência deste produto: clique duas vezes na linha para a ler na página."
 SO_REJEITAR = "Sem referência: marcada, conta só para Rejeitar"
 SEM_MOTIVO = "Sem motivo"
@@ -48,11 +49,6 @@ def encher_motivos(m: QMenu, escolher) -> None:
         a = QAction(motivo, m)
         a.triggered.connect(lambda _=False, mo=motivo: escolher(mo))
         m.addAction(a)
-
-
-def fase_da_linha(r: dict) -> int:
-    """A fase que encontrou a linha (6.8). As guardadas antes de haver fases: 2 se vieram da Exa, senão 1."""
-    return r.get("fase") or (2 if r.get("origem") == "exa" else 1)
 
 
 def _cor(idx) -> QColor:
@@ -357,7 +353,7 @@ class ResultsTable(QWidget):
             it.setFont(f)
             self.table.setItem(i, 0, it)
             self.table.setSpan(i, 0, 1, len(COLS))
-            ordem += [i, *(k for k, r in enumerate(self.rows) if fase_da_linha(r) == fase)]
+            ordem += [i, *(k for k, r in enumerate(self.rows) if seccao_da_linha(r) == fase)]
         cab = self.table.verticalHeader()
         for visual, logica in enumerate(ordem):
             if cab.visualIndex(logica) != visual:
@@ -414,7 +410,8 @@ class ResultsTable(QWidget):
         elif key == "link":
             v = None  # os ícones desenha-os o delegado Links
         elif key == "referencia" and not v:
-            v = "n/d"
+            # o código da loja diz-se que é da loja: não é a referência do fabricante (1.7)
+            v = f"Loja: {r['codigo_loja']}" if r.get("origem") == "exa" and r.get("codigo_loja") else "n/d"
         elif key == "quantidade" and v is not None:
             v = f"{v:g}"
         elif key == "motor" and r.get("origem") == "local":

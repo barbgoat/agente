@@ -16,7 +16,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
-from .medidas import MARCAS_COMUNS, SINONIMOS
+from .medidas import MARCAS_COMUNS, SINONIMOS, tokens
 from .texto import _UNIDADE, sem_acentos, terms
 
 
@@ -195,9 +195,10 @@ def _mesma_palavra(a: str, b: str) -> bool:
 
 def mesmo_material(pedido: str, nome: str, pagina: str = "", marca: str | None = None, so_tipo: bool = False) -> bool:
     """Sem motor, o produto pode aparecer para este pedido? Se o tipo do pedido é conhecido (TIPOS), o produto tem de ser
-    desse tipo. Senão, tem de partilhar com o pedido pelo menos uma palavra do material (um número igual nunca chega).
-    Um pedido sem palavras (só números) não se filtra aqui. so_tipo: o pedido traz um código; aí só conta o tipo (o
-    código já diz o que é, e a regra dos códigos trata do resto)."""
+    desse tipo. Senão, tem de partilhar com o pedido pelo menos uma palavra do material (um número igual nunca chega),
+    também traduzida, como na comparação (3.18, 3.19: "duplo" e "double", "caixa" e "case"). Um pedido sem palavras (só
+    números) não se filtra aqui. so_tipo: o pedido traz um código; aí só conta o tipo (o código já diz o que é, e a
+    regra dos códigos trata do resto)."""
     tipo = tipo_do_pedido(pedido)
     if tipo is not None:
         return e_do_tipo(tipo, nome, pagina, marca)
@@ -206,5 +207,10 @@ def mesmo_material(pedido: str, nome: str, pagina: str = "", marca: str | None =
     do_pedido = palavras_do_material(pedido)
     if not do_pedido:
         return True
-    do_produto = palavras_do_material(f"{nome} {pagina}")
-    return any(_mesma_palavra(a, b) for a in do_pedido for b in do_produto)
+    texto = f"{nome} {pagina}"
+    do_produto = palavras_do_material(texto)
+    if any(_mesma_palavra(a, b) for a in do_pedido for b in do_produto):
+        return True
+    from .caracteristicas import _tem_palavra, tem_o_tipo  # aqui: caracteristicas importa este módulo
+    tem = set(tokens(texto))
+    return tem_o_tipo(pedido, texto, certeza=True) or any(_tem_palavra(w, tem, texto) for w in do_pedido)

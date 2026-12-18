@@ -391,10 +391,10 @@ class SettingsDialog(QDialog):
         lay.addLayout(row)
         lay.addWidget(QLabel("Nota: sites com proteção anti-robô (ex: Cloudflare) ou que só mostram produtos com "
                              "JavaScript não podem ser pesquisados. Use \"Testar\" para confirmar."))
-        # a fase 3 da pesquisa (6.8): os sites extra da Exa, um por linha
-        titulo = QLabel("Sites extra (fase 3 da pesquisa)")
+        # a fase 2 da pesquisa (6.8, sem MRO): os sites extra da Exa, um por linha
+        titulo = QLabel("Sites extra (fase 2 da pesquisa, sem MRO)")
         lay.addWidget(titulo)
-        lay.addWidget(_nota("Só se pesquisam com a Exa se os sites predefinidos não derem nada que sirva, ou com o botão "
+        lay.addWidget(_nota("Só se pesquisam com a Exa se os sites MRO (predefinidos) não derem nada que sirva, ou com o botão "
                             f"\"{PROCURAR_NOS_EXTRA}\". Escreva só o domínio, ex: mauser.pt. Predefinidos: "
                             + ", ".join(self.cfg.exa.sites) + "."))
         self.extras = QTableWidget(0, 1)

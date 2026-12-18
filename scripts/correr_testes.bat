@@ -1,7 +1,10 @@
 @echo off
 REM Corre a bateria de testes da app (scripts\testes\test_articlab.py).
-REM Uso:  scripts\correr_testes.bat                    -> todos os testes
-REM       scripts\correr_testes.bat regras             -> um grupo (regras, pesquisa, interface, dados)
+REM Tres niveis:
+REM   1. scripts\correr_testes.bat rapida               -> so as regras da pesquisa (~170 casos, sem janelas): a cada mudanca
+REM   2. scripts\correr_testes.bat pesquisa             -> um grupo (regras, pesquisa, interface, dados): a parte mexida
+REM   3. scripts\correr_testes.bat                      -> todos os testes: antes de cada commit
+REM       scripts\correr_testes.bat falhados           -> so os que falharam da ultima vez (junta-se a outros nomes)
 REM       scripts\correr_testes.bat interface escrita  -> grupos e areas juntos (area = test_<area>__ no nome)
 REM       scripts\correr_testes.bat parte_do_nome      -> os testes com esse texto no nome
 REM       scripts\correr_testes.bat -x                 -> opcoes do pytest (ex: -x para no primeiro erro)
@@ -12,10 +15,14 @@ cd /d "%~dp0.."
 set QT_QPA_PLATFORM=offscreen
 set QT_QPA_FONTDIR=C:\Windows\Fonts
 
-REM ---- grupos: as areas de cada um (o nome de cada teste comeca por test_<area>__)
+REM ---- nivel 1 (rapida): areas que so testam regras do REGRAS.md, sem janelas nem esperas (nao e um grupo:
+REM      cada uma destas areas continua no seu grupo)
+set "N_RAPIDA=caracteristicas regras texto leituras resultado fases fontes_pode_servir regras_ficheiro referencia_certa"
+
+REM ---- nivel 2, grupos: as areas de cada um (o nome de cada teste comeca por test_<area>__)
 set "G_REGRAS=caracteristicas regras texto fase2_comparacao referencia_certa codigos tipos escrita fichas paginas confirmacao fontes_pode_servir regras_ficheiro leituras resultado"
-set "G_PESQUISA=fase1_pesquisa exa catalogo_fontes robustez local_confirmado opcoes niveis motor_falha motor_pausa avisos_motor teste_ligacao servicos avaliacao"
-set "G_INTERFACE=ui janela tabela conversa pesquisa_guiada questionario instancia_unica"
+set "G_PESQUISA=fase1_pesquisa exa fases catalogo_fontes robustez local_confirmado opcoes niveis motor_falha motor_pausa avisos_motor teste_ligacao servicos avaliacao"
+set "G_INTERFACE=ui janela tabela conversa pesquisa_guiada questionario instancia_unica historico"
 set "G_DADOS=copias fase3_validacao_bd fase4_orcamento_emails fase5_fotos fase6_sync logs uso arquitetura dependencias"
 
 if not exist ".venv\Scripts\python.exe" (
@@ -33,6 +40,10 @@ for %%A in (%*) do (
     set "ARG=%%~A"
     if "!ARG:~0,1!"=="-" (
         set "OPCOES=!OPCOES! %%A"
+    ) else if /i "%%~A"=="falhados" (
+        REM so os que falharam da ultima vez (memoria do pytest fora do projeto, ver pytest.ini)
+        set "NOMES=!NOMES! falhados"
+        set "OPCOES=!OPCOES! --lf --lfnf=none"
     ) else (
         set "NOMES=!NOMES! %%~A"
         set "LISTA="
@@ -40,6 +51,7 @@ for %%A in (%*) do (
         if /i "%%~A"=="pesquisa" set "LISTA=!G_PESQUISA!"
         if /i "%%~A"=="interface" set "LISTA=!G_INTERFACE!"
         if /i "%%~A"=="dados" set "LISTA=!G_DADOS!"
+        if /i "%%~A"=="rapida" set "LISTA=!N_RAPIDA!"
         REM uma area: test_<area>__; outro texto (parte do nome de um teste): tal como esta
         if not defined LISTA if not "!TODAS: %%~A =!"=="!TODAS!" set "LISTA=%%~A"
         if defined LISTA (
@@ -56,7 +68,7 @@ if defined K (
     echo A correr:!NOMES!
     ".venv\Scripts\python.exe" -m pytest -q --tb=line -rf -k "!K!" !OPCOES!
 ) else (
-    echo A correr todos os testes...
+    if defined NOMES (echo A correr:!NOMES!) else (echo A correr todos os testes...)
     ".venv\Scripts\python.exe" -m pytest -q --tb=line -rf !OPCOES!
 )
 set RC=%ERRORLEVEL%

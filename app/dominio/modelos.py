@@ -30,6 +30,21 @@ def nivel(confianca: str | None) -> str | None:
     return NOMES_ANTIGOS.get(confianca, confianca) if confianca else confianca
 
 
+# 6.8: as três fases da pesquisa, pela ordem em que se fazem; cada linha diz a sua ("seccao") e fica nessa secção
+MRO, SEM_MRO, MOTOR_DE_BUSCA = "mro", "sem_mro", "motor"
+FASES = {MRO: 1, SEM_MRO: 2, MOTOR_DE_BUSCA: 3}
+
+
+def seccao_da_linha(r: dict) -> str:
+    """A fase que encontrou a linha (6.8). As guardadas antes de 2026-12-18 tinham "fase" com a ordem antiga (1: motor
+    de busca, 2: Exa nos predefinidos, 3: Exa nos extra); as de antes das fases, só a origem."""
+    if r.get("seccao") in FASES:
+        return r["seccao"]
+    if r.get("origem") != "exa":
+        return MOTOR_DE_BUSCA
+    return SEM_MRO if r.get("fase") == 3 else MRO
+
+
 def today() -> str:
     return time.strftime("%Y-%m-%d")
 
@@ -156,6 +171,7 @@ class PaginaFabricante:
     texto: str = ""                 # o texto do produto, onde se confirmam as medidas
     datasheet: str | None = None
     erro: str = ""
+    codigo_loja: str | None = None  # o código que a loja dá ao produto ("Referência: AB54168"): nunca é a referência (1.7)
     # numa página de série, as variantes que ela lista: (código escrito na página, link para a página do artigo)
     variantes: list[tuple[str, str]] = field(default_factory=list)
 

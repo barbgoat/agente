@@ -29,6 +29,13 @@ def manufacturer_ref(page: Page) -> str | None:
     return m.group(1) if m else None
 
 
+def ref_com_rotulo(texto: str) -> str | None:
+    """A referência com o rótulo do fabricante no texto ("Ref. fabricante: X", "MPN X"), só se a página tiver uma."""
+    cods = {code_norm(m[1]): m[1] for m in REF_LABELS.finditer(texto or "")
+            if looks_like_code(m[1]) and re.search(r"\d", m[1]) and len(code_norm(m[1])) >= 4}
+    return next(iter(cods.values())) if len(cods) == 1 else None
+
+
 def _name_and_brand(page: Page) -> tuple[str, str | None]:
     """Nome e marca: schema.org, ou o título ("Nome | Loja | Marca - Nome")."""
     nome = page.produto.get("nome") or (page.titulo or "").split("|")[0].strip()

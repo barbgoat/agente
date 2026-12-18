@@ -101,7 +101,7 @@ class ExaConfig:
     ativo: bool = False
     sites: list[str] = field(default_factory=lambda: list(SITES_EXA))
     limite_mensal: int = 1000
-    extras: list[str] = field(default_factory=list)  # fase 3: só se a fase 2 (sites) não der nada que sirva
+    extras: list[str] = field(default_factory=list)  # fase 2 (sem MRO): só se a fase 1 (MRO) não der nada que sirva
 
     @staticmethod
     def ler(d) -> "ExaConfig":

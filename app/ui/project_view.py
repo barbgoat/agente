@@ -1,6 +1,7 @@
 """Uma "caixa" de projeto: chat, resultados, base de dados, pedidos e comparações."""
 from __future__ import annotations
 
+import datetime as dt
 import html
 import logging
 import mimetypes
@@ -8,7 +9,7 @@ import threading
 import time
 from pathlib import Path
 
-from PySide6.QtCore import QSize, Qt, QUrl
+from PySide6.QtCore import QSize, Qt, QTimer, QUrl
 from PySide6.QtGui import QAction, QColor, QDesktopServices, QGuiApplication
 from PySide6.QtWidgets import (QAbstractItemView, QFileDialog, QFrame, QHBoxLayout, QHeaderView, QLabel,
                                QLineEdit, QListWidget, QListWidgetItem, QMenu, QMessageBox, QPlainTextEdit, QPushButton,
@@ -17,7 +18,8 @@ from PySide6.QtWidgets import (QAbstractItemView, QFileDialog, QFrame, QHBoxLayo
 
 from ..servicos import avaliacao, orcamento, pedidos
 from ..servicos.projetos import Projetos
-from ..dominio.descoberta_web import custo_da_web, nome_da_fase, PESQUISAR_NA_MESMA, PROCURAR_NOS_EXTRA
+from ..dominio.descoberta_web import (custo_da_web, FASE_MRO, FASE_SEM_MRO, nome_da_fase, PESQUISAR_NA_MESMA,
+                                      PROCURAR_NOS_EXTRA)
 from ..dominio.modelos import IGUAL, MUITO_PARECIDO, NAO_ENCONTRADO, NAO_SERVE, Projeto
 from ..servicos.exportacao import export
 from ..dominio.portas import DefinicoesPrograma, Image, LeitorWeb
@@ -33,6 +35,7 @@ from ..dominio.texto import codigo_no_pedido, norm_ref
 from ..servicos.validacao import can_reject, can_validate, chave_rejeitada, reject, validate
 from .nivel import SeletorNivel
 from .conversa import PainelConversa
+from .historico import html_do_historico, LIGACAO_DIA, LIGACAO_TODOS, por_dias
 from .processo import ProcessoDialog
 from .results_table import encher_motivos, ResultsTable, SEM_MOTIVO
 from .theme import ACCENT, ACCENT_HOVER, DANGER, MUTED, TEXT, WARN, icon
@@ -106,8 +109,9 @@ class ProjectView(QWidget):
         lay = QHBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.addWidget(split)
-        for m in self.db.chat_history()[-200:]:
-            self._chat_html(m["papel"], m["texto"], save=False)
+        self._hist = self.db.chat_history()[-3000:]
+        self._dias_abertos = {dt.date.today()}
+        self._render_historico(fim=True)
         self.update_photo_button()
 
     @property
@@ -188,7 +192,8 @@ class ProjectView(QWidget):
         self.mensagem.hide()
         self._ditas: list[tuple[str, str]] = []
         rl.addWidget(self.mensagem)
-        # a pesquisa na Web (Exa) à espera de um clique: as lojas só deram "a confirmar", ou o pedido é vago
+        # a pesquisa na Web (Exa) à espera de um clique (6.8): o pedido é vago (fase 1, MRO), ou a fase 1 chegou e há
+        # sites extra (fase 2, sem MRO)
         self.barra_web = QWidget()
         bw = QHBoxLayout(self.barra_web)
         bw.setContentsMargins(0, 0, 0, 0)
@@ -196,13 +201,13 @@ class ProjectView(QWidget):
         self.texto_web.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         self.b_web = QPushButton("")
         self.b_web.setIcon(icon("search"))
-        self.b_web.clicked.connect(lambda: self._procurar_na_web(2))
-        self.b_fase3 = QPushButton("")
-        self.b_fase3.setIcon(icon("search"))
-        self.b_fase3.clicked.connect(lambda: self._procurar_na_web(3))
+        self.b_web.clicked.connect(lambda: self._procurar_na_web(FASE_MRO))
+        self.b_sem_mro = QPushButton("")
+        self.b_sem_mro.setIcon(icon("search"))
+        self.b_sem_mro.clicked.connect(lambda: self._procurar_na_web(FASE_SEM_MRO))
         bw.addWidget(self.texto_web, 1)
         bw.addWidget(self.b_web)
-        bw.addWidget(self.b_fase3)
+        bw.addWidget(self.b_sem_mro)
         self.barra_web.hide()
         self._pendentes_web: list[tuple[str, float | None, dict]] = []  # (pedido, quantidade, ItemResult.web)
         rl.addWidget(self.barra_web)
@@ -336,7 +341,8 @@ class ProjectView(QWidget):
         outer.addWidget(card)
         card.layout().addWidget(QLabel("Histórico das pesquisas", objectName="CardTitle"))
         self.chat = QTextBrowser()
-        self.chat.setOpenExternalLinks(True)
+        self.chat.setOpenLinks(False)  # os cabeçalhos dos dias abrem e fecham o dia; o resto vai ao navegador
+        self.chat.anchorClicked.connect(self._ligacao_historico)
         self.chat.document().setDocumentMargin(2)
         self.chat.document().setDefaultStyleSheet(f"p {{ margin: 0; }} .t {{ color: {MUTED}; }}")
         card.layout().addWidget(self.chat, 1)
@@ -364,18 +370,31 @@ class ProjectView(QWidget):
     def _chat_html(self, papel: str, texto: str, save: bool = True) -> None:
         if save:
             self.db.add_chat(papel, texto)
-        body = html.escape(texto).replace("\n", "<br>")
-        if papel == "user":
-            row = (f'<table width="100%" cellspacing="0" cellpadding="0" style="margin-top:10px"><tr><td>'
-                   f'<span style="color:{ACCENT}; font-weight:600">{body}</span></td></tr></table>')
+        self._hist.append({"papel": papel, "texto": texto, "ts": time.time()})
+        self._dias_abertos.add(dt.date.today())  # o que se diz agora vê-se, mesmo depois da meia-noite
+        self._render_historico(fim=True)
+
+    def _render_historico(self, fim: bool = False) -> None:
+        """Volta a desenhar o histórico: no fim (mensagem nova) ou no mesmo sítio (abrir ou fechar um dia)."""
+        barra = self.chat.verticalScrollBar()
+        pos = barra.value()
+        self.chat.setHtml(html_do_historico(self._hist, dt.date.today(), self._dias_abertos))
+        por = lambda: barra.setValue(barra.maximum() if fim else pos)  # noqa: E731
+        por()
+        QTimer.singleShot(0, por)  # o texto comprido acaba de se arrumar depois: volta a pôr no sítio
+
+    def _ligacao_historico(self, url: QUrl) -> None:
+        alvo = url.toString()
+        if alvo.startswith(LIGACAO_TODOS):
+            dias = {d for d, _ in por_dias(self._hist, dt.date.today())}
+            self._dias_abertos = dias if alvo.endswith("abrir") else set()
+        elif alvo.startswith(LIGACAO_DIA):
+            dia = dt.date.fromisoformat(alvo[len(LIGACAO_DIA):])
+            self._dias_abertos ^= {dia}
         else:
-            color = {"aviso": WARN, "erro": DANGER}.get(papel, TEXT)
-            tag = {"aviso": "Aviso", "erro": "Erro"}.get(papel)
-            pre = f'<span style="color:{color}; font-weight:600">{tag}</span>&nbsp;&nbsp;' if tag else ""
-            txt_color = MUTED if tag else TEXT
-            row = (f'<table cellspacing="0" cellpadding="0" style="margin-left:14px; margin-top:3px"><tr><td>'
-                   f'{pre}<span style="color:{txt_color}">{body}</span></td></tr></table>')
-        self.chat.append(row)
+            QDesktopServices.openUrl(url)
+            return
+        self._render_historico()
 
     def say(self, texto: str, papel: str = "agente") -> None:
         self._chat_html(papel, texto)
@@ -387,7 +406,7 @@ class ProjectView(QWidget):
             b.setEnabled(not on)
         self.btn_photo.setEnabled(not on and self._photo_allowed())
         self.b_web.setEnabled(not on)
-        self.b_fase3.setEnabled(not on)
+        self.b_sem_mro.setEnabled(not on)
         if not on:
             self._status("")
         self.main.set_busy(on)
@@ -631,23 +650,23 @@ class ProjectView(QWidget):
 
     # ------------------------------------------------------------------ pesquisa na Web (Exa), a pedido
     def _pendentes_da_fase(self, fase: int) -> list[tuple[str, float | None, dict]]:
-        """Os materiais à espera que ainda podem avançar para esta fase (a 3 só existe com sites extra)."""
-        if fase == 2:
+        """Os materiais à espera que ainda podem ir a esta fase (a 2, sem MRO, só existe com sites extra)."""
+        if fase == FASE_MRO:
             return [x for x in self._pendentes_web if not x[2].get("so_fase")]
         ha_extras = bool(getattr(self.cfg.exa, "extras", None))
-        return [x for x in self._pendentes_web if ha_extras and not x[2].get("fez_3")]
+        return [x for x in self._pendentes_web if ha_extras and not x[2].get("fez_sem_mro")]
 
     def _atualizar_barra_web(self) -> None:
-        """Os botões "Avançar Fase 2" e "Avançar Fase 3" (6.8), com a mensagem do material à espera ou, se forem vários,
-        com quantas pesquisas cada um pode gastar."""
+        """Os botões "Procurar em MRO" e "Procurar sem MRO" (6.8), com a mensagem do material à espera ou, se forem
+        vários, com quantas pesquisas cada um pode gastar."""
         n = len(self._pendentes_web)
-        fases = {f: len(self._pendentes_da_fase(f)) for f in (2, 3)}
+        fases = {f: len(self._pendentes_da_fase(f)) for f in (FASE_MRO, FASE_SEM_MRO)}
         if n == 1:
             self.texto_web.setText(self._pendentes_web[0][2].get("mensagem") or "")
         elif n:
             gasta = " e ".join(f"a Fase {f} gasta até {k * custo_da_web(f)} pesquisas" for f, k in fases.items() if k)
             self.texto_web.setText(f"{n} materiais podem avançar: {gasta} do limite do mês.")
-        for b, f, nome in ((self.b_web, 2, PESQUISAR_NA_MESMA), (self.b_fase3, 3, PROCURAR_NOS_EXTRA)):
+        for b, f, nome in ((self.b_web, FASE_MRO, PESQUISAR_NA_MESMA), (self.b_sem_mro, FASE_SEM_MRO, PROCURAR_NOS_EXTRA)):
             b.setText(f" {nome}" + (f" ({fases[f]})" if n > 1 else ""))
             b.setVisible(bool(fases[f]))
         self.barra_web.setVisible(bool(n))
@@ -656,8 +675,8 @@ class ProjectView(QWidget):
         pendentes = self._pendentes_da_fase(fase)
         if not pendentes:
             return
-        if fase == 3:  # quem saltou a fase 2 ainda a pode fazer
-            self._pendentes_web = [(p, q, {**w, "fez_3": True}) for p, q, w in self._pendentes_da_fase(2)]
+        if fase == FASE_SEM_MRO:  # quem saltou a fase 1 ainda a pode fazer
+            self._pendentes_web = [(p, q, {**w, "fez_sem_mro": True}) for p, q, w in self._pendentes_da_fase(FASE_MRO)]
         else:
             self._pendentes_web = [x for x in self._pendentes_web if x[2].get("so_fase")]
         self._atualizar_barra_web()
@@ -672,7 +691,7 @@ class ProjectView(QWidget):
                     wk.progress.emit(f"[{i}/{len(pendentes)}] Fase {fase}: {pedido}")
                     try:
                         r = s.procurar_na_web(pedido, qtd, ja[pedido], fase)
-                        if w.get("fez_3"):  # já se fez: não se volta a propor
+                        if w.get("fez_sem_mro"):  # já se fez: não se volta a propor
                             r.web.pop("botao", None)
                     except Exception as e:  # um material com erro não pára os outros
                         log.error("pesquisa na Web interrompida", exc_info=True)

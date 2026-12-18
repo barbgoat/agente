@@ -28,7 +28,7 @@ motor_termos = 4              # termos de pesquisa que o motor propõe (6.5)
 toda_a_web_pesquisas = 1      # pesquisas por clique em "Procurar em toda a web" (6.7)
 # 7. Exa
 exa_pesquisas = 3             # pesquisas por pedido, contando as em inglês (7.2)
-exa_pesquisas_extra = 1       # pesquisas a mais, na fase 3, nos sites extra (7.2)
+exa_pesquisas_extra = 1       # pesquisas a mais, na fase 2 (sem MRO), nos sites extra (7.2)
 exa_paginas = 5               # páginas abertas por pesquisa (7.2)
 exa_variantes = 2             # variantes de uma série abertas (7.2, 7.5)
 exa_tempo_s = 20              # tempo total da Exa por pedido (7.2)
@@ -128,8 +128,8 @@ campos = ["estado", "condicao", "condition"]
 [ordem]
 fornecedores_habituais = ["loja.sonepar.pt"]
 
-# 7.1 e 7.2 Pesquisa na Web (Exa). "lojas" é a lista obrigatória (os fornecedores), da fase 2. Os sites
-# extra, da fase 3, estão nas Definições (config.json > exa > extras). Para juntar uma loja, basta escrevê-la aqui e
+# 7.1 e 7.2 Pesquisa na Web (Exa). "lojas" é a lista obrigatória (os fornecedores), da fase 1 (MRO). Os sites
+# extra, da fase 2 (sem MRO), estão nas Definições (config.json > exa > extras). Para juntar uma loja, basta escrevê-la aqui e
 # voltar a abrir a app; para a tirar, apague-a também em config.json > exa > sites. Os sites da lista (config.json) que são lojas pesquisam-se por fim; os outros são de
 # fabricantes. "marcas": a marca (a primeira palavra do nome, em minúsculas e sem acentos) e o site dela. Uma marca
 # cujo site está na lista pesquisa-se primeiro só nesse site.

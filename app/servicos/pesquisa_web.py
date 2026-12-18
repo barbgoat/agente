@@ -1,13 +1,14 @@
-"""Pesquisa aberta na Web (Exa), depois das lojas: descobre páginas de fabricantes e lê nelas a referência.
+"""Pesquisa aberta na Web (Exa), antes do motor de busca: descobre páginas de fabricantes e lê nelas a referência.
 
 - No máximo exa_pesquisas por pedido, contando as em inglês (7.2): a) se o pedido diz a marca e ela tem site na lista,
-  só esse site; b) os sites dos fabricantes; c) as lojas obrigatórias. Isto é a fase 2; a 3,
-  d) os sites extra, é uma pesquisa a mais, só se a 2 não deu nada que sirva, ou com o botão (6.8). Uma pesquisa só poupa a seguinte se tiver dado
+  só esse site; b) os sites dos fabricantes; c) as lojas obrigatórias. Isto é a fase 1 (MRO); a 2 (sem MRO),
+  d) os sites extra, é uma pesquisa a mais, só se a 1 não deu nada que sirva, ou com o botão (6.8). Uma pesquisa só poupa a seguinte se tiver dado
   uma linha comparada: Igual, Falta confirmar com o código ou Muito parecido (7.10).
 - A Exa só dá os links: as páginas lê-as a app, com o leitor de sempre (só os sites da lista, com o robots.txt), no
   máximo exa_paginas por pesquisa e exa_tempo_s por pedido. Pára na primeira página que dê uma referência Igual.
-- A referência tem de estar escrita na página. Uma página de série, um PDF ou uma página que não se leu ficam no máximo
-  Falta confirmar ("opcao": True), só com o link (a referência fica vazia: não se pode guardar).
+- A referência tem de estar escrita na página. Uma página de série ou uma página que não se leu ficam no máximo
+  Falta confirmar ("opcao": True), só com o link (a referência fica vazia: não se pode guardar), e só se o título não
+  disser outro material (7.6). Um PDF (catálogo, folheto, ficha) não é um produto: não aparece nem gasta uma página.
 - Pesquisas iguais não se pagam outra vez durante 7 dias; contam-se as do mês e, no limite, não se chama.
 - Sem chave, sem créditos, sem rede ou mais de exa_espera_s: um aviso, e a pesquisa continua sem a Exa.
 Quando se chama (e o pedido vago) decide-se em pesquisa.py, com as regras de dominio/descoberta_web.py e essenciais.py.
@@ -22,17 +23,18 @@ from typing import Callable
 
 from ..dominio import parametros
 
-from ..dominio.descoberta_web import (CATEGORIA, algo_serve, alternar_sites, CODIGO_NO_TITULO, LISTA, PDF, SERIE, SERIE_ESCOLHA,
-                                      VARIANTE_NAO_LIDA, PassoDaExa, chave_da_pesquisa, nome_da_fase, escolher_variantes,
-                                      codigo_no_titulo, contador_texto, em_ingles, linha_comparada,
-                                      ordenar_links, passos_da_exa, sem_lingua)
+from ..dominio.descoberta_web import (CATEGORIA, algo_serve, alternar_sites, CODIGO_NO_TITULO, DOCUMENTO_PDF, LISTA, PDF, SERIE, SERIE_ESCOLHA,
+                                      VARIANTE_NAO_LIDA, FASE_MRO, FASE_SEM_MRO, PassoDaExa, chave_da_pesquisa, nome_da_fase, escolher_variantes,
+                                      codigo_no_titulo, contador_texto, e_pdf, em_ingles, linha_comparada,
+                                      medidas_por_confirmar, opcao_que_nao_se_mostra, ordenar_links, passos_da_exa,
+                                      perto_do_codigo, resumo_das_medidas, sem_lingua)
 from ..dominio.caracteristicas import outra_versao
 from ..dominio.dominios_web import host_of, matching_domain, url_allowed
-from ..dominio.modelos import FALTA_CONFIRMAR, IGUAL, LinkWeb, PaginaFabricante, Site
+from ..dominio.modelos import FALTA_CONFIRMAR, IGUAL, MRO, SEM_MRO, LinkWeb, PaginaFabricante, Site
 from ..dominio.portas import Definicoes, ErroDescoberta, Ligacoes
-from ..dominio.caracteristicas import diz_a_versao, forte_primeiro, produto_do_para, serve_para_o_modelo
+from ..dominio.caracteristicas import diz_a_versao, forte_primeiro, produto_do_para, serve_para_o_modelo, tem_o_tipo
 from ..dominio.regras import candidate, rank_candidates
-from ..dominio.texto import as_written, norm_ref, relevance
+from ..dominio.texto import as_written, codigo_no_pedido, norm_ref, relevance
 
 PAIS = "PT"
 TEMPO_PAGINA_S = 8.0        # espera máxima por uma página
@@ -79,8 +81,8 @@ class ResultadoWeb:
     processo: list[str] = field(default_factory=list)   # o que se fez, para "Como se chegou a este resultado"
     pesquisas: int = 0                                   # pesquisas feitas à Exa (que contam para o limite)
     contador: str = ""                                   # "Exa: X de 1000 este mês, neste computador."
-    fase: int = 2                                        # a última fase que se fez (6.8)
-    faltam_extras: bool = False                          # a fase 3 não se fez, porque a 2 chegou: fica o botão
+    fase: int = FASE_MRO                                 # a última fase que se fez (6.8)
+    faltam_extras: bool = False                          # a fase 2 (sem MRO) não se fez, porque a 1 chegou: fica o botão
     escondidas: int = 0                                  # páginas de outro modelo ou tipo (não se mostram)
 
 
@@ -100,7 +102,7 @@ class PesquisaWeb:
 
     @property
     def sites(self) -> list[str]:
-        """Todos os que se podem ler: os predefinidos (fase 2) e os extra (fase 3)."""
+        """Todos os que se podem ler: os predefinidos (fase 1, MRO) e os extra (fase 2, sem MRO)."""
         return [*self.opcoes.sites, *self.extras] if self.opcoes is not None else []
 
     @property
@@ -136,7 +138,7 @@ class PesquisaWeb:
                  rejeitadas: set[str] | frozenset = frozenset(), max_alt: int = 3,
                  fase: int | None = None) -> ResultadoWeb:
         """ja: referências (normalizadas) que já estão nos resultados das lojas. rejeitadas: as deste projeto.
-        fase: só essa (os botões "Avançar Fase 2" e "Avançar Fase 3"); sem ela, a 2 e, se não chegar, a 3."""
+        fase: só essa (os botões "Procurar em MRO" e "Procurar sem MRO"); sem ela, a 1 e, se não chegar, a 2."""
         out = ResultadoWeb()
         inicio = time.monotonic()
         ex = ThreadPoolExecutor(4)
@@ -162,7 +164,7 @@ class PesquisaWeb:
         feitas = 0
         anterior: list[dict] = []  # os candidatos da pesquisa anterior
         passos = [p for p in passos_da_exa(forte, self.opcoes.sites, en, self.extras) if fase in (None, p.fase)]
-        ha_extras = any(p.fase == 3 for p in passos)
+        ha_extras = any(p.fase == FASE_SEM_MRO for p in passos)
         for i, passo in enumerate(passos):
             if i:  # 7.10: só se poupa a seguinte se a anterior deu uma linha comparada
                 boa = self._comparada(anterior, pedido, rejeitadas)
@@ -194,13 +196,13 @@ class PesquisaWeb:
             if parar:
                 break
         out.linhas = rank_candidates(cands, pedido, max_alt, rejeitadas, PREFIXO) if cands else []
-        if fase == 2 and self.extras and not any(r["confianca"] == IGUAL for r in out.linhas):
+        if fase == FASE_MRO and self.extras and not any(r["confianca"] == IGUAL for r in out.linhas):
             out.faltam_extras = True
         # 5.7: primeiro as que dizem a versão pedida ("Pi 5"); depois, uma de cada site à vez
         out.opcoes = [r for diz in (True, False) for r in alternar_sites(
             [x for x in out.opcoes if diz_a_versao(pedido, x.get("descricao") or "") is diz])]
         for r in (*out.linhas, *out.opcoes):  # 6.8: a secção da tabela
-            r["fase"] = 3 if (r.get("fornecedor") or "").removeprefix("Exa · ") in self.extras else 2
+            r["seccao"] = SEM_MRO if (r.get("fornecedor") or "").removeprefix("Exa · ") in self.extras else MRO
         if nao_lidas:
             quais = "; ".join(f"{s}: {m}" for s, m in nao_lidas[:3]) + ("; ..." if len(nao_lidas) > 3 else "")
             out.avisos.append(f"Exa: {len(nao_lidas)} página(s) não se leram. {quais[0].upper() + quais[1:]}. Ficam na "
@@ -225,6 +227,9 @@ class PesquisaWeb:
             if chave in vistos:
                 continue
             vistos.add(chave)
+            if e_pdf(link.url):  # 7.6: um catálogo, um folheto ou uma ficha não é um produto; não gasta uma página
+                out.processo.append(f"{link.url}: {DOCUMENTO_PDF}; não se mostra.")
+                continue
             if versao := outra_versao(pedido, link.titulo):  # 7.7: nem se abre, e não gasta uma das exa_paginas
                 out.processo.append(f"{link.url}: outro modelo pelo título ({versao}); não se mostra.")
                 out.escondidas += 1
@@ -374,6 +379,7 @@ class PesquisaWeb:
             return
         refs.add(n)
         out.opcoes.append({
+            "medidas": medidas_por_confirmar(pedido, f"{serie.nome} {cod}")[0],
             "pedido": pedido, "quantidade": quantidade, "referencia": cod, "marca": serie.marca,
             "fornecedor": f"Exa · {site}", "descricao": f"{serie.nome} {cod}"[:160], "preco": None, "data": None,
             "datasheet": None, "link": url, "confianca": FALTA_CONFIRMAR, "opcao": True, "origem": "exa", "verificado": False, "motor": None,
@@ -388,12 +394,36 @@ class PesquisaWeb:
                     nao_lidas: list) -> dict | None:
         """O candidato desta página (com a referência escrita nela), ou None; as páginas sem referência vão para as
         opções, só com o link."""
-        def opcao(descricao: str | None, duvida: str, porque: str) -> None:
+        def opcao(descricao: str | None, duvida: str, porque: str) -> bool:
+            medidas, contra = medidas_por_confirmar(pedido, descricao or "", perto_do_codigo(pag.texto, pag.codigo_loja))
+            # 4.1: o título do produto diz outra medida ("100 W" para "30 W"); numa série, escolhe-se o modelo
+            if contra and pag.tipo not in (SERIE, CATEGORIA, PDF, LISTA) and not codigo_no_pedido(pedido):
+                out.processo.append(f"{link.url}: não serve pelo título ({'; '.join(contra)}); não se mostra.")
+                out.escondidas += 1
+                return False
+            # 7.6: o título diz outro material, ou o tipo e nada do que o pedido pede ("CASQUILHO E14 P/ABAJUR")
+            titulos = [link.titulo, descricao or ""]
+            junto = " ".join(dict.fromkeys(t for t in titulos if t))
+            no_titulo = medidas if junto == (descricao or "") else medidas_por_confirmar(
+                pedido, junto, perto_do_codigo(pag.texto, pag.codigo_loja))[0]
+            if motivo := opcao_que_nao_se_mostra(pedido, titulos, no_titulo, site, pag.marca,
+                                                 pag.tipo == SERIE and bool(pag.marca)):
+                out.processo.append(f"{link.url}: {motivo}; não se mostra.")
+                out.escondidas += 1
+                return False
+            partes = [duvida, pag.codigo_loja and f"Código da loja: {pag.codigo_loja}, não é a referência do fabricante."]
+            # o que confere fica à frente; num código por verificar, o aviso vem primeiro
+            if not (pag.tipo == SERIE and pag.marca):  # na série de um fabricante, depende do modelo que se escolher
+                partes.insert(1 if duvida.startswith(CODIGO_NO_TITULO) else 0, resumo_das_medidas(medidas))
+            duvida = " ".join(x for x in partes if x)
             out.opcoes.append({
+                "medidas": medidas, "codigo_loja": pag.codigo_loja,
+                "sem_tipo": not tem_o_tipo(pedido, f"{descricao or ''} {perto_do_codigo(pag.texto, pag.codigo_loja)}"),
                 "pedido": pedido, "quantidade": quantidade, "referencia": "", "marca": pag.marca,
                 "fornecedor": f"Exa · {site}", "descricao": (descricao or "")[:160] or None, "preco": None, "data": None,
                 "datasheet": pag.datasheet, "link": link.url, "confianca": FALTA_CONFIRMAR, "opcao": True, "origem": "exa", "verificado": True,
                 "motor": None, "duvida": duvida, "porque": f"Falta confirmar: {porque}"})
+            return True
 
         nome = pag.nome or link.titulo
         if norm_ref(link.url) in rejeitadas:  # rejeitada pelo link (não tinha referência)
@@ -411,8 +441,7 @@ class PesquisaWeb:
                                 "mostra.")
             out.escondidas += 1
             return None
-        if pag.erro:
-            nao_lidas.append((site, pag.erro))
+        if pag.erro:  # o aviso das que não se leram (nao_lidas) só conta as que ficam na tabela
             out.processo.append(f"{link.url}: não se leu, {pag.erro}.")
             cod = codigo_no_titulo(link.titulo) or codigo_no_titulo(pag.nome or "")
             n = norm_ref(cod or "")
@@ -423,25 +452,25 @@ class PesquisaWeb:
                 out.processo.append(f"{link.url}: {cod} no título, já está nos resultados.")
                 return None
             if cod:  # o código fica à vista, mas não confirmado: guarda-se só depois de o confirmar (ver ui)
-                refs.add(n)
                 out.processo.append(f"{link.url}: {cod} no título da página (página não verificada).")
-                opcao(nome, f"{CODIGO_NO_TITULO} ({pag.erro}). Abra o link e confirme o código antes de o guardar.",
-                      f"o código {cod} está no título da página de {site}, encontrada pela Exa, que não se conseguiu "
-                      "ler: não foi confirmado no texto da página.")
-                out.opcoes[-1].update(referencia=cod, verificado=False)
+                if opcao(nome, f"{CODIGO_NO_TITULO} ({pag.erro}). Abra o link e confirme o código antes de o guardar.",
+                         f"o código {cod} está no título da página de {site}, encontrada pela Exa, que não se conseguiu "
+                         "ler: não foi confirmado no texto da página."):
+                    out.opcoes[-1].update(referencia=cod, verificado=False)
+                    refs.add(n)  # só a que se mostra: uma escondida não impede a mesma referência noutra página
+                    nao_lidas.append((site, pag.erro))
                 return None
-            opcao(nome, f"Não se leu a página: {pag.erro}. Não há referência confirmada; abra o link.",
-                  f"página de {site} encontrada pela Exa, que não se conseguiu ler.")
+            if opcao(nome, f"Não se leu a página: {pag.erro}. Não há referência confirmada; abra o link.",
+                     f"página de {site} encontrada pela Exa, que não se conseguiu ler."):
+                nao_lidas.append((site, pag.erro))
             return None
         if pag.tipo == LISTA:
             out.processo.append(f"{link.url}: página que compara ou lista vários produtos; não se lê como um produto.")
             opcao(nome, "Página com vários produtos (comparação ou lista): não é a de nenhum deles. Abra o link.",
                   f"página de {site} com vários produtos, encontrada pela Exa.")
             return None
-        if pag.tipo == PDF:
-            out.processo.append(f"{link.url}: documento PDF, não se abre na pesquisa.")
-            opcao(nome, "Documento em PDF (catálogo ou ficha técnica): não se abre na pesquisa. Abra o link.",
-                  f"documento de {site} encontrado pela Exa.")
+        if pag.tipo == PDF:  # 7.6: o endereço não o dizia, mas o site respondeu com um PDF
+            out.processo.append(f"{link.url}: {DOCUMENTO_PDF}; não se mostra.")
             return None
         if pag.tipo == SERIE:
             out.processo.append(f"{link.url}: página da série {pag.serie or pag.nome}.")

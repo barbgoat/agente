@@ -20,7 +20,7 @@ from . import parametros
 from .caracteristicas import comparar, Comparacao, estado_lido, MUDA, o_que_distingue, POR_CONFIRMAR, serve_para_o_modelo
 from .confirmacao import confirmar_descricao, confirmar_marca, confirmar_preco, sem_precos
 from .modelos import (FALTA_CONFIRMAR, IGUAL, MUITO_PARECIDO, NAO_ENCONTRADO, NAO_SERVE, nivel, ORDEM_CONFIANCAS,
-                      today)
+                      seccao_da_linha, today)
 from .texto import codigo_modelo, codigo_no_pedido, looks_like_code, norm_ref
 from .tipos import mesmo_material
 from .dominios_web import url_allowed
@@ -298,7 +298,7 @@ def ordenar(linhas: list[dict]) -> list[dict]:
             continue
         if r.get("este") or g == NAO_ENCONTRADO:
             continue
-        chave = (r.get("fase"), g)  # cada fase tem a sua secção na tabela (6.8)
+        chave = (seccao_da_linha(r), g)  # cada fase tem a sua secção na tabela (6.8)
         vistos[chave] = vistos.get(chave, 0) + 1
         if vistos[chave] > por_grupo:
             r["mais"] = True

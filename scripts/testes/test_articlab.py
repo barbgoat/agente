@@ -1,7 +1,9 @@
 """Todos os testes do ArticLab, num só ficheiro. Usam sites e motores simulados: não gastam créditos nem precisam de rede.
 
-Correr:  scripts\\correr_testes.bat            todos
-         scripts\\correr_testes.bat niveis     só uma área (o nome de cada teste começa por test_<área>__)
+Correr:  scripts\\correr_testes.bat rapida     nível 1: só as regras da pesquisa, a cada mudança
+         scripts\\correr_testes.bat pesquisa   nível 2: um grupo (regras, pesquisa, interface, dados) ou uma área
+         scripts\\correr_testes.bat            nível 3: todos, antes de cada commit
+         scripts\\correr_testes.bat falhados   só os que falharam da última vez
          .venv\\Scripts\\python scripts\\testes\\test_articlab.py   o mesmo, sem o .bat
 """
 # ruff: noqa: E402
@@ -59,8 +61,8 @@ from app.dominio.fichas import _linhas, aplicar_ficha, confirmar_na_ficha
 from app.dominio.confirmacao import comparar_preco, confirmar_descricao, confirmar_marca, confirmar_preco
 from app.dominio.dominios_web import domain_allowed, normalize_domain, url_allowed
 from app.dominio.medidas import pontuar, simplify_query, tokens
-from app.dominio.modelos import (A_CONFIRMAR, EntradaCatalogo, FALTA_CONFIRMAR, Ficha, IGUAL, MUITO_PARECIDO,
-                                 NAO_ENCONTRADO, NAO_SERVE, OPCAO, Site, today)
+from app.dominio.modelos import (A_CONFIRMAR, EntradaCatalogo, FALTA_CONFIRMAR, Ficha, IGUAL, MOTOR_DE_BUSCA, MRO,
+                                 MUITO_PARECIDO, NAO_ENCONTRADO, NAO_SERVE, OPCAO, SEM_MRO, seccao_da_linha, Site, today)
 from app.dominio.niveis import NIVEIS
 from app.dominio.portas import Image, LLMError, LLMResult, MetricaPesquisa, MotorLLM
 from app.dominio.regras import candidate, code_in_text, decidir, EXTRACTION_SCHEMA, postprocess, rank_candidates
@@ -2372,6 +2374,25 @@ def test_dependencias__cada_area_num_so_grupo():
     assert len(todas) == len(set(todas)), "uma área em dois grupos"
     no_ficheiro = set(re.findall(r"^def test_(\w+?)__", Path(__file__).read_text(encoding="utf-8"), re.M))
     assert no_ficheiro == set(todas), (no_ficheiro - set(todas), set(todas) - no_ficheiro)
+
+
+def test_dependencias__tres_niveis_de_bateria():
+    """Nível 1 (rapida) só com áreas que existem, sem janelas; nível 2 (cada grupo) com 400 testes no máximo;
+    nível 3 (tudo). "falhados" corre só o que falhou, com a memória do pytest fora da pasta do projeto."""
+    bat = (RAIZ / "scripts" / "correr_testes.bat").read_text(encoding="utf-8")
+    grupos = {g.lower(): areas.split() for g, areas in re.findall(r'set "G_(\w+)=([^"]*)"', bat)}
+    rapida = re.search(r'set "N_RAPIDA=([^"]*)"', bat).group(1).split()
+    todas = {a for areas in grupos.values() for a in areas}
+    assert rapida and set(rapida) <= todas, set(rapida) - todas
+    assert not {"ui", "janela", "tabela", "instancia_unica", "historico"} & set(rapida)  # as janelas não são rápidas
+    nomes = re.findall(r"^def test_(\w+?)__", Path(__file__).read_text(encoding="utf-8"), re.M)
+    por_area = {a: nomes.count(a) for a in set(nomes)}
+    for g, areas in grupos.items():
+        assert sum(por_area.get(a, 0) for a in areas) <= 400, f"o grupo {g} passou os 400 testes: dividi-lo"
+    assert sum(por_area.get(a, 0) for a in rapida) <= 200, "a bateria rápida deixou de ser rápida"
+    assert '"falhados"' in bat and "--lf" in bat and '"rapida"' in bat
+    ini = (RAIZ / "pytest.ini").read_text(encoding="utf-8")
+    assert "no:cacheprovider" not in ini and "cache_dir = $LOCALAPPDATA" in ini
 
 
 def test_dependencias__so_a_interface_usa_o_qt():
@@ -4736,12 +4757,15 @@ def test_questionario__do_tipo_ao_resumo_com_o_nome_de_cada_medida():
     espera = g.atual()
     assert isinstance(espera, AEspera) and espera.contexto["tipo"] == "Pneumático" and espera.contexto["ronda"] == 1
     g.receber(ler_questionario(PERGUNTAS_DO_MOTOR))
-    assert [p.chave for p in g.perguntas] == ["Diâmetro", "Curso"]  # a marca já se sabia
+    # o motor deu a marca como sabida, mas só se escolheu o tipo: pergunta-se, no fim, com o valor dele (regra 9.9)
+    assert [p.chave for p in g.perguntas] == ["Diâmetro", "Curso", "Marca"]
+    assert g.perguntas[-1].texto == "Marca: Festo? O pedido não o diz." and g.perguntas[-1].opcoes == ["Festo"]
     g.responder(["32 mm", "40 mm"])
     g.responder([])  # curso: não sei
+    g.responder(["Festo"])
     g.responder([], "3")
     r = g.atual()
-    assert r.pesquisas == ["cilindro pneumático Festo diâmetro 32 mm", "cilindro pneumático Festo diâmetro 40 mm"]
+    assert r.pesquisas == ["cilindro pneumático diâmetro 32 mm Festo", "cilindro pneumático diâmetro 40 mm Festo"]
     assert r.quantidade == 3
     assert caracteristicas(r.pesquisas[0]) == {"diâmetro": {(32.0, 32.0)}}  # a verificação sabe o que é o 32
     g.voltar()
@@ -6046,7 +6070,12 @@ FESTO_MODELO = pagina_fabricante(  # num endereço de artigo, um modelo com o cu
 FESTO_MN1H = pagina_fabricante(
     "Air solenoid valve MN1H-2-3/8-MS | Festo USA",
     "<h1>Air solenoid valve MN1H-2-3/8-MS</h1><p>Part number 161727. Solenoid valve 3/8, 230 V AC.</p>")
-SO_JS = "<html><head><title>Válvula | SMC</title></head><body><div id='app'></div></body></html>"
+# o título diz o material do pedido ("racor cotovelo 10mm"): uma "Válvula" seria outro material e não apareceria (7.6)
+SO_JS = "<html><head><title>Racor em L | SMC</title></head><body><div id='app'></div></body></html>"
+FESTO_NIPLE = pagina_fabricante(  # o casquilho duplo 3/4 da Festo, com o nome em inglês na página portuguesa
+    "Double nipple E-3/4-3/4-MS | Festo PT",
+    "<h1>Double nipple E-3/4-3/4-MS</h1><p>Número de peça 15629. Niple duplo com rosca G3/4 nos dois lados, em "
+    "latão.</p>")
 
 
 def _variante(artigo: str, codigo: str) -> str:
@@ -6081,7 +6110,7 @@ def fake_fabricantes(log: list | None = None, atraso: float = 0.0) -> httpx.Mock
     paginas = {
         "/pt/pt/a/153059": FESTO_QSL, "/es/es/a/153059": FESTO_QSL,
         "/pt/pt/p/cilindro-padronizado-id_DSBC": FESTO_DSBC,
-        "/pt/pt/a/1463254": FESTO_MODELO, "/us/en/a/161727": FESTO_MN1H,
+        "/pt/pt/a/1463254": FESTO_MODELO, "/us/en/a/161727": FESTO_MN1H, "/pt/pt/a/15629": FESTO_NIPLE,
         "/pt-pt/produtos/valvula-js": SO_JS,
         "/produto/fa-2405": FONTE_F3, "/produto/fantasma": FANTASMA,
         "/pt/pt/p/valvula-solenoide-metrica-id_MS_MN1H": SERIE_MN1H, "/pt/pt/a/161727": ARTIGO_MN1H_38,
@@ -6211,7 +6240,7 @@ def test_exa__com_resposta_das_lojas_nao_se_gasta_nenhuma(store, project, chave_
     res = ItemResult("racor cotovelo 10mm", None, resultados=[linha("racor cotovelo 10mm", nivel)])
     s._na_web(res)
     assert pedidos == [] and res.web.get("botao") == botao and len(res.resultados) == 1
-    if botao:  # "Avançar Fase 2": só com o clique, e conta para o limite
+    if botao:  # "Procurar em MRO": só com o clique, e conta para o limite
         assert res.web["mensagem"] == mensagem_a_confirmar() and "gasta até 3 pesquisas" in res.web["mensagem"]
         r = s.procurar_na_web(res.pedido, None, {norm_ref("PUN-12X2-BL")})
         assert len(pedidos) == 1 and r.resultados[0]["referencia"] == "QSL-10H"
@@ -6236,7 +6265,7 @@ def test_exa__pedido_vago_diz_o_que_falta_e_nao_gasta(store, project, chave_exa)
     assert pedidos == [] and res.resultados[0]["confianca"] == NAO_ENCONTRADO
     assert res.web == {"botao": PESQUISAR_NA_MESMA, "mensagem": "Pesquisa na Web não feita: falta indicar a forma (reto, "
                        "cotovelo, T). Convém indicar a rosca (ex.: G1/4). Não se gastou nenhuma pesquisa."}
-    r = s.procurar_na_web("racor 12mm")  # "Avançar Fase 2"
+    r = s.procurar_na_web("racor 12mm")  # "Procurar em MRO"
     assert len(pedidos) == 1 and r.resultados
 
 
@@ -6372,15 +6401,19 @@ def test_exa__pagina_que_nao_se_le_fica_so_com_o_link(store, project, chave_exa,
     assert "/privado/" not in " ".join(log)  # o robots.txt não deixa: nem se pede
 
 
-def test_exa__pdf_mostra_se_so_o_link_e_nao_se_descarrega(store, project, chave_exa):
+def test_exa__pdf_nao_aparece_nem_se_descarrega(store, project, chave_exa):
+    """Um PDF (catálogo, folheto, ficha técnica) não é a página de um produto: não aparece na tabela, não se pede e não
+    gasta uma das exa_paginas; fica no Porquê? (regras 7.6, 7.2). Antes aparecia só com o link."""
+    from app.dominio.descoberta_web import DOCUMENTO_PDF
     log = []
     pdf = "https://www.festo.com/media/catalogo.pdf"
-    s = com_exa(store, project, [[pdf], []], log=log)
+    paginas = [f"https://fabricante3.com/produto/p{i}" for i in range(1, 7)]
+    s = com_exa(store, project, [[pdf, *paginas], []], log=log)
     res = sem_resposta("racor cotovelo 10mm")
     s._na_web(res)
-    [r] = res.resultados
-    assert (r["confianca"], r["referencia"], r["link"]) == (FALTA_CONFIRMAR, "", pdf) and "PDF" in r["duvida"]
-    assert pdf not in log
+    assert pdf not in log and pdf not in [r["link"] for r in res.resultados]
+    assert log == paginas[:5] and len(res.resultados) == 5  # as 5 páginas abertas são todas de produtos
+    assert any(x.startswith(pdf) and DOCUMENTO_PDF in x for x in res.processo["exa"])
 
 
 def test_exa__codigo_no_titulo_que_nao_esta_no_texto_nao_conta(store, project, chave_exa):
@@ -6690,7 +6723,7 @@ def test_exa__botoes_na_janela(win, store, chave_exa, tmp_path, monkeypatch):
         res = sem_resposta(pedido)
         res.web = {"botao": PESQUISAR_NA_MESMA, "mensagem": f"{pedido}: falta indicar a forma."}
         v._show_item([res])
-    assert not v.barra_web.isHidden() and v.b_web.text().strip() == "Avançar Fase 2 (2)" and v.b_fase3.isHidden()
+    assert not v.barra_web.isHidden() and v.b_web.text().strip() == "Procurar em MRO (2)" and v.b_sem_mro.isHidden()
     assert "2 materiais" in v.texto_web.text() and "até 6 pesquisas" in v.texto_web.text()
     v.clear_results()
     assert v.barra_web.isHidden()
@@ -7772,7 +7805,7 @@ def test_exa__serie_rosca_escrita_no_codigo():
 
 
 def test_exa__serie_abre_a_variante_e_confirma_na_pagina_do_artigo(store, project, chave_exa, tmp_path):
-    """Avançar Fase 2: a página da série lista as variantes; abre-se só a do código com "3/8" e "MS", e é a página
+    """Procurar em MRO: a página da série lista as variantes; abre-se só a do código com "3/8" e "MS", e é a página
     do artigo que confirma (Igual, regra 4.4). Não se pede nenhuma pesquisa a mais à Exa."""
     log, pedidos = [], []
     s = com_exa(store, project, [[URL_MN1H]], pedidos, log=log, tmp=tmp_path)
@@ -8598,11 +8631,13 @@ def _resultado(pedido: str, produto: str, codigo: str | None = None, ref: str | 
     ("Disjuntor 16A 6kA", "Disjuntor 1P 16A 10kA curva C", {}, IGUAL, "10 kA, pediu 6 kA."),
     ("Disjuntor 16A 6kA", "Disjuntor 1P 25A 6kA curva C", {}, NAO_SERVE, "25 A em vez de 16 A"),
     ("Eletroválvula G3/8", "Eletroválvula 2/2 vias 3/8 NPT", {}, NAO_SERVE, "3/8 NPT em vez de G3/8"),
+    ("Casquilho duplo 3/4", "Double nipple E-3/4-3/4-MS", {}, IGUAL, ""),
+    ("Casquilho duplo 3/4", "Double check valve 3/4", {}, FALTA_CONFIRMAR, "Falta confirmar: se é casquilho."),
 ])
 def test_resultado__exemplos_obrigatorios(pedido, produto, kw, resultado, texto):
-    """Os exemplos da secção 11 do REGRAS.md (regras 4.1 a 4.4, 4.10, 3.2, 3.10)."""
+    """Os exemplos da secção 11 do REGRAS.md (regras 4.1 a 4.4, 4.10, 3.2, 3.10, 3.18)."""
     d = _resultado(pedido, produto, **kw)
-    assert d["confianca"] == resultado and texto in d["duvida"], d
+    assert d["confianca"] == resultado and texto in (d["duvida"] or ""), d  # um Igual sem nada a dizer não tem dúvida
 
 
 def test_resultado__codigo_diferente_numa_letra_fica_falta_confirmar():
@@ -9466,8 +9501,8 @@ def test_exa__lojas_extra_sao_uma_pesquisa_a_mais_e_uma_medida_errada_nao_as_pou
     assert [r["fornecedor"] for r in alternar_sites(linhas)] == ["a", "b", "a", "a"]
 
 
-def test_exa__fase_3_com_o_botao(store, project, chave_exa, tmp_path):
-    """A fase 2 chegou sem dar Igual: fica o botão "Avançar Fase 3", que faz só a fase 3, e o resumo diz a fase
+def test_exa__fase_sem_mro_com_o_botao(store, project, chave_exa, tmp_path):
+    """A fase 1 (MRO) chegou sem dar Igual: fica o botão "Procurar sem MRO", que faz só a fase 2, e o resumo diz a fase
     (regra 6.8)."""
     from app.dominio.descoberta_web import PROCURAR_NOS_EXTRA
     pedidos = []
@@ -9484,13 +9519,13 @@ def test_exa__fase_3_com_o_botao(store, project, chave_exa, tmp_path):
     s.cfg.exa.sites, s.cfg.exa.extras = ["es.rs-online.com"], ["mauser.pt"]
     pedido = "fonte alimentação Raspberry pi"
     res = s.procurar_na_web(pedido)
-    assert pedidos == [["es.rs-online.com"]] and res.web["fase"] == 2
-    assert res.web["botao"] == PROCURAR_NOS_EXTRA and "mauser.pt" in res.web["mensagem"] and res.web["so_fase"] == 3
-    assert "Fase 2 de 3: Exa, sites predefinidos" in ProjectView._summary(None, res)
+    assert pedidos == [["es.rs-online.com"]] and res.web["fase"] == 1
+    assert res.web["botao"] == PROCURAR_NOS_EXTRA and "mauser.pt" in res.web["mensagem"] and res.web["so_fase"] == 2
+    assert "Fase 1 de 3: MRO" in ProjectView._summary(None, res)
     res = s.procurar_na_web(pedido, None, {"SC0748"}, res.web["so_fase"])
     assert pedidos[1:] == [["mauser.pt"]] and [r["referencia"] for r in res.resultados] == ["SC1152"]
-    assert res.web["fase"] == 3 and "botao" not in res.web
-    assert "Fase 3 de 3: fora de MRO's, sites extra." in res.processo["exa"]
+    assert res.web["fase"] == 2 and "botao" not in res.web
+    assert "Fase 2 de 3: sem MRO." in res.processo["exa"]
     s.cfg.exa.extras = []  # sem sites extra, não há botão
     assert "botao" not in s.procurar_na_web(pedido).web
 
@@ -9500,23 +9535,23 @@ def test_tabela__uma_seccao_por_fase(qapp):
     se escolhem (regra 6.8)."""
     t = ResultsTable(fases=True)
 
-    def linha_de(ref, fase):
-        return {**linha("fonte", FALTA_CONFIRMAR, ref), "fase": fase}
+    def linha_de(ref, seccao):
+        return {**linha("fonte", FALTA_CONFIRMAR, ref), "seccao": seccao}
 
     def a_vista():
         v = t.table.verticalHeader()
         ordem = [v.logicalIndex(k) for k in range(t.table.rowCount())]
         return [t.rows[i]["referencia"] if i < len(t.rows) else t.table.item(i, 0).text().split("  ")[-1] for i in ordem]
-    t.add_results([linha_de("M-1", 3), linha_de("R-1", 2)])
-    t.add_results([linha_de("S-1", 1), linha_de("R-2", 2)])
-    titulos = ["Motor de busca", "Exa, sites predefinidos", "Fora de MRO's"]
-    assert a_vista() == [titulos[0], "S-1", titulos[1], "R-1", "R-2", titulos[2], "M-1"]
+    t.add_results([linha_de("M-1", SEM_MRO), linha_de("R-1", MRO)])
+    t.add_results([linha_de("S-1", MOTOR_DE_BUSCA), linha_de("R-2", MRO)])
+    titulos = ["MRO", "Sem MRO", "Motor de busca"]  # a_vista() fica só com o nome, sem o "Fase N  ·  "
+    assert a_vista() == [titulos[0], "R-1", "R-2", titulos[1], "M-1", titulos[2], "S-1"]
     t.table.item(1, 0).setCheckState(Qt.Checked)
     t.table.selectRow(1)
     assert [r["referencia"] for r in t.checked()] == ["R-1"] == [r["referencia"] for r in t.selected()]
     t._open_cell(len(t.rows), 1)  # duplo clique num título: nada
     t.remover([t.rows[0]])
-    assert a_vista() == [titulos[0], "S-1", titulos[1], "R-1", "R-2", titulos[2]]
+    assert a_vista() == [titulos[0], "R-1", "R-2", titulos[1], titulos[2], "S-1"]
     t.clear()
     assert t.table.rowCount() == 0
 
@@ -9533,8 +9568,9 @@ def test_tabela__fase_sem_resultados_fica_vazia(qapp):
 
 def test_resultado__mais_n_conta_por_fase():
     """As 5 linhas à vista contam-se em cada fase: uma fase cheia não esconde a seguinte (regras 5.6, 6.8)."""
-    linhas = [{**linha("x", FALTA_CONFIRMAR, f"R-{f}{i}"), "fase": f} for f in (2, 3) for i in range(6)]
-    assert [r["referencia"] for r in ordenar(linhas) if r.get("mais")] == ["R-25", "R-35"]
+    linhas = [{**linha("x", FALTA_CONFIRMAR, f"R-{f}{i}"), "seccao": s} for f, s in ((1, MRO), (2, SEM_MRO))
+              for i in range(6)]
+    assert [r["referencia"] for r in ordenar(linhas) if r.get("mais")] == ["R-15", "R-25"]
 
 
 def test_exa__o_modelo_a_que_se_destina_nao_e_vago():
@@ -9547,8 +9583,8 @@ def test_exa__o_modelo_a_que_se_destina_nao_e_vago():
 
 
 def test_exa__botoes_de_avancar_fase_na_janela(win, store, chave_exa, tmp_path, monkeypatch):
-    """Um pedido à espera tem os dois botões, "Avançar Fase 2" e "Avançar Fase 3"; cada um faz só a sua fase, e o que já
-    se fez não se volta a propor (regra 6.8)."""
+    """Um pedido à espera tem os dois botões, "Procurar em MRO" e "Procurar sem MRO"; cada um faz só a sua fase, e o
+    que já se fez não se volta a propor (regra 6.8)."""
     v = win.vista()
     v.cfg.exa.ativo, v.cfg.exa.sites, v.cfg.exa.extras = True, ["es.rs-online.com"], ["mauser.pt"]
     pedidos = []
@@ -9574,21 +9610,21 @@ def test_exa__botoes_de_avancar_fase_na_janela(win, store, chave_exa, tmp_path, 
         v._show_item([res])
 
     def botoes():
-        return [b.text().strip() for b in (v.b_web, v.b_fase3) if not b.isHidden()] if not v.barra_web.isHidden() else []
+        return [b.text().strip() for b in (v.b_web, v.b_sem_mro) if not b.isHidden()] if not v.barra_web.isHidden() else []
 
     a_espera("fonte Raspberry pi")
-    assert botoes() == ["Avançar Fase 2", "Avançar Fase 3"]
+    assert botoes() == ["Procurar em MRO", "Procurar sem MRO"]
     v.b_web.click()
     wait(v)
-    assert pedidos == [["es.rs-online.com"]] and botoes() == ["Avançar Fase 3"]
-    v.b_fase3.click()
+    assert pedidos == [["es.rs-online.com"]] and botoes() == ["Procurar sem MRO"]
+    v.b_sem_mro.click()
     wait(v)
     assert pedidos[1:] == [["mauser.pt"]] and botoes() == []
-    assert sorted((r["fase"], r["referencia"]) for r in v.t_main.rows) == [(2, "SC0748"), (3, "SC1152")]
-    a_espera("fonte alimentação Raspberry pi")  # saltar logo para a fase 3: a 2 continua disponível
-    v.b_fase3.click()
+    assert sorted((r["seccao"], r["referencia"]) for r in v.t_main.rows) == [(MRO, "SC0748"), (SEM_MRO, "SC1152")]
+    a_espera("fonte alimentação Raspberry pi")  # saltar logo para a fase 2 (sem MRO): a 1 continua disponível
+    v.b_sem_mro.click()
     wait(v)
-    assert pedidos == [["mauser.pt"]] and botoes() == ["Avançar Fase 2"]
+    assert pedidos == [["mauser.pt"]] and botoes() == ["Procurar em MRO"]
     v.b_web.click()
     wait(v)
     assert pedidos[1:] == [["es.rs-online.com"]] and botoes() == []
@@ -9686,6 +9722,540 @@ def test_exa__medida_com_seta_nao_e_um_codigo():
 def test_exa__fonte_alimentacao_em_ingles_sem_o_de():
     """"fonte alimentação" e "fonte", sem "de", também se traduzem inteiras (regra 7.2)."""
     assert em_ingles("fonte alimentação 24V") == "power supply 24v" == em_ingles("fonte 24V")
+
+
+# ====================================================================================================================
+# Páginas da Web sem referência ou que não se leram: o código da loja e as características (1.7, 5.7, 7.2, 7.3, 7.6)
+# ====================================================================================================================
+PEDIDO_PROJETOR = "projetor LED 30W · 6000K IP65 com tripé"
+BLOFER = ("led projector tripod 30W LED Tripod Projector - 3600 LUMENS 42.34 Tax included 3600 Lumens. 6000K white light. "
+          "Water and dust resistance level: IP65 grade. Includes an extendable tripod with rubber feet. Height: 165cm "
+          "Product Details Reference ELETR0384 Comments (0) No customer reviews for the moment.")
+
+
+@pytest.mark.parametrize("texto, url, codigo", [
+    (BLOFER, "https://loja.pt/3375-tripod-projector.html", "ELETR0384"),
+    ("Referência AB54168 Quantidade. Minos Referência: AB54168 225,00", "https://loja.pt/minos-ab54168", "AB54168"),
+    ("Ref. AB11111 e relacionados Ref. AB22222", "https://loja.pt/minos-ab22222", "AB22222"),  # o do endereço
+    ("Ref. AB11111 e relacionados Ref. AB22222", "https://loja.pt/lista", None),  # não se sabe qual é
+    ("Selecione a referência para ver a documentação", "https://loja.pt/x", None),
+    ("Referência do fabricante: XS112B3PAL2", "https://loja.pt/x", None)])  # esse não é da loja
+def test_exa__codigo_da_loja_com_rotulo(texto, url, codigo):
+    """O código com um rótulo que não diz de quem é fica como código da loja (regras 1.7, 7.3)."""
+    from app.dominio.descoberta_web import codigo_da_loja
+    assert codigo_da_loja(texto, url) == codigo
+
+
+def test_exa__referencia_com_o_rotulo_do_fabricante():
+    """"MPN" ou "Ref. fabricante" no texto é a referência, só se a página tiver uma (regra 7.3)."""
+    from app.extracao.referencias import ref_com_rotulo
+    assert ref_com_rotulo("Sensor M12. Ref. fabricante: XS112B3PAL2 em stock") == "XS112B3PAL2"
+    assert ref_com_rotulo("MPN: XS112B3PAL2 ... MPN: XS612B1PBM12") is None
+    assert ref_com_rotulo(BLOFER) is None  # é da loja
+
+
+def test_exa__caracteristicas_de_uma_pagina_sem_referencia():
+    """Confirma-se pelo título e, no que ele não diz, pelo texto à volta do código da loja; o texto nunca exclui
+    (regra 7.6)."""
+    from app.dominio.descoberta_web import medidas_por_confirmar, perto_do_codigo, resumo_das_medidas
+    m, contra = medidas_por_confirmar(PEDIDO_PROJETOR, "cheap led projector tripod", perto_do_codigo(BLOFER, "ELETR0384"))
+    assert not contra and {x[3] for x in m} == {CONFERE} and "30 W" in resumo_das_medidas(m)
+    m, contra = medidas_por_confirmar("projetor LED 30W IP65", "Projetor LED 30 W", "Índice de proteção IP44")
+    assert not contra and [x[3] for x in m if x[0] == "proteção"] == [POR_CONFIRMAR]
+    assert medidas_por_confirmar("projetor LED 30W", "Projetor LED 100 W")[1]
+    assert resumo_das_medidas(medidas_por_confirmar("projetor LED 30W", "Deixe ser LED")[0]) == ""
+
+
+def test_exa__linhas_por_ler_mostram_as_caracteristicas(store, project, chave_exa, tmp_path):
+    """O que aconteceu: as linhas "n/d" não diziam nada do pedido, e páginas de outro material ficavam à frente. Agora a
+    dúvida diz o que confere, e não aparecem nem o título com outra medida nem o de outro material: ficam no Porquê?
+    (regras 4.1, 5.7, 7.6)."""
+    base = "https://www.smc.eu/privado/"  # o robots.txt não deixa ler
+    s = com_exa_titulos(store, project, [
+        (f"{base}a", "Iluminação industrial e comandos"), (f"{base}b", "Projector LED 100 W IP65"),
+        (f"{base}c", "Projector LED 30 W 6000K IP65 preto")], tmp=tmp_path)
+    res = s.procurar_na_web(PEDIDO_PROJETOR)
+    assert [r["link"] for r in res.resultados] == [f"{base}c"]
+    certo = res.resultados[0]["duvida"]
+    assert "Confere: " in certo and "30 W" in certo and "Por confirmar: tripé." in certo
+    assert any("não serve pelo título" in x for x in res.processo["exa"])
+    assert any(x.startswith(f"{base}a") and "é outro material" in x for x in res.processo["exa"])
+
+
+def test_exa__lojas_alternam_antes_da_lingua():
+    """Cinco páginas em português de uma loja não deixam outra loja de fora; um título com outra medida abre-se no fim
+    (regra 7.2)."""
+    links = [LinkWeb(f"https://www.manutan.pt/pt/map/p{i}", "Projetor LED") for i in range(5)] + [
+        LinkWeb("https://pt.rs-online.com/web/p/1", "Foco 100 W"), LinkWeb("https://pt.rs-online.com/web/p/2", "Foco 30 W")]
+    ordem = [x.url.rsplit("/", 1)[-1] for x in ordenar_links(links, "projetor LED 30W")]
+    assert ordem[:2] == ["p0", "2"] and ordem[-1] == "1"
+
+
+def test_exa__projetor_noutras_linguas():
+    """"Projector", "Foco" e "Floodlight" são um projetor (regras 2.15, 7.2)."""
+    from app.dominio.caracteristicas import tem_o_tipo
+    for nome in ("Projector LED 30W", "Projetores LED", "Foco LED 30 W", "LED Floodlight slim"):
+        assert tem_o_tipo("projetor LED 30W", nome), nome
+    assert not tem_o_tipo("projetor LED 30W", "Electric Actuators")
+    assert em_ingles("projetor LED com tripé") == "floodlight led with tripod"
+
+
+def test_tabela__codigo_da_loja_nao_passa_por_referencia(qapp):
+    """Sem referência, mostra-se "Loja: ..." e a linha continua sem referência para guardar (regra 1.7)."""
+    t = ResultsTable()
+    r = {**not_found("projetor"), "referencia": "", "confianca": FALTA_CONFIRMAR, "origem": "exa", "codigo_loja": "AB54168"}
+    t.add_results([r])
+    assert t.table.item(0, C_REFERENCIA).text() == "Loja: AB54168" and not can_validate(r)
+
+
+# ------------------------------------------------------------------ 6.8: fases MRO, sem MRO e, por fim, o motor de busca
+def _motor_de_busca_contado(s, monkeypatch, cands=()):
+    """O motor de busca (fase 3) a fingir: conta as vezes que se faz e dá estes candidatos."""
+    feitas = []
+
+    def procurar(*a, **k):
+        feitas.append(a[0])
+        return [dict(c) for c in cands], len(cands)
+    monkeypatch.setattr(s, "_procurar_sem_motor", procurar)
+    return feitas
+
+
+def test_fases__um_igual_da_exa_nao_vai_ao_motor_de_busca(store, project, chave_exa, monkeypatch):
+    """A Exa nos sites MRO é a fase 1; com um Igual, o motor de busca (fase 3) não se faz e o Porquê? diz isso
+    (regras 6.1, 6.8)."""
+    msgs, pedidos = [], []
+    s = com_exa(store, project, [[FESTO_PT]], pedidos)
+    s.progress = msgs.append
+    feitas = _motor_de_busca_contado(s, monkeypatch)
+    res = s.search_without_engine("racor cotovelo 10mm")
+    assert feitas == [] and len(pedidos) == 1
+    assert [(r["referencia"], r["confianca"], seccao_da_linha(r)) for r in res.resultados] == [("QSL-10H", IGUAL, MRO)]
+    assert "Fase 3 de 3: motor de busca: não feita, porque a Exa já deu um Igual." in res.processo["exa"]
+    assert any(m.startswith("Fase 1 de 3: MRO") for m in msgs) and not any(m.startswith("Fase 3") for m in msgs)
+    assert all("a Exa já deu um Igual" in x[0] for x in res.processo["sites"].values())
+    assert "Fase 1 de 3: MRO" in ProjectView._summary(None, res)
+
+
+def test_fases__sem_igual_da_exa_o_motor_de_busca_e_a_ultima(store, project, chave_exa, monkeypatch):
+    """Sem um Igual da Exa, o motor de busca faz-se depois dela, e as linhas dele ficam na secção da fase 3; um "não
+    encontrado" do motor de busca sai, porque a Exa deu alguma coisa (regras 6.1, 6.8)."""
+    msgs, pedidos = [], []
+    s = com_exa(store, project, [[DSBC]], pedidos)
+    s.progress = msgs.append
+    feitas = _motor_de_busca_contado(s, monkeypatch)
+    res = s.search_without_engine(CILINDRO)
+    assert len(pedidos) == 3 and len(feitas) == 1
+    fases = [m.split(":")[0] for m in msgs if m.startswith("Fase ")]
+    assert fases[0] == "Fase 1 de 3" and fases[-1] == "Fase 3 de 3"
+    assert not any(r["referencia"] == NAO_ENCONTRADO for r in res.resultados)  # o "não encontrado" da fase 3 saiu
+    assert [seccao_da_linha(r) for r in res.resultados if r.get("origem") == "exa"] == [MRO]
+    assert res.web["fase"] == 3 and "Fase 3 de 3: motor de busca" in ProjectView._summary(None, res)
+
+
+def test_fases__pedido_vago_faz_o_motor_de_busca_e_fica_o_botao_mro(store, project, chave_exa, monkeypatch):
+    """Num pedido vago, a fase 1 não se faz sozinha: faz-se a 3 e fica o botão "Procurar em MRO" (regras 2.12, 6.8)."""
+    pedidos = []
+    s = com_exa(store, project, [[FESTO_PT]], pedidos)
+    feitas = _motor_de_busca_contado(s, monkeypatch)
+    res = s.search_without_engine("racor 12mm")
+    assert pedidos == [] and feitas == ["racor 12mm"]
+    assert res.web["botao"] == PESQUISAR_NA_MESMA == "Procurar em MRO" and "falta indicar a forma" in res.web["mensagem"]
+    assert [seccao_da_linha(r) for r in res.resultados] == [MOTOR_DE_BUSCA]
+
+
+def test_fases__exa_desligada_so_ha_o_motor_de_busca(store, project, chave_exa, monkeypatch):
+    """Sem a Exa só há a fase 3, e sem um Igual diz-se onde se liga a Exa (regras 6.8, 10)."""
+    pedidos = []
+    s = com_exa(store, project, [[FESTO_PT]], pedidos, ativo=False)
+    feitas = _motor_de_busca_contado(s, monkeypatch)
+    res = s.search_without_engine("racor cotovelo 10mm")
+    assert pedidos == [] and len(feitas) == 1 and "Web (Exa)" in res.exa_desligada
+    assert [seccao_da_linha(r) for r in res.resultados] == [MOTOR_DE_BUSCA]
+
+
+def test_fases__a_mesma_referencia_fica_na_primeira_fase_que_a_deu(store, project):
+    """A mesma referência (ou o mesmo link) fica uma vez, na fase da Exa, salvo se o motor de busca a dá Igual
+    (regra 6.8)."""
+    s = com_exa(store, project, ativo=False)
+    exa = ItemResult("fonte", None, resultados=[
+        {**linha("fonte", FALTA_CONFIRMAR, "SC0748"), "origem": "exa", "seccao": MRO, "link": "https://a.pt/1"},
+        {**linha("fonte", FALTA_CONFIRMAR, "SC1152"), "origem": "exa", "seccao": SEM_MRO, "link": "https://b.pt/2"},
+        {**linha("fonte", FALTA_CONFIRMAR, ""), "origem": "exa", "seccao": MRO, "link": "https://c.pt/3", "opcao": True}],
+        web={"contador": "Exa: 2 de 1000 este mês, neste computador.", "fase": 2}, avisos=["aviso da Exa"])
+    motor = ItemResult("fonte", None, resultados=[
+        {**linha("fonte", FALTA_CONFIRMAR, "SC0748"), "seccao": MOTOR_DE_BUSCA},
+        {**linha("fonte", IGUAL, "SC1152"), "seccao": MOTOR_DE_BUSCA},
+        {**linha("fonte", FALTA_CONFIRMAR, "X-1"), "seccao": MOTOR_DE_BUSCA, "link": "https://c.pt/3"},
+        {**linha("fonte", FALTA_CONFIRMAR, "Y-1"), "seccao": MOTOR_DE_BUSCA}])
+    s._juntar_fases(motor, exa)
+    assert sorted((r["referencia"], r["seccao"]) for r in motor.resultados) == [
+        ("", MRO), ("SC0748", MRO), ("SC1152", MOTOR_DE_BUSCA), ("Y-1", MOTOR_DE_BUSCA)]
+    assert motor.n_opcoes == 1 and motor.avisos == ["aviso da Exa"] and motor.web["fase"] == 3
+
+
+@pytest.mark.parametrize("linha_guardada, seccao", [
+    ({"origem": "web", "fase": 1}, MOTOR_DE_BUSCA), ({"origem": "exa", "fase": 2}, MRO),
+    ({"origem": "exa", "fase": 3}, SEM_MRO), ({"origem": "exa"}, MRO), ({"origem": "local"}, MOTOR_DE_BUSCA),
+    ({"origem": "exa", "fase": 3, "seccao": MRO}, MRO)])
+def test_fases__linhas_guardadas_com_a_ordem_antiga(linha_guardada, seccao):
+    """As linhas guardadas antes da ordem nova ("fase" 1 era o motor de busca, 3 os sites extra) ficam na secção
+    certa (regra 6.8)."""
+    assert seccao_da_linha(linha_guardada) == seccao
+
+
+def test_fases__nomes_das_fases_e_dos_botoes():
+    """As fases 1 e 2 só diferem nos sites: MRO e sem MRO; o motor de busca é a 3 (regra 6.8)."""
+    from app.dominio.descoberta_web import custo_da_web, nome_da_fase, PROCURAR_NOS_EXTRA
+    assert [nome_da_fase(n) for n in (1, 2, 3)] == ["Fase 1 de 3: MRO", "Fase 2 de 3: sem MRO",
+                                                    "Fase 3 de 3: motor de busca"]
+    assert (PESQUISAR_NA_MESMA, PROCURAR_NOS_EXTRA) == ("Procurar em MRO", "Procurar sem MRO")
+    assert (custo_da_web(1), custo_da_web(2)) == (3, 1)
+    passos = passos_da_exa("racor Festo 8mm", ["festo.com", "manutan.pt"], None, ["mauser.pt"])
+    assert [(p.passo, p.fase) for p in passos] == [("a", 1), ("c", 1), ("d", 2)]
+
+
+# ---------------------------------------------------------------- qualificar o pedido (9.8 a 9.11, 3.4, 3.14)
+def test_questionario__nada_do_que_se_escreveu_se_perde():
+    """O que aconteceu: em "projetor LED 30W 6000K IP65 com tripé" o motor escreveu o material sem o IP65 e sem o
+    tripé, e a pesquisa perdia-os. Se o texto do motor perde alguma coisa que as regras leem no pedido escrito,
+    pesquisa-se o pedido escrito, com as respostas depois de " · "; se tem tudo, fica o do motor (regra 9.8)."""
+    g = GuiaoMotor("projetor LED 30W 6000K IP65 com tripé")
+    g.receber(ler_questionario({"material": "projetor LED 30W 6000K", "perguntas": [
+        {"nome": "Altura", "pergunta": "Que altura?", "prefixo": "altura", "opcoes": ["1,5 m", "1,8 m"]}]}))
+    g.responder(["1,8 m"])
+    g.responder([], "1")
+    assert g.atual().pesquisas == ["projetor LED 30W 6000K IP65 com tripé · altura 1,8 m"]
+    g = GuiaoMotor("cil festo 32x100")  # o do motor diz o mesmo, com o nome de cada medida: fica o do motor
+    g.receber(ler_questionario({"material": "cilindro pneumático Festo diâmetro 32 curso 100", "perguntas": []}))
+    g.responder([], "1")
+    assert g.atual().pesquisas == ["cilindro pneumático Festo diâmetro 32 curso 100"]
+
+
+def test_questionario__so_entra_o_que_a_pessoa_disse():
+    """O material e o que o motor dá como já sabido só entram se a pessoa os disse. O que deduziu pergunta-se, com esse
+    valor como opção (antes das perguntas dele, a marca no fim); o que o pedido contraria não entra (regra 9.9)."""
+    from app.dominio.questionario import dito_no_pedido, muda_o_pedido, pergunta_de_confirmar
+    g = GuiaoMotor("fonte para Raspberry Pi 5")
+    g.receber(ler_questionario({"material": "fonte de alimentação USB-C 27W", "sabido": [
+        {"nome": "Compatível com", "prefixo": "para", "valor": "Raspberry Pi 5"},
+        {"nome": "Tensão", "valor": "5,1 V"}, {"nome": "Potência", "valor": "27 W"}],
+        "perguntas": [{"nome": "Cor", "pergunta": "Que cor?", "opcoes": ["Branco", "Preto"]}]}))
+    assert g.material == "fonte para Raspberry Pi 5"  # o do motor juntava 27 W: fica o pedido
+    assert [(p.chave, p.texto, p.opcoes) for p in g.perguntas] == [
+        ("Tensão", "Tensão: 5,1 V? O pedido não o diz.", ["5,1 V"]),
+        ("Potência", "Potência: 27 W? O pedido não o diz.", ["27 W"]),
+        ("Cor", "Que cor?", ["Branco", "Preto"])]
+    g.responder(["5,1 V"])
+    g.responder([])  # a potência: não sei, não entra
+    g.responder(["Branco"])
+    g.responder([], "1")
+    assert g.atual().pesquisas == ["fonte para Raspberry Pi 5 · 5,1 V Branco"]
+    # a marca deduzida pergunta-se depois das perguntas do motor
+    g = GuiaoMotor("cilindro 32x100")
+    g.receber(ler_questionario({"material": "cilindro pneumático", "sabido": [
+        {"nome": "Marca", "valor": "Festo"}, {"nome": "Norma", "valor": "ISO 15552"}],
+        "perguntas": [{"nome": "Amortecimento", "pergunta": "Que amortecimento?", "opcoes": ["PPV", "PPS"]}]}))
+    assert [p.chave for p in g.perguntas] == ["Norma", "Amortecimento", "Marca"]
+    assert g.material == "cilindro pneumático"  # "pneumático" é do nome do tipo: não conta
+    # o que o pedido contraria não entra nem se pergunta: pesquisa-se o que se escreveu
+    g = GuiaoMotor("cilindro SMC diâmetro 32")
+    g.receber(ler_questionario({"material": "cilindro pneumático", "sabido": [
+        {"nome": "Marca", "valor": "Festo"}, {"nome": "Diâmetro", "prefixo": "diâmetro", "valor": "40 mm"}],
+        "perguntas": [{"nome": "Curso", "pergunta": "Que curso?", "prefixo": "curso", "opcoes": ["50 mm", "100 mm"]}]}))
+    assert g.sabido == [] and [p.chave for p in g.perguntas] == ["Curso"]
+    g.responder(["100 mm"])
+    g.responder([], "1")
+    assert g.atual().pesquisas == ["cilindro SMC diâmetro 32 · curso 100 mm"]
+    # o material do motor: só sem medidas, marcas ou subtipos a mais, do mesmo tipo e sem perder um "sem"
+    assert not muda_o_pedido("cilindro pneumático", "cilindro")
+    assert muda_o_pedido("cilindro pneumático de duplo efeito", "cilindro")
+    assert muda_o_pedido("cilindro pneumático Festo", "cilindro")
+    assert muda_o_pedido("projetor LED 50W 4000K", "projetor LED 30W 6000K")
+    assert muda_o_pedido("cilindro pneumático", "caixa para raspberry pi 5")
+    assert muda_o_pedido("projetor LED com tripé", "projetor sem tripé")
+    g = GuiaoMotor("projetor LED 30W 6000K IP65")
+    g.receber(ler_questionario({"material": "projetor LED 50W 4000K", "perguntas": [
+        {"nome": "Tripé", "pergunta": "Com tripé?", "opcoes": ["Sim", "Não"]}]}))
+    g.responder(["Sim"])
+    g.responder([], "1")
+    assert g.atual().pesquisas == ["projetor LED 30W 6000K IP65 · com tripé"]
+    # dito: escrito ou lido pelas regras; None: diz outra coisa
+    assert dito_no_pedido("diâmetro", "32 mm", "cil festo 32x100") is True
+    assert dito_no_pedido("tensão", "5,1 V", "fonte para Raspberry Pi 5") is False
+    assert dito_no_pedido("", "Festo", "cilindro SMC") is None
+    assert pergunta_de_confirmar("Tensão", "", "24V DC", "fonte 24V").texto == "Tensão: 24V DC? O pedido não diz DC."
+    assert ler_questionario({"material": "x", "sabido": [{"nome": "Marca", "valor": "Não sei"}]}).sabido == []
+    campos = dict(pedido="fonte para Raspberry Pi 5", tipo="Não sei", material="", ja_sabido="nada",
+                  respostas="nenhuma", ronda=1)
+    assert "o que deduzes" in prompts.render("questionario", **campos)  # o motor também o recebe
+
+
+def test_questionario__ficha_do_que_se_vai_comparar():
+    """Antes de pesquisar, o que se vai comparar e como: o tipo, o código e as características em grupos, com os
+    limites do regras.toml; sem nada que se compare além da marca, o aviso (regra 9.10)."""
+    from app.dominio.questionario import Resumo, SO_A_MARCA, SO_O_TIPO
+
+    def n(x):
+        return f"{x:g}".replace(".", ",")
+    v = parametros.v()
+    assert Resumo(["projetor LED 30W 6000K IP65 com tripé"], 1).ficha() == (
+        "Vai comparar:\nTipo de material: projetor.\nTem de ser igual: tripé.\nIgual ou superior: IP65.\n"
+        f"Pode diferir: 6000 K (± {n(v.cor_da_luz_k)} K), 30 W (± {n(v.potencia_iluminacao_pct)} %).")
+    assert Resumo(["fonte 24V 5A"], 1).ficha() == (
+        "Vai comparar:\nTipo de material: fonte de alimentação.\nTem de ser igual: 24 V.\n"
+        f"Igual ou superior: 5 A (até {n(v.fonte_max_vezes)} vezes).")
+    assert Resumo(["disjuntor 1P 16A curva C Hager", "disjuntor 1P 20A curva C Hager"], 1).ficha() == (
+        "Vai comparar:\nTipo de material: disjuntor.\nTem de ser igual: 16 A ou 20 A, 1P, curva C, Hager.")
+    assert Resumo(["DSNU-32-100-PPV-A"], 1).ficha() == (
+        "Vai comparar:\nCódigo: DSNU-32-100-PPV-A.\nNúmeros sem unidade (só o mesmo número): 32, 100.")
+    assert Resumo(["tomada schuko", "tomada schuko Legrand"], 1).ficha() == (
+        f"Vai comparar:\nTem de ser igual: Legrand (só nalgumas pesquisas).\n{SO_A_MARCA}")
+    assert Resumo(["disjuntor"], 1).ficha() == f"Vai comparar:\nTipo de material: disjuntor.\n{SO_O_TIPO}"
+    assert Resumo([], 1).ficha() == ""
+
+
+def test_questionario__numero_escrito_leva_a_unidade_das_opcoes():
+    """Um número escrito em "Outro" leva a unidade das opções, se todas as que têm número tiverem a mesma; senão fica
+    como se escreveu (regra 9.11)."""
+    from app.dominio.questionario import com_a_unidade
+    assert com_a_unidade("24", ["12V DC", "24V DC"]) == "24V DC"
+    assert com_a_unidade("40", ["25 mm", "32 mm"]) == "40 mm"
+    assert com_a_unidade("2,5", ["1,5 mm2", "4 mm2"]) == "2,5 mm2"
+    assert com_a_unidade("4", ["1P", "2P", "3P"]) == "4P"
+    assert com_a_unidade("5", ["5,1 V"]) == "5 V"  # a pergunta de confirmar (9.9) tem uma só opção
+    for texto, opcoes in [("1/2", ["1/8", "1/4"]), ("4", ["3G1,5", "3G2,5"]), ("10", ["16A", "20 mm"]),
+                          ("6", ["2 polos", "4 polos"]), ("20", ["Festo", "SMC"]), ("24 V", ["12V DC"])]:
+        assert com_a_unidade(texto, opcoes) == texto
+    g = GuiaoMotor("fonte de alimentação")
+    g.receber(ler_questionario({"material": "fonte de alimentação", "perguntas": [
+        {"nome": "Tensão", "pergunta": "Que tensão?", "opcoes": ["12V DC", "24V DC"]}]}))
+    g.responder([], "48")
+    g.responder([], "1")
+    assert g.atual().pesquisas == ["fonte de alimentação · 48V DC"]
+    g = Guiao()  # nas perguntas fixas também
+    for valores, outro in [(["Elétrico"], ""), (["Disjuntor"], ""), (["1P"], ""), ([], "80")]:
+        g.responder(valores, outro)
+    assert g.escolhas == {"Polos": ["1P"], "Corrente": ["80A"]}
+
+
+def test_conversa__resumo_mostra_o_que_se_vai_comparar(qapp):
+    """Por baixo do que vai pesquisar, na mesma mensagem, o que se vai comparar (regra 9.10)."""
+    c = PainelConversa()
+    c.chips["Elétrico"].click()
+    c.chips["Disjuntor"].click()
+    for escolha in ("1P", "16A", "curva C"):
+        c.chips[escolha].click()
+        c.b_continuar.click()
+    while "10" not in c.chips:
+        c.chips[NAO_SEI].click()
+    c.chips["10"].click()
+    assert c.bolhas()[-1] == "Vou pesquisar:\ndisjuntor 1P 16A curva C\nQuantidade: 10"
+    assert c.ficha is not None and c.ficha.texto == ("Vai comparar:\nTipo de material: disjuntor.\n"
+                                                     "Tem de ser igual: 16 A, 1P, curva C.")
+    c.recomecar()
+    assert c.ficha is None
+    c.deleteLater()
+
+
+def test_caracteristicas__palavra_no_meio_do_tipo_tambem_se_compara():
+    """O que aconteceu: em "fonte para Raspberry Pi 5 · 5,1 V" o "para Raspberry" deixou de se comparar: o padrão do
+    tipo ("fonte ... 5,1 V") apanhava tudo o que estava no meio. Do tipo só são as palavras do nome dele (regra 3.4)."""
+    def lidas(pedido):
+        return [(m[0], m[1]) for m in comparar(pedido, "").medidas]
+    assert ("característica", "latão") in lidas("válvula latão 5/2")
+    assert ("característica", "industrial") in lidas("fonte industrial 24V")
+    c = comparar("fonte para Raspberry Pi 5 · 5,1 V", "Fonte de alimentação 5,1 V 3 A USB-C")
+    assert ("compatível com", "Raspberry", "", POR_CONFIRMAR) in c.medidas
+    assert lidas("tubo pneumático PU 12 mm") == [("medida", "12 mm")]  # "pneumático" é do nome do tipo
+
+
+def test_caracteristicas__sem_x_no_pedido_e_ao_contrario():
+    """O que aconteceu: "projetor sem tripé" dava Não confere a um projetor "sem tripé" e Confere a um "com tripé".
+    "Sem X" no pedido confere com "sem X" ou "X vendido à parte" e não confere com "com X"; se a página não fala de X,
+    ou só diz "compatível com X", fica por confirmar (regra 3.14)."""
+    pedido = "projetor sem tripé 30W"
+    c = comparar(pedido, "Projetor LED 30W sem tripé")
+    assert not c.diferentes and ("característica", "sem tripé", "sem tripé", CONFERE) in c.medidas
+    assert not comparar(pedido, "Projetor LED 30W, tripé vendido à parte").diferentes
+    assert comparar(pedido, "Projetor LED 30W com tripé").diferentes == ("com tripé",)
+    for produto in ("Projetor LED 30W", "Projetor LED 30W compatível com tripé"):
+        c = comparar(pedido, produto)
+        assert not c.diferentes and "sem tripé" in c.em_falta
+    assert comparar("projetor com tripé", "Projetor LED sem tripé").diferentes == ("sem tripé",)  # "com X": como antes
+
+
+# ---------------------------------------------------------------- outro material, noutra língua, e os catálogos (3.18, 7.6)
+CASQUILHO = "casquilho duplo 3/4"
+
+
+def test_caracteristicas__tipo_que_a_tabela_nao_conhece_noutra_lingua():
+    """O que aconteceu: para "casquilho duplo 3/4" o "Double nipple E-3/4-3/4-MS" da Festo não aparecia, porque não
+    partilhava com o pedido nenhuma palavra em português. Agora conta a palavra traduzida ("duplo" e "double") e o tipo
+    como se escreve noutras línguas ("niple", "nipple"); o que partilha uma palavra mas não diz o tipo fica com "O que
+    é: casquilho" por confirmar, no máximo Falta confirmar (regra 3.18)."""
+    from app.dominio.questionario import muda_o_pedido
+    for produto in ("Double nipple E-3/4-3/4-MS", "Niple duplo 3/4 latão", "Bushing 3/4 double"):
+        c = comparar(CASQUILHO, produto)
+        assert mesmo_material(CASQUILHO, produto) and not c.diferentes, produto
+        assert "o que é" not in [m[0] for m in c.medidas], produto
+    c = comparar(CASQUILHO, "Double check valve 3/4")
+    assert mesmo_material(CASQUILHO, "Double check valve 3/4")  # partilha "duplo": aparece, mas não como Igual
+    assert ("o que é", "casquilho", "", POR_CONFIRMAR) in c.medidas and c.em_falta == ("se é casquilho",)
+    assert not mesmo_material(CASQUILHO, "Suporte de parede")  # nenhuma palavra do material, nem traduzida
+    # com um código no pedido, o código diz o que é
+    assert not [m for m in comparar("casquilho QSL-10H", "Racor rápido QSL-10H").medidas if m[0] == "o que é"]
+    # o questionário não conta esta linha: o material que o motor deduziu continua a não mudar o pedido (9.9)
+    assert not muda_o_pedido("mola de gás", "peça para abrir uma porta")
+
+
+@pytest.mark.parametrize("pedido, titulos, site, serie, motivo", [
+    # não aparecem: o título diz outro material (mesmo numa série de um fabricante)
+    (CASQUILHO, ["Buy Double Knuckle Joint - Y online | SMC Portugal", "Double Knuckle Joint - Y"], "smc.eu", True,
+     "(«Double Knuckle Joint - Y») não diz «casquilho»: é outro material"),
+    (CASQUILHO, ["Caçonetes - Manutan.pt", "Caçonetes"], "manutan.pt", False, "é outro material"),
+    (CASQUILHO, ["001973 SUP DUP BORNES QD PLEXO 3/4F | Sonepar Portugal"], "loja.sonepar.pt", False,
+     "é outro material"),
+    ("racor cotovelo 10mm", ["Página 0", "Válvula"], "smc.eu", False, "não diz que é um racor: é outro material"),
+    # não aparecem: um tipo que a tabela não conhece, com outras palavras e nada do que o pedido pede
+    (CASQUILHO, ["CASQUILHO E14 P/ABAJUR 463TRP | Sonepar Portugal"], "loja.sonepar.pt", False,
+     "não confirma nada do que o pedido diz (3/4\", duplo)"),
+    (CASQUILHO, ["Caixa de casquilhos atravessantes, 14 unidades médias - Manutan.pt"], "manutan.pt", False,
+     "não confirma nada do que o pedido diz"),
+    ("válvula de esfera 1/2 latão", ["Válvula de retenção"], "manutan.pt", False, "não confirma nada"),
+    # aparecem: o mesmo material (também noutra língua), um título que não diz nada (um código, a marca, "Produto 1"),
+    # a série de um fabricante, só o tipo, um tipo da tabela (tem as regras dele) e um pedido só com medidas
+    (CASQUILHO, ["Casquilho duplo latão 3/4 - Manutan.pt"], "manutan.pt", False, None),
+    (CASQUILHO, ["Compre Niple duplo E, ESK online | Festo BR", "Niple duplo E, ESK"], "festo.com", True, None),
+    (CASQUILHO, ["Casquilhos - Manutan.pt"], "manutan.pt", False, None),
+    ("racor cotovelo 10mm", ["Página 0", "Produto 1"], "fabricante3.com", False, None),
+    ("racor cotovelo 10mm", ["KQ2L10-02AS | SMC"], "smc.eu", False, None),
+    ("racor cotovelo 10mm", ["Racor QSL-10H | Festo"], "festo.com", False, None),
+    ("racor cotovelo 10mm", ["Racores instantâneos"], "smc.eu", False, None),
+    ("cilindro pneumático 32x100", ["Cilindro ISO 15552"], "manutan.pt", False, None),
+    ("fonte 24V 5A", ["Fontes de alimentação | Manutan"], "manutan.pt", False, None),
+    ("fonte 24V 5A", ["Mean Well LRS-120-24 | RS"], "pt.rs-online.com", False, None),
+    ("fonte alimentação Raspberry pi", ["SC0748 | Fuente de alimentación para Raspberry Pi"], "es.rs-online.com",
+     False, None),
+    ("parafuso M8x30", ["Parafusos de cabeça sextavada"], "manutan.pt", False, None),
+])
+def test_exa__opcao_de_outro_material_nao_aparece(pedido, titulos, site, serie, motivo):
+    """Uma página que não se comparou (não se leu, sem referência, série, categoria) não aparece se o título diz outro
+    material, ou, num tipo que a tabela não conhece, o tipo com outras palavras e nada do que o pedido pede; o motivo
+    fica no Porquê?. Só se esconde com prova: o que não se sabe fica (regra 7.6)."""
+    from app.dominio.descoberta_web import medidas_por_confirmar, opcao_que_nao_se_mostra
+    medidas = medidas_por_confirmar(pedido, " ".join(titulos))[0]
+    marca = {"smc.eu": "SMC", "festo.com": "Festo"}.get(site)
+    achado = opcao_que_nao_se_mostra(pedido, titulos, medidas, site, marca, serie)
+    assert (achado is None) if motivo is None else (motivo in (achado or "")), achado
+
+
+def test_exa__opcao_num_pedido_com_codigo_aparece_sempre():
+    """Num pedido com código, o código decide: uma opção não se esconde pelo título (regra 7.6)."""
+    from app.dominio.descoberta_web import medidas_por_confirmar, opcao_que_nao_se_mostra
+    medidas = medidas_por_confirmar("racor QSL-10H", "Válvula")[0]
+    assert opcao_que_nao_se_mostra("racor QSL-10H", ["Válvula"], medidas, "smc.eu", "SMC") is None
+
+
+def test_exa__sem_o_vocabulario_o_que_confirma_tudo_fica(monkeypatch):
+    """Sem a app saber como se escreve "casquilho" noutras línguas, um título que confirma tudo o que o pedido pede
+    ("Double nipple E-3/4-3/4-MS": duplo e 3/4) fica; o que só partilha uma palavra ("Double Knuckle Joint") e o que
+    diz outro tipo da tabela ("Eletroválvula 1/4" para "racor 1/4") não (regra 7.6)."""
+    from app.dominio import caracteristicas as cr
+    from app.dominio.descoberta_web import medidas_por_confirmar, opcao_que_nao_se_mostra
+    monkeypatch.delitem(cr._TIPO_NOUTRAS_LINGUAS, "casquilho")
+
+    def motivo(pedido, titulo):
+        return opcao_que_nao_se_mostra(pedido, [titulo], medidas_por_confirmar(pedido, titulo)[0]) or ""
+    assert not cr.tem_o_tipo(CASQUILHO, "Double nipple E-3/4-3/4-MS", certeza=True)
+    assert motivo(CASQUILHO, "Double nipple E-3/4-3/4-MS") == ""
+    assert "é outro material" in motivo(CASQUILHO, "Double Knuckle Joint")
+    assert "é outro material" in motivo("racor 1/4", "Eletroválvula 1/4")
+
+
+CASQUILHO_LIXO = [("https://www.festo.com/media/catalogo-casquilhos.pdf", "Catálogo de casquilhos e niples"),
+                  ("https://www.smc.eu/pt-pt/casquilho-e14", "CASQUILHO E14 P/ABAJUR"),
+                  ("https://www.smc.eu/pt-pt/rotula-dupla", "Double Knuckle Joint")]
+
+
+def test_exa__casquilho_duplo_sem_catalogos_nem_outros_materiais(store, project, chave_exa, tmp_path):
+    """O que aconteceu: para "casquilho duplo 3/4" a tabela mostrava catálogos em PDF, um casquilho de candeeiro e uma
+    rótula, e não o niple duplo da Festo. Agora o PDF nem se pede e o outro material não aparece, com o motivo no
+    Porquê? (regra 7.6); o "Double nipple E-3/4-3/4-MS" é o mesmo material, noutra língua: Igual (regra 3.18)."""
+    from app.dominio.descoberta_web import DOCUMENTO_PDF
+    log = []
+    res = com_exa_titulos(store, project, CASQUILHO_LIXO, log=log, tmp=tmp_path / "a").procurar_na_web(CASQUILHO)
+    assert res.resultados == [] and CASQUILHO_LIXO[0][0] not in log
+    porque = "\n".join(res.processo["exa"])
+    assert "(«CASQUILHO E14 P/ABAJUR») não confirma nada do que o pedido diz (3/4\", duplo)" in porque
+    assert "(«Double Knuckle Joint») não diz «casquilho»: é outro material" in porque and DOCUMENTO_PDF in porque
+    assert any(a.startswith("Exa: 2 página(s)") and "Porquê?" in a for a in res.avisos)
+    links = [*CASQUILHO_LIXO, ("https://www.festo.com/pt/pt/a/15629", "Double nipple E-3/4-3/4-MS")]
+    [r] = com_exa_titulos(store, project, links, tmp=tmp_path / "b").procurar_na_web(CASQUILHO).resultados
+    assert (r["referencia"], r["confianca"], r["link"]) == ("E-3/4-3/4-MS", IGUAL, links[-1][0])
+
+
+def test_exa__tipo_por_confirmar_nao_poupa_a_fase_seguinte():
+    """Uma linha com o tipo de material por confirmar ("O que é: casquilho") não pára a pesquisa como um Igual nem poupa
+    a pesquisa seguinte (regras 6.1, 7.10)."""
+    from app.dominio.descoberta_web import falta_o_que_nao_conhece
+    r = {**linha(CASQUILHO, FALTA_CONFIRMAR, "VD-3/4"), "medidas": [["o que é", "casquilho", "", POR_CONFIRMAR]]}
+    assert falta_o_que_nao_conhece(r) and quando_chamar([r]) == CHAMAR and not linha_comparada(r)
+    r["medidas"] = [["polegadas", '3/4"', '3/4"', CONFERE]]
+    assert not falta_o_que_nao_conhece(r) and linha_comparada(r)
+
+
+# ---------------------------------------------------------------- histórico por dias
+def _msgs_de_tres_dias():
+    import datetime as dt
+    hoje = dt.date(2026, 12, 18)
+    ts = lambda d, h: dt.datetime(2026, 12, d, h, 5).timestamp()  # noqa: E731
+    msgs = [{"papel": "user", "texto": "bateria chumbo 12V", "ts": ts(15, 9)},
+            {"papel": "aviso", "texto": "Exa: 7 página(s) não se leram.", "ts": ts(15, 9)},
+            {"papel": "user", "texto": "braçadeira inox 55mm", "ts": ts(17, 10)},
+            {"papel": "agente", "texto": "15 opções nos sites.", "ts": ts(17, 10)},
+            {"papel": "user", "texto": "projetor LED 30W", "ts": ts(18, 14)}]
+    return hoje, msgs
+
+
+def test_historico__agrupa_por_dia_do_mais_recente():
+    from app.ui.historico import nome_do_dia, por_dias
+    hoje, msgs = _msgs_de_tres_dias()
+    dias = por_dias(msgs + [{"papel": "user", "texto": "sem hora", "ts": None}], hoje)
+    assert [d.day for d, _ in dias] == [18, 17, 15]
+    assert [m["texto"] for m in dias[0][1]] == ["projetor LED 30W", "sem hora"]  # sem hora conta como hoje
+    assert [nome_do_dia(d, hoje) for d, _ in dias] == ["Hoje", "Ontem", "15/12/2026"]
+
+
+def test_historico__so_os_dias_abertos_mostram_as_mensagens():
+    from app.ui.historico import html_do_historico
+    hoje, msgs = _msgs_de_tres_dias()
+    h = html_do_historico(msgs, hoje, {hoje})
+    assert "projetor LED 30W" in h and "14:05" in h  # hoje aberto, com a hora de cada pesquisa
+    assert "braçadeira" not in h and "bateria" not in h  # os outros dias fechados
+    assert "Ontem" in h and "15/12/2026" in h and "1 pesquisa, 1 aviso" in h  # cabeçalhos clicáveis com o resumo
+    assert 'href="dia:2026-12-15"' in h and "Abrir todos" in h
+    assert "Ainda não há pesquisas" in html_do_historico([], hoje, {hoje})
+
+
+def test_historico__clicar_no_dia_abre_e_fecha(janela_niveis):
+    import datetime as dt
+    from PySide6.QtCore import QUrl
+    v = janela_niveis.vista()
+    antigo = dt.datetime(2026, 1, 5, 9, 30).timestamp()
+    v._hist = [{"papel": "user", "texto": "contactor 3P 25A", "ts": antigo}]
+    v._dias_abertos = {dt.date.today()}
+    v._render_historico()
+    assert "05/01/2026" in v.chat.toPlainText() and "contactor" not in v.chat.toPlainText()
+    v._ligacao_historico(QUrl("dia:2026-01-05"))
+    assert "contactor 3P 25A" in v.chat.toPlainText()
+    v._ligacao_historico(QUrl("dia:2026-01-05"))
+    assert "contactor" not in v.chat.toPlainText()
+    v._ligacao_historico(QUrl("dias:abrir"))
+    assert "contactor 3P 25A" in v.chat.toPlainText()
+    v._ligacao_historico(QUrl("dias:fechar"))
+    v.say("disjuntor 16A", "user")  # o que se diz agora vê-se sempre: o dia de hoje volta a abrir
+    assert "disjuntor 16A" in v.chat.toPlainText() and "contactor" not in v.chat.toPlainText()
+    assert v.db.chat_history()[-1]["texto"] == "disjuntor 16A"
 
 
 if __name__ == "__main__":

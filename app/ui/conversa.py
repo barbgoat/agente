@@ -26,7 +26,7 @@ from typing import Callable
 from PySide6.QtCore import QObject, QPoint, QRect, QSize, Qt, QTimer, Signal
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QLayout, QPushButton, QScrollArea, QVBoxLayout, QWidget
 
-from ..dominio.questionario import (AEspera, Corrigido, GuiaoCorrecao, GuiaoMotor, NAO_SEI, numero,
+from ..dominio.questionario import (AEspera, com_a_unidade, Corrigido, GuiaoCorrecao, GuiaoMotor, NAO_SEI, numero,
                                     OUTRO, Pergunta, pergunta_da_quantidade, pergunta_do_tipo, Questionario, Resumo)
 from ..dominio.caracteristicas import marcas_em
 from ..dominio import parametros
@@ -139,7 +139,7 @@ class Guiao:
         elif p.chave == "quantidade":
             self.quantidade = numero(outro) if outro else (numero(valores[0]) if valores else None)
         else:  # um grupo da família
-            esc = [outro] if outro else list(valores)
+            esc = [com_a_unidade(outro, p.opcoes)] if outro else list(valores)  # 9.11: "24" com 12V DC e 24V DC
             if esc:
                 self.escolhas[p.chave] = esc
 
@@ -325,6 +325,7 @@ class PainelConversa(QWidget):
         self.b_continuar: QPushButton | None = None
         self.b_pesquisar: QPushButton | None = None
         self.b_na_web: QPushButton | None = None
+        self.ficha: QWidget | None = None          # 9.10: como se vai comparar, no resumo
         self.destaque: QWidget | None = None       # a 1.ª pergunta, ao centro, enquanto a conversa estiver vazia
 
         self.area = QScrollArea()
@@ -547,7 +548,7 @@ class PainelConversa(QWidget):
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(6)
         self.chips = {}
-        self.b_continuar = self.b_pesquisar = self.b_na_web = None
+        self.b_continuar = self.b_pesquisar = self.b_na_web = self.ficha = None
         if isinstance(p, Resumo):
             self._mostrar_resumo(p, lay)
         else:
@@ -599,6 +600,10 @@ class PainelConversa(QWidget):
                                  "atrás e escolha menos opções.", cor=WARN))
         else:
             lay.addWidget(_bolha("Vou pesquisar:\n" + "\n".join(r.pesquisas) + qtd))
+            ficha = r.ficha()
+            if ficha:  # 9.10: como se vai comparar cada característica, antes de carregar em Pesquisar
+                self.ficha = _bolha(ficha, cor=MUTED)
+                lay.addWidget(self.ficha)
         botoes = []
         if r.pesquisas and not r.demais:
             self.b_pesquisar = QPushButton("Pesquisar", objectName="Primary")

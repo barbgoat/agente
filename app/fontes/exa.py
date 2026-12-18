@@ -13,14 +13,15 @@ import re
 
 import httpx
 
-from ..dominio.descoberta_web import (ARTIGO, CATEGORIA, LISTA, PDF, SERIE, SO_COM_JAVASCRIPT, TEXTO_MINIMO, e_pdf,
+from ..dominio.descoberta_web import (ARTIGO, CATEGORIA, LISTA, PDF, SERIE, SO_COM_JAVASCRIPT, TEXTO_MINIMO,
+                                      codigo_da_loja, e_pdf,
                                       motivo_nao_lida, modelo_no_nome, nome_da_pagina, referencia_na_pagina,
                                       referencia_no_endereco, serie_do_modelo, serie_no_nome,
                                       variantes_da_serie, varios_produtos_no_endereco, zona_do_produto)
 from ..dominio.dominios_web import host_of
 from ..dominio.modelos import LinkWeb, PaginaFabricante
 from ..dominio.portas import ErroDescoberta, LeitorWeb
-from ..extracao.referencias import datasheet_of
+from ..extracao.referencias import datasheet_of, ref_com_rotulo
 from .fabricantes import marca_do_site, tipo_de_pagina
 
 log = logging.getLogger("articlab.exa")
@@ -102,7 +103,8 @@ class Exa:
         if modelo:  # "DSBC-32- -PPVA-N3": um modelo com campos por preencher, mesmo num endereço de artigo
             tipo, serie = SERIE, serie_do_modelo(modelo)
         elif tipo in ("", ARTIGO):  # nunca o JSON-LD: nos fabricantes fala às vezes de outro produto (acessórios)
-            ref = referencia_na_pagina(nome, texto) or referencia_no_endereco(url, texto)
+            ref = (referencia_na_pagina(nome, texto) or referencia_no_endereco(url, texto)
+                   or ref_com_rotulo(texto))
         if not ref and not serie and tipo in ("", SERIE):
             serie = serie_no_nome(nome, marca)
             if not tipo and serie and re.search(r"\d", serie):
@@ -111,8 +113,10 @@ class Exa:
             tipo = ARTIGO if ref else SERIE if serie else ""
         if ref:
             texto = zona_do_produto(texto, ref)
+        # o código da loja, só nos sites que não são de um fabricante
+        da_loja = codigo_da_loja(texto, url) if not ref and not marca and tipo != CATEGORIA else None
         # numa série, as variantes que a página lista (códigos escritos nos links para páginas do mesmo site)
         variantes = [(c, u) for c, u in variantes_da_serie(getattr(p, "links", []) or [], serie or "")
                      if host_of(u) == dominio] if tipo == SERIE else []
         return PaginaFabricante(url, dominio, tipo, nome=nome, referencia=ref, serie=serie, marca=marca, texto=texto,
-                                datasheet=datasheet_of(p), variantes=variantes)
+                                datasheet=datasheet_of(p), variantes=variantes, codigo_loja=da_loja)

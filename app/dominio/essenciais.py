@@ -1,5 +1,5 @@
 """O mínimo que um pedido tem de dizer para valer a pena uma pesquisa na Web (que se paga), por material: o que falta
-(sem isso não se pesquisa sozinho; fica o botão "Avançar Fase 2") e o que convém indicar.
+(sem isso não se pesquisa sozinho; fica o botão "Procurar em MRO") e o que convém indicar.
 
 Um pedido com um código ou com o nome de uma série nunca fica bloqueado, e os materiais que não estão aqui também não.
 """

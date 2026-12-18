@@ -1,7 +1,7 @@
 """Pesquisa aberta na Web (Exa): as regras, sem rede nem ficheiros.
 
-- Quando se chama: só quando a base local, os catálogos e as lojas não dão exato, provável nem a confirmar. Se só dão
-  "a confirmar", não se chama sozinha: fica o botão "Avançar Fase 2".
+- Quando se chama: primeiro (6.8: fase 1, MRO; fase 2, sem MRO); o motor de busca é a fase 3. Num pedido vago (2.12)
+  não se chama sozinha: fica o botão "Procurar em MRO".
 - Por que ordem se pesquisa (7.2): a) o site da marca que o pedido diz, b) os sites dos fabricantes, c) por fim, as
   lojas; em português, e em inglês (glossário fixo, sem motor) só numa pesquisa que sobre. Uma pesquisa só poupa a
   seguinte se tiver dado uma linha comparada (7.10).
@@ -14,9 +14,10 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
+from functools import lru_cache
 from urllib.parse import parse_qsl, unquote, urlencode, urlparse
 
-from .caracteristicas import POR_CONFIRMAR
+from .caracteristicas import CONFERE, MUDA, NAO_CONFERE, POR_CONFIRMAR
 from .dominios_web import host_of, domain_allowed, normalize_domain
 from .modelos import FALTA_CONFIRMAR, IGUAL, MUITO_PARECIDO, nivel
 from .regras import code_in_text
@@ -26,31 +27,34 @@ from . import parametros
 CHAMAR, BOTAO, NAO = "chamar", "botão", "não"
 ARTIGO, SERIE, CATEGORIA, PDF, LISTA = "artigo", "série", "categoria", "pdf", "lista"
 CODIGO_NO_TITULO = "Código no título; página não verificada"
-PROCURAR_TAMBEM = PESQUISAR_NA_MESMA = "Avançar Fase 2"  # as lojas só deram Falta confirmar; o pedido é vago
-PROCURAR_NOS_EXTRA = "Avançar Fase 3"
-FASES = {1: "motor de busca", 2: "Exa, sites predefinidos", 3: "fora de MRO's, sites extra"}  # 6.8
+DOCUMENTO_PDF = "documento PDF (catálogo, folheto ou ficha técnica), não é a página de um produto"  # 7.6
+# 6.8: as fases, pela ordem: 1) Exa nos sites MRO (predefinidos), 2) Exa nos sites sem MRO (extra), 3) motor de busca
+FASE_MRO, FASE_SEM_MRO, FASE_MOTOR = 1, 2, 3
+FASES = {FASE_MRO: "MRO", FASE_SEM_MRO: "sem MRO", FASE_MOTOR: "motor de busca"}
+PROCURAR_TAMBEM = PESQUISAR_NA_MESMA = "Procurar em MRO"  # o pedido é vago (2.12): a fase 1 fica à espera do clique
+PROCURAR_NOS_EXTRA = "Procurar sem MRO"
 
 
 def nome_da_fase(n: int) -> str:
     return f"Fase {n} de {len(FASES)}: {FASES[n]}"
 
 
-def custo_da_web(fase: int = 2) -> int:
+def custo_da_web(fase: int = FASE_MRO) -> int:
     """As pesquisas da Exa que um pedido pode gastar nesta fase."""
-    return parametros.v().exa_pesquisas_extra if fase == 3 else parametros.v().exa_pesquisas
+    return parametros.v().exa_pesquisas_extra if fase == FASE_SEM_MRO else parametros.v().exa_pesquisas
 
 
 def mensagem_dos_extras(extras: list[str], encontrou: bool = True) -> str:
-    """6.8: a fase 2 fez-se e a 3 não: fica o botão. encontrou: a 2 deu algum resultado."""
+    """6.8: a fase 1 fez-se e a 2 não: fica o botão. encontrou: a 1 deu algum resultado."""
     mostrar = ", ".join(extras[:3]) + (f" e mais {len(extras) - 3}" if len(extras) > 3 else "")
-    n = custo_da_web(3)
-    return (f"Os sites predefinidos {'já deram' if encontrou else 'não deram'} resultados. A Fase 3 procura fora de MRO's "
+    n = custo_da_web(FASE_SEM_MRO)
+    return (f"Os sites MRO {'já deram' if encontrou else 'não deram'} resultados. A Fase 2 procura sem MRO "
             f"({mostrar}): gasta {n} pesquisa{'' if n == 1 else 's'}.")
 DESLIGADA = "A pesquisa na Web (Exa) está desligada: liga-se no botão Web (Exa), na barra de cima."
 
 
 def mensagem_a_confirmar() -> str:
-    """O texto do botão "Avançar Fase 2", com as pesquisas que pode gastar (exa_pesquisas, 7.2)."""
+    """O texto do botão "Procurar em MRO", com as pesquisas que pode gastar (exa_pesquisas, 7.2)."""
     return ("As lojas só deram resultados com características por confirmar. Pode procurar também na Web (Exa): gasta "
             f"até {custo_da_web()} pesquisas do limite do mês.")
 
@@ -66,9 +70,10 @@ SERIE_ESCOLHA = "Página da série; escolha o modelo."
 
 # ====================================================================================================== quando
 def falta_o_que_nao_conhece(linha: dict) -> bool:
-    """O produto não diz uma palavra do pedido que nenhuma regra conhece ("Makita", "Latitude"): pode ser outra coisa.
-    Esta linha não trava a Exa (6.1, 7.10)."""
-    return any(m[0] in ("característica", "compatível com") and m[3] == POR_CONFIRMAR
+    """O produto não diz uma palavra do pedido que nenhuma regra conhece ("Makita", "Latitude"), ou o tipo de material
+    que a tabela dos tipos não conhece ("casquilho", 3.18): pode ser outra coisa. Esta linha não trava a Exa (6.1,
+    7.10)."""
+    return any(m[0] in ("característica", "compatível com", "o que é") and m[3] == POR_CONFIRMAR
                for m in linha.get("medidas") or [])
 
 
@@ -100,6 +105,7 @@ def contador_texto(usadas: int, limite: int) -> str:
 
 # ====================================================================================================== línguas
 _FRASES = (  # primeiro as expressões, depois as palavras (sem acentos, como fica o pedido)
+    ("projetor de video", "video projector"), ("projector de video", "video projector"),
     ("fonte de alimentacao", "power supply"), ("fonte alimentacao", "power supply"),
     ("fonte", "power supply"), ("cilindro pneumatico", "pneumatic cylinder"),
     ("tubo pneumatico", "pneumatic tubing"), ("valvula solenoide", "solenoid valve"),
@@ -126,6 +132,7 @@ _PALAVRAS = {
     "silenciador": "silencer", "polegada": "inch", "polegadas": "inch", "azul": "blue", "preto": "black",
     "branco": "white", "vermelho": "red", "verde": "green", "amarelo": "yellow", "transparente": "transparent",
     "latao": "brass", "aco": "steel", "inox": "stainless steel", "plastico": "plastic", "aluminio": "aluminium",
+    "projetor": "floodlight", "projector": "floodlight", "tripe": "tripod",
     "polos": "poles", "polo": "pole", "com": "with", "sem": "without", "para": "for", "e": "and",
     "de": "", "do": "", "da": "", "dos": "", "das": "", "em": "", "um": "", "uma": "",  # "a" não: pode ser ampere
 }
@@ -193,8 +200,9 @@ def ordenar_links(links: list, pedido: str = "", extras: tuple | list = ()) -> l
     """Português primeiro, depois inglês, depois sem língua conhecida e as outras línguas no fim (dentro de cada grupo,
     pela ordem da Exa). O mesmo artigo em vários países fica uma vez, na melhor língua. links: com .url. Com o pedido,
     vão à frente os links cujo título já diz o produto forte e o tipo de material (2.15), destes os que dizem
-    a versão pedida ("Pi 5"), e as lojas alternam, um link de cada à vez: só se abrem exa_paginas."""
-    from .caracteristicas import diz_a_versao, serve_para_o_modelo  # aqui: caracteristicas importa este módulo
+    a versão pedida ("Pi 5"), os que dizem o tipo e os que não contrariam o pedido ("100 W" para "30 W"), e as lojas
+    alternam, um link de cada à vez, antes de contar a língua: só se abrem exa_paginas."""
+    from .caracteristicas import comparar, diz_a_versao, serve_para_o_modelo, tem_o_tipo  # aqui: caracteristicas importa este módulo
     vistos, out = set(), []
     for link in sorted(links, key=lambda x: _PRIORIDADE.get(lingua_do_link(x.url), 3)):
         k = sem_lingua(link.url)
@@ -206,10 +214,11 @@ def ordenar_links(links: list, pedido: str = "", extras: tuple | list = ()) -> l
     lojas, voltas, chaves = (*parametros.atual().exa_lojas, *extras), {}, {}
     for x in out:
         grupo = (not serve_para_o_modelo(pedido, x.titulo), not diz_a_versao(pedido, x.titulo),
-                 _PRIORIDADE.get(lingua_do_link(x.url), 3))
+                 bool(x.titulo) and not tem_o_tipo(pedido, x.titulo), bool(comparar(pedido, x.titulo).diferentes))
         host = host_of(x.url)
         voltas[grupo, host] = voltas.get((grupo, host), 0) + 1
-        chaves[id(x)] = (*grupo, voltas[grupo, host] if _na_lista(host, lojas) else 0)
+        chaves[id(x)] = (*grupo, voltas[grupo, host] if _na_lista(host, lojas) else 0,
+                         _PRIORIDADE.get(lingua_do_link(x.url), 3))
     return sorted(out, key=lambda x: chaves[id(x)])
 
 
@@ -247,7 +256,7 @@ class PassoDaExa:
 
     @property
     def fase(self) -> int:
-        return 3 if self.passo == "d" else 2
+        return FASE_SEM_MRO if self.passo == "d" else FASE_MRO
 
     @property
     def nome(self) -> str:
@@ -271,7 +280,7 @@ def passos_da_exa(pedido: str, sites: list[str], en: str | None = None,
                   extras: tuple | list = ()) -> list[PassoDaExa]:
     """7.2: as pesquisas pela ordem, no máximo exa_pesquisas (as em inglês contam). a) Se o pedido diz a marca e ela tem
     site na lista, só esse site; b) os sites dos fabricantes, sem o de a); c) as lojas obrigatórias (os sites da lista que
-    estão em [exa] lojas, no regras.toml); d) fase 3: os sites extra (das Definições), a mais das exa_pesquisas, só se as outras não
+    estão em [exa] lojas, no regras.toml); d) fase 2: os sites extra (sem MRO, das Definições), a mais das exa_pesquisas, só se as outras não
     deram nada que sirva (algo_serve). Todas em português; a em inglês só ocupa uma pesquisa que sobre, a seguir à
     última dos fabricantes, e nunca tira o lugar às lojas. Um pedido de um aparelho da lista (Raspberry Pi, Arduino...),
     que nenhum fabricante da lista faz, salta a b) e vai logo às lojas. Quando cada uma se faz: linha_comparada (7.10)."""
@@ -444,6 +453,147 @@ def codigo_no_titulo(titulo: str) -> str | None:
     nome = _NORMA.sub(" ", nome_da_pagina(titulo))
     cod = codigo_no_pedido(nome)
     return cod if cod and not codigo_modelo(cod) and len(norm_ref(cod)) >= 5 else None
+
+
+_ROTULO_DA_LOJA = re.compile(
+    r"\b(?:refer[êe]ncia|reference|ref\.?|sku|(?:c[óo]digo|c[óo]d\.?)(?:\s+(?:do\s+|de\s+)?(?:artigo|produto))?|"
+    r"art(?:icle|igo)?\.?\s*-?\s*(?:n[ro.º]*|number))\s*[:#]?\s*([A-Z0-9][A-Z0-9./-]{2,30}[A-Z0-9])(?![\w-])", re.I)
+PERTO_ANTES, PERTO_DEPOIS = 600, 1500  # o texto à volta do código da loja, onde está a descrição do produto
+
+
+def codigo_da_loja(texto: str, url: str = "") -> str | None:
+    """O código que a loja dá ao produto, escrito com um rótulo ("Referência: AB54168", "Reference ELETR0384", "SKU").
+    Com vários na página, só o que também está no endereço. Não é a referência do fabricante (1.7)."""
+    achados: dict[str, str] = {}
+    for m in _ROTULO_DA_LOJA.finditer(texto or ""):
+        n = norm_ref(m[1])
+        if len(n) >= 5 and re.search(r"\d", n) and not _NORMA.match(m[1]):
+            achados.setdefault(n, m[1])
+    if len(achados) == 1:
+        return next(iter(achados.values()))
+    no_endereco = norm_ref(unquote(urlparse(url).path).rstrip("/").rsplit("/", 1)[-1])
+    return next((c for n, c in achados.items() if no_endereco.endswith(n)), None)
+
+
+def perto_do_codigo(texto: str, codigo: str | None) -> str:
+    """O texto à volta do código da loja com o rótulo: o resto da página (menus, avaliações, outros produtos) não conta."""
+    m = next((m for m in _ROTULO_DA_LOJA.finditer(texto or "") if codigo and m[1] == codigo), None)
+    return zona_do_produto(texto[max(0, m.start() - PERTO_ANTES):m.end() + PERTO_DEPOIS]) if m else ""
+
+
+def medidas_por_confirmar(pedido: str, titulo: str, texto: str = "") -> tuple[list[list[str]], tuple[str, ...]]:
+    """4.10: as características do pedido numa página sem referência ou que não se leu: (medidas, as que o título
+    contraria). Conta o título; o que ele não diz procura-se no texto à volta do código da loja, que só confirma: aí,
+    um valor diferente mostra-se, mas fica por confirmar."""
+    from .caracteristicas import comparar  # aqui: caracteristicas importa este módulo
+    c = comparar(pedido, titulo or "")
+    no_texto = {m[:2]: m for m in comparar(pedido, titulo or "", texto, pagina_do_produto=True).medidas} if texto else {}
+    out = []
+    for m in c.medidas:
+        if m[3] == POR_CONFIRMAR and m[:2] in no_texto:
+            m = no_texto[m[:2]]
+        out.append([*m[:3], POR_CONFIRMAR if m[3] == NAO_CONFERE else m[3]])
+    return out, c.diferentes
+
+
+# 7.6: palavras de um título que não dizem o que o produto é: as da página e da loja
+_DA_PAGINA = frozenset("pagina paginas page pages produto produtos product products artigo artigos article articles "
+                       "item items loja shop store portugal espana spain comprar compre buy online".split())
+
+
+@lru_cache(maxsize=1)
+def _marcas_inteiras() -> re.Pattern:
+    """Os nomes das marcas de mais de uma palavra ("mean well", "phoenix contact"), sem acentos: no título, a segunda
+    palavra também é da marca."""
+    from .medidas import MARCAS_POR_AREA, OUTRAS_MARCAS
+    nomes = {" ".join(sem_acentos(m).lower().split()) for m in (*(m for v in MARCAS_POR_AREA.values() for m in v),
+                                                                *OUTRAS_MARCAS)}
+    varias = sorted((n for n in nomes if " " in n), key=len, reverse=True)
+    return re.compile(r"\b(?:" + "|".join(re.escape(n) for n in varias) + r")\b" if varias else r"(?!)")
+
+
+def opcao_que_nao_se_mostra(pedido: str, titulos: list[str], medidas: list[list[str]], site: str = "",
+                            marca: str | None = None, serie_do_fabricante: bool = False) -> str | None:
+    """7.6: porque é que uma opção (uma página que não se comparou com o pedido: não se leu, não mostra a referência, é
+    uma série, uma categoria ou uma lista) não aparece; None se aparece. titulos: o que a Exa e a página dizem dela;
+    medidas: as do pedido no título (medidas_por_confirmar). Com um código no pedido, aparece (o código decide).
+    Só se esconde com prova; o que não se sabe fica Falta confirmar:
+    - O título diz outro material: tem palavras que dizem o que é, nenhuma diz o tipo do pedido, e não confirma tudo o
+      que o pedido pede ("Double Knuckle Joint" para "casquilho duplo 3/4"). Um título só com um código, a marca ou
+      palavras da página ("Produto 1") não diz nada; um que confirma tudo pode dizer o tipo noutra língua ("Double
+      nipple E-3/4-3/4-MS"), a não ser que diga outro tipo da tabela ("Eletroválvula 1/4" para "racor 1/4"): ficam.
+    - Num tipo que a tabela dos tipos não conhece, o título diz o tipo, com outras palavras, e nada do que o pedido
+      pede, num pedido com uma palavra que diz de que tipo é ("CASQUILHO E14 P/ABAJUR" para "casquilho duplo 3/4"):
+      essa palavra é o que distingue um casquilho de outro. Ficam: um tipo da tabela (tem as regras dele), a série de
+      um fabricante (depende do modelo), um título só com o tipo ("Casquilhos": a página pode dizer o resto) e um
+      pedido só com medidas ("Parafusos de cabeça sextavada" para "parafuso M8x30": podem estar na página)."""
+    from .caracteristicas import _PALAVRAS_DOS_TIPOS, tem_o_tipo  # aqui: caracteristicas importa este módulo
+    from .medidas import MARCAS_COMUNS, marca_reconhecida
+    from .texto import terms
+    from .tipos import e_do_tipo, palavras_do_material, tipo_do_pedido, tipo_do_produto
+    # o título todo: há lojas que escrevem o código antes do "|" e o nome depois ("SC0748 | Fuente de alimentación")
+    titulos = list(dict.fromkeys(t for x in titulos if (t := " ".join((x or "").split()))))
+    if codigo_no_pedido(pedido) or not titulos:
+        return None
+    texto = " ".join(titulos)
+    tipo = tipo_do_pedido(pedido)
+
+    def do_tipo(t: str) -> bool:
+        """O texto diz o tipo: pela tabela dos tipos ou como o tipo se escreve noutras línguas ("Fuente para
+        Raspberry Pi"); o que faz dele outra coisa ("cilindro de fechadura") não."""
+        if tipo is not None:
+            if e_do_tipo(tipo, t, "", marca) or (" " not in t and t in _PALAVRAS_DOS_TIPOS):
+                return True
+            if tipo.nao and tipo.nao.search(" ".join(sem_acentos(t).lower().split())):
+                return False
+        return tem_o_tipo(pedido, t, certeza=True)
+    codigos = [c for t in titulos if (c := codigo_no_titulo(t))]
+    nome = nome_da_pagina(titulos[-1])
+    mostrar = (titulos[-1] if not nome or nome in codigos else nome)[:80]  # o da página; "K-0532 | Caja...": todo
+    resto = _NORMA.sub(" ", texto)
+    for c in codigos:
+        resto = resto.replace(c, " ")
+    da_loja = set(terms((site or "").replace(".", " "))) | _DA_PAGINA
+    # as palavras que dizem o que é (sem números, unidades, cores, marcas nem as da loja e da página)
+    resto = _marcas_inteiras().sub(" ", " ".join(sem_acentos(resto).lower().split()))
+    palavras = [w for w in palavras_do_material(resto) if w.isalpha() and w not in da_loja
+                and w not in MARCAS_COMUNS and not marca_reconhecida(w)]
+    pedidas = [m for m in medidas if m[0] != "o que é"]
+    if not do_tipo(texto):
+        if not palavras:
+            return None
+        if tipo_do_produto(texto, marca) is None and pedidas and all(m[3] == CONFERE for m in pedidas):
+            return None  # confirma tudo: pode dizer o tipo noutra língua
+        return f"o título («{mostrar}») não diz {_o_tipo_do_pedido(pedido)}: é outro material"
+    if not pedidas or serie_do_fabricante or any(m[3] in (CONFERE, MUDA) for m in pedidas):
+        return None
+    # um tipo da tabela tem as regras dele (a primeira parte); só medidas por confirmar, ou só o tipo: o resto pode
+    # estar na página
+    if tipo is not None or not any(m[0] == "característica" for m in pedidas) or all(do_tipo(w) for w in palavras):
+        return None
+    return f"o título («{mostrar}») não confirma nada do que o pedido diz ({', '.join(m[1] for m in pedidas[:3])})"
+
+
+def _o_tipo_do_pedido(pedido: str) -> str:
+    """O tipo do pedido numa frase: "que é um racor" (o da tabela dos tipos) ou "«casquilho»" (a palavra do pedido)."""
+    from .caracteristicas import _como_no_pedido, o_que_se_pede, pedido_inicial
+    from .tipos import tipo_do_pedido, um
+    tipo = tipo_do_pedido(pedido)
+    if tipo is not None:
+        return f"que é {um(tipo.nome)}"
+    o_que = o_que_se_pede(pedido_inicial(pedido))
+    return f"«{_como_no_pedido(o_que, pedido)}»" if o_que else "o tipo de material"
+
+
+def resumo_das_medidas(medidas: list[list[str]]) -> str:
+    """"Confere: IP65, 30 W. Muda: 6500 K (pediu 6000 K). Por confirmar: tripé." Vazio se nada se encontrou."""
+    confere = [m[1] for m in medidas if m[3] == CONFERE]
+    muda = [f"{m[2]} (pediu {m[1]})" for m in medidas if m[3] == MUDA]
+    if not confere and not muda:
+        return ""
+    falta = [m[1] for m in medidas if m[3] == POR_CONFIRMAR and m[0] != "marca"]  # a do site já se vê na linha
+    return " ".join(f"{nome}: {', '.join(x)}." for nome, x in (("Confere", confere), ("Muda", muda),
+                                                              ("Por confirmar", falta)) if x)
 
 
 def referencia_no_endereco(url: str, texto: str) -> str | None:

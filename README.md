@@ -275,25 +275,27 @@ Quando a base local, os catálogos e as lojas não chegam, o programa pode procu
    `smc.eu`, `siemens.com` e `telemecaniquesensors.com`) e o limite do mês (`"limite_mensal": 1000`).
 
 Quando se procura:
-- sozinha, só quando as lojas não deram exato, provável nem a confirmar. Se só deram "a confirmar", aparece o botão
-  **Avançar Fase 2**, que conta para o limite;
-- num pedido vago, não se gasta nenhuma pesquisa: o programa diz o que falta indicar e mostra **Avançar Fase 2**.
+- primeiro (REGRAS.md 6.8): fase 1, **MRO** (os sites predefinidos); fase 2, **Sem MRO** (os sites extra); e só sem
+  um Igual da Exa, a fase 3, o **motor de busca** (a base, as lojas e o motor). Com a Exa desligada só há a fase 3;
+- num pedido vago, não se gasta nenhuma pesquisa: o programa diz o que falta indicar, faz a fase 3 e mostra
+  **Procurar em MRO**, que conta para o limite.
   Mínimos: racor (forma e medida do tubo ou rosca), tubo (diâmetro exterior), sensor (tipo), fonte (tensão de saída e
   corrente ou potência), eletroválvula (tensão da bobina e rosca ou vias), cilindro (diâmetro e curso) e interruptor
   inversor (aparelhagem de parede ou comutador de fontes). Um pedido com código, com o nome de uma série ou
   com o modelo a que se destina ("fonte para Raspberry Pi 5") nunca fica bloqueado (`app/dominio/essenciais.py`);
-- com sites extra, há também **Avançar Fase 3**, que procura só neles. Cada botão faz só a sua fase.
+- com sites extra, há também **Procurar sem MRO**, que procura só neles. Cada botão faz só a sua fase.
 
 Como se procura (REGRAS.md 7.2 e 7.10):
 - no máximo 3 pesquisas por pedido, contando as em inglês, por esta ordem: a) se o pedido diz a marca e ela tem site
   na lista, só esse site; b) os sites dos fabricantes; c) por fim, as lojas obrigatórias; d) os sites extra, com uma
-  pesquisa a mais, só se os outros não derem nada que sirva, ou com o botão **Avançar Fase 3**. As lojas da lista e o site de cada
+  pesquisa a mais, só se os outros não derem nada que sirva, ou com o botão **Procurar sem MRO**. As lojas da lista e o site de cada
   marca estão no `regras.toml`, na secção `[exa]`. Todas em português; uma em inglês só se sobrar uma pesquisa, a
   seguir à última dos fabricantes;
-- a tabela tem uma secção por fase: **Motor de busca**, **Exa, sites predefinidos** e **Fora de MRO's** (os sites
-  extra); uma fase sem resultados fica vazia;
+- a tabela tem uma secção por fase, pela ordem: **Fase 1 · MRO**, **Fase 2 · Sem MRO** (os sites extra) e
+  **Fase 3 · Motor de busca**; uma fase sem resultados fica vazia;
 - uma pesquisa só poupa a seguinte se tiver dado uma linha comparada (Igual, Falta confirmar com o código ou Muito
-  parecido). Uma página de série, um PDF ou uma página que não se leu não contam;
+  parecido). Uma página de série, uma página que não se leu ou uma linha com o tipo de material por confirmar não
+  contam;
 - para a Exa vai só o texto do material, os sites e o país (nunca o projeto nem o cliente). A Exa só dá os links;
 - as páginas lê-as o programa, com o leitor de sempre (só os sites da lista, com o robots.txt): primeiro as páginas em
   português, depois em inglês, as outras línguas no fim, e o mesmo artigo noutro país só uma vez. Até 5 páginas por
@@ -310,12 +312,19 @@ Como se procura (REGRAS.md 7.2 e 7.10):
   uma compara-se como um produto: é a página do artigo que confirma (o "3/8" de um código não diz se é G ou NPT). Mais
   de 2 empatadas, ou um artigo que não se lê: ficam opção com o código, "Variante da série; página do artigo não
   lida.", e só se guardam com confirmação. Não se gasta nenhuma pesquisa a mais na Exa: até 2 páginas a mais por
-  pedido, dentro dos 20 s. Um PDF, uma
-  categoria ou uma página que não se leu (só com JavaScript, robots.txt, HTTP 403, certificado) também ficam opção, só
-  com o link e sem referência, e não se podem guardar. Exceção: uma página que não se leu com um código no título
+  pedido, dentro dos 20 s. Um PDF (catálogo, folheto, ficha técnica) não é um produto: não aparece, não se descarrega
+  e não gasta uma das 5 páginas (a ficha técnica de um produto lê-se a partir da página dele). Uma
+  categoria ou uma página que não se leu (só com JavaScript, robots.txt, HTTP 403, certificado) ficam opção, só
+  com o link e sem referência, e não se podem guardar. Uma opção de outro material não aparece (fica no **Porquê?**):
+  um título que não diz o tipo do pedido nem confirma tudo o que se pede ("Double Knuckle Joint" para "casquilho
+  duplo 3/4"), ou, num tipo que a app não conhece, que o diz com outras palavras e nada do que se pede ("CASQUILHO E14
+  P/ABAJUR"). Só se esconde com prova: um título que só diz o tipo ("Casquilhos") fica. O tipo também se reconhece
+  noutras línguas ("Double nipple" é um casquilho duplo). Exceção: uma página que não se leu com um código no título
   (`6EP1333-2BA20 - Siemens SiePortal`) mostra esse código, com "Código no título; página não verificada"; fica opção,
   acima das alternativas com características diferentes, e guardá-la pede confirmação. O robots.txt e o HTTP 403
   nunca se contornam;
+- Nessas linhas, a **Dúvida** começa pelo que confere com o pedido ("Confere: IP65, 30 W. Por confirmar: tripé."), lido no
+  título ou na página; o código próprio da loja aparece como "Loja: AB54168" e não se guarda como referência.
 - cada linha diz de onde veio, no fornecedor (`Exa · festo.com`), e o **Porquê?** mostra cada pesquisa e cada página.
   Nada entra nas referências validadas sem carregar em **Guardar marcadas**.
 
@@ -332,7 +341,7 @@ Custos e falhas:
 |---|---|
 | Projetos | Cada projeto fica na sua pasta. Os projetos ficam em `Documentos\ArticLab\Projetos`, que o programa cria ao abrir. **Novo projeto** abre o explorador de ficheiros nessa pasta: escolha a pasta da obra, ou crie uma com **Nova pasta**. Escolher a própria pasta dos projetos (ou uma acima dela, como Documentos) pede o nome e cria lá dentro a pasta do projeto. Um projeto também pode ficar noutro sítio (ex: numa pasta de rede): basta escolher essa pasta. A base de dados do programa fica em `<pasta do projeto>\ArticLab\projeto.db`; os orçamentos, as fotos e as exportações abrem nessa pasta. O projeto aberto aparece no botão ao lado dos menus (clicar mostra os outros, por ordem alfabética) e no título da janela; também em **Ficheiro > Projetos**. **Abrir projeto** (`Ctrl+Shift+O`) abre o de uma pasta: uma pasta mudada de nome ou de sítio no explorador volta a abrir-se assim, e uma cópia da pasta passa a ser um projeto à parte. Só o projeto aberto prende a pasta: as dos outros podem mudar de nome com o programa aberto. **Apagar projeto** tira só a base de dados do programa: a pasta e os seus outros ficheiros ficam. Os projetos de antes (em `data\projetos\<id>`) continuam a abrir; **Ficheiro > Mudar o projeto de pasta** passa-os para uma pasta sua. Numa pasta de rede, não abra o mesmo projeto em dois PCs ao mesmo tempo (para isso há a rede local) |
 | Pesquisa | Na barra à esquerda, como num chat: em cima o nível (LOW, MEDIUM, HIGH), **Orçamento**, **Foto** e **Opções**; ao meio a conversa; em baixo a caixa de texto e a lupa, que envia (o `Enter` também). Os resultados ficam à direita, com a altura toda; pesquisar com outro separador à frente traz os resultados para a frente. `Ctrl+B` esconde a barra, para os resultados ficarem com a largura toda; arrastar a beira alarga-a |
-| Conversa | Sem conversa, só a primeira pergunta, ao centro, com as opções por baixo. O programa pergunta um passo de cada vez e responde-se com um clique. Primeiro o tipo de material (Automação, Elétrico, Mecânico, Pneumático); depois, **com motor**, é ele que decide o que falta perguntar para aquele material (até 6 perguntas num só pedido: medidas, tensão, polos, rosca, norma, marca...), com as opções escritas como as lojas escrevem; o que o pedido já diz não se pergunta. Escrever o que procura (ex: `10 x cilindro Festo`) também começa as perguntas; um código (ex: `5SY4116-7`) pesquisa logo. Todas as perguntas têm **Não sei** e **Outro** (escreve-se a resposta na caixa por baixo); um **Não sei** numa pergunta que decide o resto (ex: que material é) faz o motor perguntar de outra maneira, no máximo 2 pedidos por material. Enganou-se? Clique na resposta já dada (ex: `Elétrico`) para voltar a essa pergunta, ou em **Voltar**; **Recomeçar** (`Ctrl+G`) volta ao início. Nas características e na marca pode escolher várias (cada uma dá uma pesquisa, até 12 de uma vez). No fim mostra o que vai pesquisar, com o nome de cada medida (`cilindro pneumático Festo diâmetro 32 mm curso 100 mm`), para a verificação saber o que é cada número, e só pesquisa ao carregar em **Pesquisar**. Se o pedido foi escrito, as respostas vão depois de ` · ` (`caixa para raspberry pi 5 · Plástico ABS`): as respostas contam como o resto do pedido (`REGRAS.md`, 2.14). **Ver no Google** abre no navegador uma pesquisa normal do Google já com essas especificações (as várias opções juntas com `OR`, com as páginas de Portugal primeiro). O programa não lê esses resultados, e é a pessoa que confirma se a loja entrega em Portugal continental. **Sem motor** (ou se ele falhar: sem quota, sem rede) seguem as perguntas fixas dos materiais habituais, e o que se escreve pesquisa logo. As respostas e os resultados ficam na conversa; o histórico completo fica no separador Histórico. Com uma marca pedida, um produto de outra marca não serve (`REGRAS.md`, 3.2) |
+| Conversa | Sem conversa, só a primeira pergunta, ao centro, com as opções por baixo. O programa pergunta um passo de cada vez e responde-se com um clique. Primeiro o tipo de material (Automação, Elétrico, Mecânico, Pneumático); depois, **com motor**, é ele que decide o que falta perguntar para aquele material (até 6 perguntas num só pedido: medidas, tensão, polos, rosca, norma, marca...), com as opções escritas como as lojas escrevem; o que o pedido já diz não se pergunta. Escrever o que procura (ex: `10 x cilindro Festo`) também começa as perguntas; um código (ex: `5SY4116-7`) pesquisa logo. Todas as perguntas têm **Não sei** e **Outro** (escreve-se a resposta na caixa por baixo); um **Não sei** numa pergunta que decide o resto (ex: que material é) faz o motor perguntar de outra maneira, no máximo 2 pedidos por material. Enganou-se? Clique na resposta já dada (ex: `Elétrico`) para voltar a essa pergunta, ou em **Voltar**; **Recomeçar** (`Ctrl+G`) volta ao início. Nas características e na marca pode escolher várias (cada uma dá uma pesquisa, até 12 de uma vez). No fim mostra o que vai pesquisar, com o nome de cada medida (`cilindro pneumático Festo diâmetro 32 mm curso 100 mm`), para a verificação saber o que é cada número, e só pesquisa ao carregar em **Pesquisar**. Por baixo mostra o que se vai comparar: o tipo de material, o código e as características em grupos (`Tem de ser igual`, `Igual ou superior`, `Pode diferir` com o limite, como `6000 K (± 500 K)`, e os números sem unidade), e avisa quando, só com o tipo ou a marca, os resultados ficam Falta confirmar (`REGRAS.md`, 9.10). Nada do que se escreveu se perde no texto do motor: se ele perde ou muda alguma coisa, pesquisa-se o pedido escrito (9.8). O que o motor deduz e o pedido não diz pergunta-se, com esse valor como opção (`Tensão: 5,1 V? O pedido não o diz.`, 9.9). Um número escrito em **Outro** leva a unidade das opções (`24` com `12V DC` e `24V DC`: `24V DC`, 9.11). Se o pedido foi escrito, as respostas vão depois de ` · ` (`caixa para raspberry pi 5 · Plástico ABS`): as respostas contam como o resto do pedido (`REGRAS.md`, 2.14). **Ver no Google** abre no navegador uma pesquisa normal do Google já com essas especificações (as várias opções juntas com `OR`, com as páginas de Portugal primeiro). O programa não lê esses resultados, e é a pessoa que confirma se a loja entrega em Portugal continental. **Sem motor** (ou se ele falhar: sem quota, sem rede) seguem as perguntas fixas dos materiais habituais, e o que se escreve pesquisa logo. As respostas e os resultados ficam na conversa; o histórico completo fica no separador Histórico. Com uma marca pedida, um produto de outra marca não serve (`REGRAS.md`, 3.2) |
 | Todas as opções | Cada pesquisa procura no catálogo completo de todos os sites (feito com o mapa de cada site e mantido em dia em segundo plano) e mostra, a seguir à resposta, **todos os produtos que correspondem ao pedido**, com a confiança **opção** (as alternativas, diferentes do pedido, ficam no fim). Ex: "cabo" dá todos os cabos da Sonepar e da kaiserkraft; "disjuntor 16A" dá todos os disjuntores de 16 A. Um produto cuja referência a loja ainda não mostrou aparece com n/d: clique duas vezes na linha (ou botão direito > **Ler a referência na loja**) e o programa lê-a na página. Um pedido com código não leva opções; a comparação de motores também não. Com um tipo de material conhecido no pedido (ex: cilindro pneumático), as opções de outro tipo escondem-se ("12 opções de outro tipo escondidas", com **Mostrar**), e as que não dizem o tipo vão para o fim. **Filtrar** ajuda a escolher numa lista grande |
 | Menus e atalhos | Barra no topo, à esquerda, como no VS Code: **Ficheiro** (novo, abrir, projetos, pasta do projeto, importar orçamento, exportar), **Pesquisa** (nova pesquisa, foto, opções), **Resultados** (guardar, rejeitar, pedidos de preço), **Ver** (separadores, barra da pesquisa, ecrã inteiro), **Definições** (motores, sites, rede local, uso, motor a usar) e **Ajuda**. Atalhos: `Ctrl+N` novo projeto, `Ctrl+Shift+O` abrir projeto, `Ctrl+O` importar orçamento, `Ctrl+E` exportar, `Ctrl+F` nova pesquisa, `Ctrl+G` recomeçar as perguntas, `Ctrl+S` guardar marcadas, `Ctrl+1` a `Ctrl+5` separadores, `Ctrl+Shift+1` a `Ctrl+Shift+3` nível de pesquisa, `Ctrl+B` barra da pesquisa, `F11` ecrã inteiro, `Ctrl+,` Definições, `F1` lista de atalhos. `Alt` abre os menus pelo teclado |
 | Ecrã | Abre maximizada; `F11` ecrã inteiro. Cabe em 1278 x 661 (portátil Full HD a 150%), com a primeira pergunta inteira à vista; quando a conversa não cabe, desliza (fica sempre à vista a última mensagem) em vez de esmagar as linhas |
@@ -490,24 +499,33 @@ avaliação não entram no contador da app; o resumo de cada modo diz quantas fo
 ## Testes
 
 ```powershell
-scripts\correr_testes.bat                     # todos
-scripts\correr_testes.bat regras              # um grupo: regras, pesquisa, interface ou dados
+scripts\correr_testes.bat rapida              # nível 1: só as regras da pesquisa (~170 casos, sem janelas)
+scripts\correr_testes.bat regras              # nível 2: um grupo (regras, pesquisa, interface ou dados)
 scripts\correr_testes.bat interface escrita   # grupos e áreas juntos (as áreas em baixo)
+scripts\correr_testes.bat                     # nível 3: todos
+scripts\correr_testes.bat falhados            # só os que falharam da última vez (junta-se a outros nomes)
 scripts\correr_testes.bat -x                  # para no primeiro erro (aceita opções do pytest)
 ```
 
-Os grupos servem para não esperar pela bateria toda a cada mudança: corre-se o grupo do que mudou e as áreas dos testes
-novos. Uma mudança nas regras do domínio (`app/dominio`), que todos usam, ou uma mudança grande, corre a bateria toda,
-e também antes de cada commit.
+A bateria tem três níveis, para não esperar pelos testes todos a cada mudança:
+
+| Nível | Corre | Quando |
+|---|---|---|
+| 1. `rapida` | As áreas que só testam regras do `REGRAS.md`: `caracteristicas`, `regras`, `texto`, `leituras`, `resultado`, `fases`, `fontes_pode_servir`, `regras_ficheiro`, `referencia_certa` | A cada mudança |
+| 2. Grupo | O grupo do que mudou e as áreas dos testes novos (cada grupo tem 400 testes no máximo; passando, divide-se) | Quando se muda essa parte |
+| 3. Todos | A bateria toda | Mudança nas regras do domínio (`app/dominio`), mudança grande, antes de cada commit |
+
+Depois de uma correção, `falhados` corre só o que falhou da última vez. A memória do pytest fica em
+`%LOCALAPPDATA%\ArticLab\pytest_cache`, fora da pasta do projeto.
 
 | Grupo | Áreas |
 |---|---|
 | `regras` | `caracteristicas`, `regras`, `texto`, `fase2_comparacao`, `referencia_certa`, `codigos`, `tipos`, `escrita`, `fichas`, `paginas`, `confirmacao`, `fontes_pode_servir`, `regras_ficheiro`, `leituras`, `resultado` |
 | `pesquisa` | `fase1_pesquisa`, `exa`, `catalogo_fontes`, `robustez`, `local_confirmado`, `opcoes`, `niveis`, `motor_falha`, `motor_pausa`, `avisos_motor`, `teste_ligacao`, `servicos`, `avaliacao` |
-| `interface` | `ui`, `janela`, `tabela`, `conversa`, `pesquisa_guiada`, `questionario`, `instancia_unica` |
+| `interface` | `ui`, `janela`, `tabela`, `conversa`, `pesquisa_guiada`, `questionario`, `instancia_unica`, `historico` |
 | `dados` | `copias`, `fase3_validacao_bd`, `fase4_orcamento_emails`, `fase5_fotos`, `fase6_sync`, `logs`, `uso`, `arquitetura`, `dependencias` |
 
-931 testes, todos em `scripts\testes\test_articlab.py`, com os sites e motores falsos que usam. O ficheiro está dividido
+935 testes, todos em `scripts\testes\test_articlab.py`, com os sites e motores falsos que usam. O ficheiro está dividido
 por áreas, e o nome de cada teste começa pela área (`test_<área>__…`), por isso `correr_testes.bat niveis` corre só essa:
 
 | Área | Testa |
@@ -519,10 +537,11 @@ por áreas, e o nome de cada teste começa pela área (`test_<área>__…`), por
 | `confirmacao`, `local_confirmado` | Preço, marca e descrição confirmados na página; referências guardadas confirmadas na loja |
 | `paginas`, `fichas`, `fontes_pode_servir` | Medidas só no que é do produto na página da loja (excertos da página real da Sonepar) e na ficha técnica (excertos de fichas reais); fontes com mais corrente que servem |
 | `regras_ficheiro`, `leituras`, `resultado` | O `regras.toml` e a tabela do `REGRAS.md`; as leituras da versão 3 (temperatura, cor da luz, altura, máximos, intervalos, opções, marcas antigas, estado do produto); os resultados, a ordem e os exemplos obrigatórios (secções 4, 5 e 11) |
-| `ui`, `janela`, `tabela`, `pesquisa_guiada`, `conversa`, `instancia_unica`, `teste_ligacao` | Interface, ecrãs de portátil, menus, tabela de resultados, uma só janela, testes de ligação e arranque rápido |
+| `ui`, `janela`, `tabela`, `pesquisa_guiada`, `conversa`, `instancia_unica`, `historico`, `teste_ligacao` | Interface, ecrãs de portátil, menus, tabela de resultados, histórico por dias, uma só janela, testes de ligação e arranque rápido |
 | `motor_pausa`, `opcoes` | Motor sobrecarregado: limites de tempo, dois 503 seguidos, pausa de 5 minutos e "Tentar agora"; opções do catálogo por tipo de material |
 | `codigos`, `tipos`, `questionario` | Códigos-modelo, código diferente do pedido e variantes; o tipo de material sem motor; o que o pedido já diz não se pergunta |
 | `exa` | Pesquisa na Web com uma Exa e sites de fabricantes falsos: quando se chama, pedido vago, línguas, páginas, séries, cache, limite do mês e falhas (nunca chamam a Exa) |
+| `fases` | As três fases da pesquisa (REGRAS.md 6.8): MRO, sem MRO e o motor de busca por fim; secções e linhas guardadas com a ordem antiga |
 | `referencia_certa` | A referência certa só pela descrição: zona do produto, nível pelas características, ordem, subtipos, saída/contacto/fios/cabo, gamas, código no título, marcas (erros só a partir de 6 letras), LOW sem motor primeiro, Exa desligada, vários que servem ficam Igual, palavras do pedido que nenhuma regra lê (casos reais: sensor Telemecanique e fonte Siemens PSU100S) |
 | `escrita` | Números por extenso, milímetros quadrados, palavras mal escritas: sugestões, pergunta na conversa e na janela |
 | `avaliacao` | Casos da avaliação, contas e causas dos erros (Igual errado e Certa excluída têm de ser 0), reservados, comparação com a anterior, respostas gravadas, "Juntar à avaliação" |
