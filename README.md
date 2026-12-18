@@ -379,6 +379,7 @@ Cada parte é um módulo independente; a pesquisa só os coordena. Dependências
 | `app/dominio/fichas.py` | O que a ficha técnica confirma das medidas por confirmar (rótulos, linhas, tensão de comando, poder de corte). |
 | `app/infra/cache_fichas.py` | Fichas técnicas já lidas, guardadas 30 dias em `data\fichas\`. |
 | `app/servicos/pesquisa_web.py` | Pesquisa na Web (Exa): as pesquisas, as páginas lidas, os limites de tempo e o que fica opção. |
+| `app/dominio/tradutor.py` | O vocabulário técnico em português, inglês e espanhol, num só sítio: o produto de uma página em inglês ou espanhol lido em português (o pedido é sempre em português; o texto original fica, e é o que se mostra), o pedido em inglês para a Exa, as palavras do pedido noutras línguas (latão = brass = latón), os sinónimos e como se escreve cada tipo de material noutras línguas. Uma palavra nova entra aqui. |
 | `app/dominio/descoberta_web.py`, `app/dominio/essenciais.py` | Quando se procura na Web, as línguas e a ordem dos links, o que se lê de uma página de fabricante; o mínimo que cada material tem de dizer. |
 | `app/fontes/exa.py`, `app/fontes/fabricantes.py` | O pedido à Exa (chave em `EXA_API_KEY`) e a leitura das páginas de fabricantes; a marca e o tipo de página (artigo, série, categoria) de cada site. |
 | `app/infra/uso_exa.py` | Pesquisas na Web guardadas 7 dias e o contador do mês e de cada dia, neste PC (`data\exa\`). |
@@ -511,7 +512,7 @@ A bateria tem três níveis, para não esperar pelos testes todos a cada mudanç
 
 | Nível | Corre | Quando |
 |---|---|---|
-| 1. `rapida` | As áreas que só testam regras do `REGRAS.md`: `caracteristicas`, `regras`, `texto`, `leituras`, `resultado`, `fases`, `fontes_pode_servir`, `regras_ficheiro`, `referencia_certa` | A cada mudança |
+| 1. `rapida` | As áreas que só testam regras do `REGRAS.md`: `caracteristicas`, `regras`, `texto`, `leituras`, `resultado`, `fases`, `fontes_pode_servir`, `regras_ficheiro`, `referencia_certa`, `tradutor` | A cada mudança |
 | 2. Grupo | O grupo do que mudou e as áreas dos testes novos (cada grupo tem 400 testes no máximo; passando, divide-se) | Quando se muda essa parte |
 | 3. Todos | A bateria toda | Mudança nas regras do domínio (`app/dominio`), mudança grande, antes de cada commit |
 
@@ -520,12 +521,12 @@ Depois de uma correção, `falhados` corre só o que falhou da última vez. A me
 
 | Grupo | Áreas |
 |---|---|
-| `regras` | `caracteristicas`, `regras`, `texto`, `fase2_comparacao`, `referencia_certa`, `codigos`, `tipos`, `escrita`, `fichas`, `paginas`, `confirmacao`, `fontes_pode_servir`, `regras_ficheiro`, `leituras`, `resultado` |
+| `regras` | `caracteristicas`, `regras`, `texto`, `fase2_comparacao`, `referencia_certa`, `codigos`, `tipos`, `escrita`, `fichas`, `paginas`, `confirmacao`, `fontes_pode_servir`, `regras_ficheiro`, `leituras`, `resultado`, `tradutor` |
 | `pesquisa` | `fase1_pesquisa`, `exa`, `catalogo_fontes`, `robustez`, `local_confirmado`, `opcoes`, `niveis`, `motor_falha`, `motor_pausa`, `avisos_motor`, `teste_ligacao`, `servicos`, `avaliacao` |
 | `interface` | `ui`, `janela`, `tabela`, `conversa`, `pesquisa_guiada`, `questionario`, `instancia_unica`, `historico` |
 | `dados` | `copias`, `fase3_validacao_bd`, `fase4_orcamento_emails`, `fase5_fotos`, `fase6_sync`, `logs`, `uso`, `arquitetura`, `dependencias` |
 
-935 testes, todos em `scripts\testes\test_articlab.py`, com os sites e motores falsos que usam. O ficheiro está dividido
+939 testes, todos em `scripts\testes\test_articlab.py`, com os sites e motores falsos que usam. O ficheiro está dividido
 por áreas, e o nome de cada teste começa pela área (`test_<área>__…`), por isso `correr_testes.bat niveis` corre só essa:
 
 | Área | Testa |
@@ -543,6 +544,7 @@ por áreas, e o nome de cada teste começa pela área (`test_<área>__…`), por
 | `exa` | Pesquisa na Web com uma Exa e sites de fabricantes falsos: quando se chama, pedido vago, línguas, páginas, séries, cache, limite do mês e falhas (nunca chamam a Exa) |
 | `fases` | As três fases da pesquisa (REGRAS.md 6.8): MRO, sem MRO e o motor de busca por fim; secções e linhas guardadas com a ordem antiga |
 | `referencia_certa` | A referência certa só pela descrição: zona do produto, nível pelas características, ordem, subtipos, saída/contacto/fios/cabo, gamas, código no título, marcas (erros só a partir de 6 letras), LOW sem motor primeiro, Exa desligada, vários que servem ficam Igual, palavras do pedido que nenhuma regra lê (casos reais: sensor Telemecanique e fonte Siemens PSU100S) |
+| `tradutor` | O vocabulário em português, inglês e espanhol: a pesquisa em inglês, as palavras e os tipos comparados noutras línguas, tudo num só módulo |
 | `escrita` | Números por extenso, milímetros quadrados, palavras mal escritas: sugestões, pergunta na conversa e na janela |
 | `avaliacao` | Casos da avaliação, contas e causas dos erros (Igual errado e Certa excluída têm de ser 0), reservados, comparação com a anterior, respostas gravadas, "Juntar à avaliação" |
 | `arquitetura`, `dependencias`, `servicos`, `logs` | Camadas e as suas dependências, serviços, registo de erros e métricas |

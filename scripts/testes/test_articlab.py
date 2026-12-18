@@ -2395,6 +2395,26 @@ def test_dependencias__tres_niveis_de_bateria():
     assert "no:cacheprovider" not in ini and "cache_dir = $LOCALAPPDATA" in ini
 
 
+def test_dependencias__falhados_junta_se_a_grupos(tmp_path):
+    """O que aconteceu: "falhados pesquisa" não correu nada (o --lf e o grupo juntos só davam os falhados que eram do
+    grupo). Com grupos ou áreas, os nomes dos que falharam juntam-se ao -k; sozinho, fica o --lf."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("ultimos_falhados", Path(__file__).parent / "ultimos_falhados.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    cache = tmp_path / "v" / "cache"
+    cache.mkdir(parents=True)
+    (cache / "lastfailed").write_text(json.dumps({
+        "scripts/testes/test_articlab.py::test_regras_ficheiro__tabela_do_regras_md_em_dia": True,
+        "scripts/testes/test_articlab.py::test_exa__opcao_de_outro_material_nao_aparece[x-y]": True,
+        "scripts/testes/test_articlab.py::test_exa__opcao_de_outro_material_nao_aparece[z]": True}), encoding="utf-8")
+    assert mod.ultimos_falhados(tmp_path) == ["test_regras_ficheiro__tabela_do_regras_md_em_dia",
+                                              "test_exa__opcao_de_outro_material_nao_aparece"]
+    assert mod.ultimos_falhados(tmp_path / "nada") == []
+    bat = (RAIZ / "scripts" / "correr_testes.bat").read_text(encoding="utf-8")
+    assert "ultimos_falhados.py" in bat and "--lf" in bat
+
+
 def test_dependencias__so_a_interface_usa_o_qt():
     for f in ficheiros():
         mods = modulos_importados(f.read_text(encoding="utf-8"), "app." + camada_de(f))
@@ -7606,7 +7626,8 @@ def test_referencia_certa__palavra_do_pedido_que_nenhuma_regra_le_nunca_se_ignor
     pedido = "eletroválvula Festo 2/2 vias G3/8 latão"
     c = comparar(pedido, "Electroválvula MN1H-2-3/8-MS 2/2 G3/8 brass", "", "Festo")
     assert ("característica", "latão", "latão", CONFERE) in c.medidas and "latão" not in c.em_falta
-    c = comparar(pedido, "Electroválvula MN1H-2-3/8-MS 2/2 G3/8", "", "Festo")
+    # sem o "-MS" no código: com ele, o código Festo já diz latão (regra 3.25)
+    c = comparar(pedido, "Electroválvula MN1H-2-3/8 2/2 G3/8", "", "Festo")
     assert ("característica", "latão", "", POR_CONFIRMAR) in c.medidas and "latão" in c.em_falta
     assert not [m for m in c.medidas if m[0] == "característica" and m[1] in ("vias", "Festo", "eletroválvula")]
     [r] = rank_candidates([candidate(pedido, None, "MN1H-2-3/8-MS", "Festo", "f", "Electroválvula MN1H 2/2 G3/8",
@@ -9138,6 +9159,7 @@ def test_janela__barra_de_cima_mostra_o_motor_e_a_exa(janela_medida, monkeypatch
     processar()
     assert w.engine_status.text() == "Pronto" and w.uso_motor.text() == "Faltam 15 de 20" and w.uso_motor.isVisible()
     assert w.barra_exa.value() == 30 and w.barra_exa.text() == "30%" and "3 de 10" in w.barra_exa.toolTip()
+    assert w.b_exa.text().strip() == "Web (Exa)  3/10"  # o número por extenso: o da barra, a 6 pt, não se lia
     b, barra = w.b_exa.mapTo(w, QPoint(0, 0)), w.barra_exa.mapTo(w, QPoint(0, 0))
     assert barra.y() > b.y() + w.b_exa.height() - 2 and abs(barra.x() - b.x()) < 4  # logo por baixo do botão
     PAUSA.pausar(60)
@@ -10160,9 +10182,9 @@ def test_exa__sem_o_vocabulario_o_que_confirma_tudo_fica(monkeypatch):
     """Sem a app saber como se escreve "casquilho" noutras línguas, um título que confirma tudo o que o pedido pede
     ("Double nipple E-3/4-3/4-MS": duplo e 3/4) fica; o que só partilha uma palavra ("Double Knuckle Joint") e o que
     diz outro tipo da tabela ("Eletroválvula 1/4" para "racor 1/4") não (regra 7.6)."""
-    from app.dominio import caracteristicas as cr
+    from app.dominio import caracteristicas as cr, tradutor
     from app.dominio.descoberta_web import medidas_por_confirmar, opcao_que_nao_se_mostra
-    monkeypatch.delitem(cr._TIPO_NOUTRAS_LINGUAS, "casquilho")
+    monkeypatch.delitem(tradutor.TIPO_NOUTRAS_LINGUAS, "casquilho")  # a tabela está agora no tradutor
 
     def motivo(pedido, titulo):
         return opcao_que_nao_se_mostra(pedido, [titulo], medidas_por_confirmar(pedido, titulo)[0]) or ""
@@ -10170,6 +10192,213 @@ def test_exa__sem_o_vocabulario_o_que_confirma_tudo_fica(monkeypatch):
     assert motivo(CASQUILHO, "Double nipple E-3/4-3/4-MS") == ""
     assert "é outro material" in motivo(CASQUILHO, "Double Knuckle Joint")
     assert "é outro material" in motivo("racor 1/4", "Eletroválvula 1/4")
+
+
+@pytest.mark.parametrize("pedido, produto, palavra", [
+    ("eletroválvula 2/2 G3/8 latão", "Electroválvula 2/2 G3/8 cuerpo de latón", "latão"),
+    (CASQUILHO, "Casquillo doble 3/4 latón", "duplo"),
+    ("racor cotovelo 10mm", "Racor codo 10 mm", "cotovelo"),
+    ("cabo flexível 3x1.5", "Cable flexible 3x1,5 mm2", "flexível"),
+    ("caixa estanque IP65", "Caja estanca IP65", "estanque"),
+    ("parafuso inox M8", "Tornillo acero inoxidable M8", "inox"),
+    ("racor redução 8-6", "Racor de reducción 8-6", "redução"),
+])
+def test_tradutor__palavras_do_pedido_em_espanhol(pedido, produto, palavra):
+    """As lojas de Espanha (es.rs-online.com, es.rubix.com) escrevem em espanhol: latón, doble, codo, estanca,
+    inoxidable confirmam latão, duplo, cotovelo, estanque, inox, como em inglês (regra 3.19)."""
+    [m] = [m for m in comparar(pedido, produto, "", None).medidas if m[1] == palavra]
+    assert m[3] == CONFERE
+
+
+def test_tradutor__tipo_noutras_linguas():
+    """O tipo do material noutras línguas, num só sítio: "Tornillo hexagonal" e "Hex bolt" dizem parafuso, "Caja" diz
+    caixa; um tipo de que a app não sabe a tradução continua por confirmar, sem esconder nada (regras 3.18, 3.19)."""
+    from app.dominio.caracteristicas import tem_o_tipo
+    from app.dominio.tradutor import tipo_noutras_linguas
+    assert tem_o_tipo("parafuso inox M8", "Tornillo hexagonal M8", certeza=True)
+    assert tem_o_tipo("parafuso inox M8", "Hex bolt M8", certeza=True)
+    assert not tem_o_tipo("parafuso inox M8", "Tuerca M8", certeza=True)
+    assert tem_o_tipo("caixa estanque IP65", "Caja estanca", certeza=True)
+    assert tem_o_tipo("rolamento 6204", "Rodamiento rígido de bolas 6204", certeza=True)
+    assert "fuente" in tipo_noutras_linguas("fonte") and "laton" not in tipo_noutras_linguas("fonte")
+    assert tipo_noutras_linguas("tinteiro") == () and tem_o_tipo("tinteiro preto", "Cartucho negro")
+
+
+def test_tradutor__cabo_em_ingles_e_espanhol_le_os_condutores():
+    """O que faltava: "Cable flexible 3x1,5 mm2" não lia os condutores (só "cabo" dizia que era um cabo); "cable" é
+    a palavra inglesa e espanhola (regra 3.19)."""
+    for produto in ("Cable flexible 3x1,5 mm2", "Cabo flexível 3x1,5 mm2", "Cable H07RN-F 3G1,5"):
+        [m] = [m for m in comparar("cabo flexível 3x1.5", produto, "", None).medidas if m[0] == "condutores"]
+        assert m[3] == CONFERE, produto
+
+
+def test_tradutor__pedido_em_ingles_so_do_portugues():
+    """O pedido é em português: a pesquisa em inglês (regra 7.2) usa o glossário do tradutor, só do português; o que
+    não está no glossário fica ("niquelado"), e os tipos novos, que só servem para ler as páginas, não mudam a
+    pesquisa ("mola de gás" não vira "spring gas") (regra 3.19)."""
+    from app.dominio.tradutor import em_ingles as traduz
+    assert traduz("eletroválvula 2/2 G3/8 latão") == "solenoid valve 2/2 g3/8 brass"
+    assert traduz("casquilho niquelado") is None and traduz("mola de gás") == "mola gas"
+    assert em_ingles is traduz  # o da descoberta_web é o do tradutor
+
+
+@pytest.mark.parametrize("pedido, produto, estado", [
+    ("projetor LED 50W com tripé", "Foco LED 50W con trípode", CONFERE),
+    ("projetor LED 50W com tripé", "Foco LED 50W sin trípode", NAO_CONFERE),
+    ("projetor LED 50W com tripé", "Foco LED 50W, trípode se vende por separado", NAO_CONFERE),
+    ("projetor LED 50W com tripé", "Foco LED 50W, trípode no incluido", NAO_CONFERE),
+    ("projetor LED 50W sem tripé", "Foco LED 50W sin trípode", CONFERE),
+    ("projetor LED 50W sem tripé", "Foco LED 50W con el trípode", NAO_CONFERE),
+    ("projetor LED 50W sem tripé", "Foco LED 50W compatible con trípode", POR_CONFIRMAR),
+])
+def test_tradutor__pagina_em_espanhol_diz_se_traz_a_peca(pedido, produto, estado):
+    """Numa página em espanhol, "con", "sin", "se vende por separado" e "no incluido" dizem se o projetor traz o
+    tripé, como "com", "sem" e "vendido à parte"; num pedido "sem tripé", "compatible con" não diz que o traz
+    (regras 3.14, 3.19)."""
+    [m] = [m for m in comparar(pedido, produto, "", None).medidas if m[1].endswith("tripé")]
+    assert m[3] == estado
+
+
+def test_tradutor__estado_do_produto_em_espanhol():
+    """O estado numa página em espanhol: "segunda mano" e "Condición: usado" são usado; "puede ser usado en" não diz o
+    estado (regras 4.11, 3.19)."""
+    from app.dominio.caracteristicas import estado_lido
+    assert estado_lido("Fuente 24V segunda mano", "", "fonte 24V") == "usado"
+    assert estado_lido("Fuente 24V", "Condición: usado", "fonte 24V") == "usado"
+    assert estado_lido("Fuente 24V", "Puede ser usado en armarios", "fonte 24V") is None
+
+
+@pytest.mark.parametrize("texto, em_portugues", [
+    ("Caja estanca IP65 200x150", "caixa estanque IP65 200x150"),
+    ("Tornillos hexagonales acero inoxidable M8", "parafuso hexagonales inox M8"),
+    ("Power supply 24 V DC 5 A, single phase", "fonte de alimentacao 24 V DC 5 A, monofasico"),
+    ("Brass push-in fitting, male thread G1/4", "latao racor rapido, rosca macho G1/4"),
+    ("Foco LED 50W, trípode se vende por separado", "Foco LED 50W, tripe vendido a parte"),
+    ("Accessory for power supply", "Accessory para fonte de alimentacao"),
+    ("Red LED 5 mm", "vermelho LED 5 mm"),
+    ("Cable de red Cat6 2 m", "cabo de red Cat6 2 m"),  # espanhol: rede, não vermelho
+    ("Socket head cap screw M6", "Socket head cap parafuso M6"),  # "socket" tem dois sentidos
+    ("Raspberry Pi 5 Case, black", "Raspberry Pi 5 Case, preto"),  # "case" é caixa ou capa
+    ("Top Cable Toxfree 3x1,5", None),  # uma marca não se traduz
+    ("Electroválvula Festo MN1H-2-3/8-MS", None),  # o código não muda
+])
+def test_tradutor__produto_lido_em_portugues(texto, em_portugues):
+    """O produto em inglês ou em espanhol lê-se também em português: o original fica e a linha traduzida vem a seguir.
+    Só o que tem um sentido: códigos, medidas, marcas e palavras com dois sentidos ficam como estão (regra 3.19)."""
+    from app.dominio.tradutor import em_portugues as traduz
+    assert traduz(texto) == (texto if em_portugues is None else f"{texto}\n{em_portugues}")
+
+
+@pytest.mark.parametrize("texto", [
+    "Fonte de alimentação SITOP PSU100S 24 V DC/5 A monofásica 120/230 V AC", "Casquilho duplo 3/4 latão niquelado",
+    "Simples ou duplo?", "Uma mínima confere se for igual ou superior", "Projetor LED com tripé, foco regulável",
+    "Cinta de amarração", "Quadros Schneider Electric",
+])
+def test_tradutor__texto_portugues_fica_igual(texto):
+    """Um texto em português não ganha nada: "simples" não é o plural de "simple", "se for" não é "for", e "foco",
+    "cinta" e as marcas ficam (regra 3.19)."""
+    from app.dominio.tradutor import em_portugues as traduz
+    assert traduz(texto) == texto
+
+
+@pytest.mark.parametrize("pedido, produto, pagina, esperado", [
+    ("fonte de alimentação 24V 5A monofásica", "Power supply 24 V DC 5 A, single phase", "",
+     [("monofásico", CONFERE), ("5 A", CONFERE), ("24 V", CONFERE)]),
+    ("fonte de alimentação 24V 5A monofásica", "Power supply 24 V DC 5 A, three phase", "",
+     [("monofásico", NAO_CONFERE), ("5 A", CONFERE), ("24 V", CONFERE)]),
+    ("caixa Raspberry Pi 5 preta", "Caja para Raspberry Pi 5 roja", "",
+     [("cor preto", MUDA), ("5", CONFERE), ("Raspberry", CONFERE)]),
+    ("caixa Raspberry Pi 5 preta", "Raspberry Pi 5 Case, black", "",
+     [("cor preto", CONFERE), ("5", CONFERE), ("Raspberry", CONFERE)]),
+    ("cilindro pneumático duplo efeito 32x100", "Cilindro neumático doble efecto 32x100", "",
+     [("diâmetro 32 mm", CONFERE), ("curso 100 mm", CONFERE), ("pneumático", CONFERE), ("duplo", CONFERE),
+      ("efeito", CONFERE)]),
+])
+def test_tradutor__comparacao_com_o_produto_em_portugues(pedido, produto, pagina, esperado):
+    """As regras, escritas para o português, aplicam-se ao produto em inglês ou espanhol: monofásico ("single phase"),
+    a cor ("red", "roja", "black"), duplo efeito ("doble efecto") (regra 3.19)."""
+    assert [(m[1], m[3]) for m in comparar(pedido, produto, pagina, None).medidas] == esperado
+
+
+def test_tradutor__o_que_se_mostra_da_pagina_e_o_original():
+    """A página lê-se em português, mas o que se mostra é o que lá está escrito: "na página: «Output current 5 A»", não
+    a tradução (regra 3.19)."""
+    [m] = [m for m in comparar("fonte 24V 5A", "Fonte 24 V", "Output current 5 A", None).medidas if m[1] == "5 A"]
+    assert (m[2], m[3]) == ("5 A (na página: «Output current 5 A»)", CONFERE)
+
+
+def test_tradutor__racor_acodado_da_rs_aparece():
+    """O que aconteceu: para "racor de cotovelo NPT 1/8 8 mm Macho", o "0109 08 11 | Acoplamiento de compresión ...
+    Acodado Roscado Macho NPT 1/8 in Tubo ... 8 mm" da RS ficou escondido como outro material: "acoplamiento de
+    compresión" é um racor e "acodado" é cotovelo. A Rubix é uma loja (regras 3.18, 3.19, 7.2)."""
+    from app.dominio.descoberta_web import medidas_por_confirmar, opcao_que_nao_se_mostra
+    pedido = "racor de cotovelo · NPT 1/8 8 mm Macho"
+    titulo = ("0109 08 11 | Acoplamiento de compresión de latón Parker, Acodado Roscado Macho NPT 1/8 in Tubo Hembra "
+              "Métrica 8 mm | RS")
+    medidas = medidas_por_confirmar(pedido, titulo)[0]
+    assert all(m[3] == CONFERE for m in medidas) and len(medidas) == 4
+    assert opcao_que_nao_se_mostra(pedido, [titulo], medidas, "pt.rs-online.com", "Parker") is None
+    assert "es.rubix.com" in parametros.atual().exa_lojas
+
+
+def test_tradutor__vocabulario_so_no_tradutor():
+    """O vocabulário está num só sítio: cada palavra espanhola tem a inglesa (sem ela, um tipo deixava de ficar por
+    confirmar), e as tabelas antigas já não estão na comparação nem na pesquisa na Web (regra 3.19)."""
+    from app.dominio import caracteristicas as cr, descoberta_web as dw, tradutor as tr
+    sem_ingles = [pt for pt in tr.EM_ESPANHOL if not (tr.GLOSSARIO.get(pt) or tr.SO_NA_COMPARACAO.get(pt))]
+    assert not sem_ingles, sem_ingles
+    for nome in ("_TIPO_NOUTRAS_LINGUAS", "_EM_INGLES", "_SINONIMOS", "_COTOVELO"):
+        assert not hasattr(cr, nome), nome
+    assert not hasattr(dw, "_PALAVRAS") and not hasattr(dw, "_FRASES")
+    assert tr.traducoes("latao") == ("brass", "laton") and tr.traducoes("de") == ()
+    assert tr.sinonimo_no_texto("cotovelo", "Racor en L 10 mm") is False  # "en L" não é "em L"
+    assert tr.sinonimo_no_texto("cotovelo", "Racor em L 10 mm") and tr.sinonimo_no_texto("cotovelo", "Codo 10 mm")
+
+
+@pytest.mark.parametrize("pedido, nome, pagina, aparece", [
+    # o tipo, com outras palavras, e nada do que o pedido pede, nem na página: não aparece
+    (CASQUILHO, "CASQUILHO E14 P/ABAJUR", "Casquilho E14 para abajur, em plástico branco, 250V 2A.", False),
+    ("caixa estanque IP65 200x150", "Caixa de ferramentas metálica", "Caixa de ferramentas em aço, 5 gavetas.", False),
+    ("cabo flexível 3x1.5", "Cabo de rede Cat6", "Cabo de rede UTP Cat6, 2 m.", False),
+    # ficam: confirma alguma coisa, só diz o tipo, um tipo da tabela, um pedido com código
+    (CASQUILHO, "Casquilho duplo 3/4 latão", "Casquilho duplo em latão 3/4.", True),
+    (CASQUILHO, "Casquilhos", "Casquilho.", True),
+    ("caixa Raspberry Pi 5 preta", "Caixa para Raspberry Pi 5", "Caixa oficial preta para Raspberry Pi 5.", True),
+    ("caixa estanque IP65 200x150", "Caixa de ferramentas metálica", "Caixa estanque IP65 com 200x150 mm.", True),
+    ("racor 1/4 rapido", "Racor instantâneo reto", "Racor.", True),
+    ("fonte de alimentação 24V 5A", "Fonte de alimentação DIN", "Fonte.", True),
+    ("6EP1333-2BA20", "Fonte SITOP", "Fonte.", True),
+])
+def test_resultado__linha_comparada_que_nao_confirma_nada_nao_aparece(pedido, nome, pagina, aparece):
+    """O que faltava: com a página lida e uma referência, "CASQUILHO E14 P/ABAJUR" para "casquilho duplo 3/4" ainda
+    aparecia como Falta confirmar. Uma linha comparada tem a mesma prova das opções, com a página: num tipo que a tabela
+    não conhece e num pedido com uma palavra que diz de que tipo é, o nome diz o tipo com outras palavras e nem ele nem
+    a página confirmam nada do que o pedido pede. O que confirma alguma coisa, ou só diz o tipo, fica (regra 7.6)."""
+    fora, motivos = [], []
+    c = candidate(pedido, 1, "ABC-123", None, "Exa · loja.pt", nome, "https://loja.pt/p/1", None, None, 0.5,
+                  origem="exa", nota="lido", texto=pagina)
+    linhas = rank_candidates([c], pedido, 0, None, "Exa", fora=fora, motivos=motivos)
+    assert bool(linhas) is aparece and bool(fora) is (not aparece)
+    assert len(motivos) == (0 if aparece else 1)
+    assert all(m.startswith(f"https://loja.pt/p/1: nem o nome («{nome}») nem a página confirmam nada do que o pedido "
+                            "diz (") for m in motivos)
+
+
+def test_resultado__linha_comparada_que_nao_confere_continua_a_dizer_nao_serve():
+    """Uma linha comparada que contraria o pedido (1/2" para 3/4") continua na tabela como Não serve, com o porquê:
+    a regra 7.6 só tira as que têm tudo Por confirmar; e o motivo diz o que o pedido pede (regra 7.6)."""
+    from app.dominio.descoberta_web import linha_que_nao_se_mostra
+    nome = "Casquilho de redução 1/2"
+    medidas = comparar(CASQUILHO, nome, "Casquilho de redução em latão, rosca 1/2.", None, pagina_do_produto=True).medidas
+    assert any(m[3] == NAO_CONFERE for m in medidas)
+    assert linha_que_nao_se_mostra(CASQUILHO, nome, medidas) is None
+    nome = "CASQUILHO E14 P/ABAJUR"
+    medidas = comparar(CASQUILHO, nome, "Para abajur.", None, pagina_do_produto=True).medidas
+    assert linha_que_nao_se_mostra(CASQUILHO, nome, medidas) == (
+        "nem o nome («CASQUILHO E14 P/ABAJUR») nem a página confirmam nada do que o pedido diz (3/4\", duplo)")
+    # as palavras do site não dizem o que é: "Casquilho Leroy" de leroy.pt só diz o tipo
+    medidas = comparar(CASQUILHO, "Casquilho Leroy", "", None, pagina_do_produto=True).medidas
+    assert linha_que_nao_se_mostra(CASQUILHO, "Casquilho Leroy", medidas, "leroy.pt") is None
 
 
 CASQUILHO_LIXO = [("https://www.festo.com/media/catalogo-casquilhos.pdf", "Catálogo de casquilhos e niples"),
@@ -10192,6 +10421,66 @@ def test_exa__casquilho_duplo_sem_catalogos_nem_outros_materiais(store, project,
     links = [*CASQUILHO_LIXO, ("https://www.festo.com/pt/pt/a/15629", "Double nipple E-3/4-3/4-MS")]
     [r] = com_exa_titulos(store, project, links, tmp=tmp_path / "b").procurar_na_web(CASQUILHO).resultados
     assert (r["referencia"], r["confianca"], r["link"]) == ("E-3/4-3/4-MS", IGUAL, links[-1][0])
+
+
+def test_exa__nome_do_site_no_titulo_nao_e_outro_material(store, project, chave_exa, tmp_path):
+    """O que aconteceu (avaliação, fonte Siemens): "6EP1333-2BA20 - Siemens SiePortal", de sieportal.siemens.com, ficou
+    escondida como outro material por causa de "SiePortal". As palavras do endereço da página são do site, não dizem o
+    que o produto é: a página fica, com o código do título (regra 7.6)."""
+    url = "https://eportal.festo.com/p/qsl-10h"  # não se lê (HTTP 404); o título só tem o código e o nome do site
+    res = com_exa_titulos(store, project, [(url, "QSL-10H - Festo Eportal")], tmp=tmp_path).procurar_na_web(
+        "racor cotovelo 10mm")
+    [r] = res.resultados
+    assert (r["referencia"], r["link"], r["opcao"]) == ("QSL-10H", url, True)
+    assert not any("outro material" in x for x in res.processo["exa"])
+
+
+def test_caracteristicas__material_no_codigo_do_fabricante():
+    """O que aconteceu (avaliação, eletroválvula Festo): a MN1H-2-3/8-MS ficava em 3.º, com o latão por confirmar; o
+    "MS" do código Festo é latão (Messing). Só numa marca da tabela e num pedaço do código depois do primeiro (regra
+    3.25)."""
+    pedido = "eletroválvula Festo 2/2 vias G3/8 latão"
+
+    def latao(produto, marca):
+        return next(m[3] for m in comparar(pedido, produto, "", marca).medidas if m[1] == "latão")
+    assert latao("Válvula solenoide MN1H-2-3/8-MS", "Festo") == CONFERE
+    assert latao("Festo válvula solenoide MN1H-2-3/8-MS", None) == CONFERE  # a marca escrita no produto
+    assert latao("Válvula solenoide MN1H-2-3/8-MS", None) == POR_CONFIRMAR  # sem se saber a marca do produto
+    assert latao("Válvula solenoide MN1H-2-3/8", "Festo") == POR_CONFIRMAR
+    assert latao("Válvula XYZ-2-3/8-MS", "SMC") == POR_CONFIRMAR  # noutra marca, o "MS" não se sabe o que é
+    assert latao("Válvula MS 3/8", "Festo") == POR_CONFIRMAR  # não é um pedaço de um código
+
+
+def test_resultado__opcoes_do_site_da_marca_primeiro_e_as_que_mudam_depois():
+    """O que aconteceu (avaliação, fonte Siemens): a 6EP1333-2BA20 do site da Siemens, com um título só com o código,
+    ficava em 4.º, atrás de uma de outra gama (PSU8200) e de outras marcas. Entre as opções, as que mudam alguma coisa
+    vão depois; com a marca no pedido, as do site da marca primeiro, mesmo sem dizer o tipo; as linhas comparadas vêm
+    sempre antes (regra 5.7)."""
+    from app.dominio.descoberta_web import do_site_da_marca
+    pedido = "fonte de alimentação Siemens 24 V DC 5 A gama SITOP PSU100S"
+    assert do_site_da_marca(pedido, "Siemens") and not do_site_da_marca(pedido, "Festo")
+    assert not do_site_da_marca(pedido, None) and not do_site_da_marca("fonte 24V 5A", "Siemens")
+    falta = ("corrente", "5 A", "", POR_CONFIRMAR)
+    linhas = [
+        _l("6EP3333-8SB00-0AY0", FALTA_CONFIRMAR, [("gama", "PSU100S", "PSU8200", MUDA)], opcao=True),
+        _l("CS5.241-S1", FALTA_CONFIRMAR, [], opcao=True),
+        _l("6EP1333-2BA20", FALTA_CONFIRMAR, [falta, falta], opcao=True, sem_tipo=True, site_da_marca=True),
+        _l("COMPARADA", FALTA_CONFIRMAR, [falta, falta, falta]),
+    ]
+    assert [r["referencia"] for r in ordenar(linhas)] == ["COMPARADA", "6EP1333-2BA20", "CS5.241-S1",
+                                                          "6EP3333-8SB00-0AY0"]
+
+
+@pytest.mark.parametrize("pedido, tipo", [
+    ("tubo pneumático 12mm", "tubo pneumático"), ("Tubagem pneumática", "tubo pneumático"),
+    ("tubo PU 8 mm", "tubo pneumático"), ("mangueira de ar comprimido 8mm", "tubo pneumático"),
+    ("tubo isolante 20mm", None), ("tubo LED T8", None)])
+def test_tipos__tubo_pneumatico_escrito_por_extenso(pedido, tipo):
+    """O que aconteceu (registo das pesquisas): "tubo pneumático 12mm" não era um tubo pneumático, porque a tabela só
+    aceitava a palavra "pneumatic" inteira; só "PU" ou "ar comprimido" o faziam. Tubo isolante e tubo LED continuam a
+    não ser (regra 3.18)."""
+    t = tipo_do_pedido(pedido)
+    assert (t.nome if t else None) == tipo
 
 
 def test_exa__tipo_por_confirmar_nao_poupa_a_fase_seguinte():
@@ -10256,6 +10545,66 @@ def test_historico__clicar_no_dia_abre_e_fecha(janela_niveis):
     v.say("disjuntor 16A", "user")  # o que se diz agora vê-se sempre: o dia de hoje volta a abrir
     assert "disjuntor 16A" in v.chat.toPlainText() and "contactor" not in v.chat.toPlainText()
     assert v.db.chat_history()[-1]["texto"] == "disjuntor 16A"
+
+
+def test_historico__conta_pesquisas_e_encolhe_avisos_compridos():
+    from app.ui.historico import html_do_historico, n_pesquisas, primeira_frase
+    hoje, _ = _msgs_de_tres_dias()
+    ts = __import__("datetime").datetime(2026, 12, 18, 9, 0).timestamp()
+    longo = ("Exa: 7 página(s) não se leram (siemens.com (2 páginas): o site só mostra o conteúdo com JavaScript; "
+             "festo.com: o site recusou o acesso (HTTP 403)). Ficam na tabela só com o link.")
+    msgs = [{"papel": "user", "texto": "caixa raspberry pi 5", "ts": ts},  # o que se escreveu
+            {"papel": "user", "texto": "caixa para Raspberry Pi 5 · Plástico Preto", "ts": ts},  # o pedido completo
+            {"papel": "aviso", "texto": longo, "ts": ts},
+            {"papel": "user", "texto": "bateria 12V", "ts": ts}]
+    assert n_pesquisas(msgs) == 2  # o texto escrito antes das perguntas não conta à parte
+    h = html_do_historico(msgs, hoje, {hoje})
+    assert "2 pesquisas, 1 aviso" in h and "Escreveu: caixa raspberry pi 5" in h
+    assert "Exa: 7 página(s) não se leram" in h and "Ficam na tabela" not in h and 'href="msg:2"' in h and "ver mais" in h
+    h = html_do_historico(msgs, hoje, {hoje}, {2})
+    assert "Ficam na tabela" in h and "ver menos" in h
+    assert primeira_frase("Exa: passaram 20 s. As outras ficaram.") == "Exa: passaram 20 s."
+    sem_motor = "Nenhum motor pronto (Claude: falta a chave da API). Os resultados vêm dos sites: confirme-os. " * 2
+    h = html_do_historico([{"papel": "aviso", "texto": sem_motor, "ts": ts, "_i": 0}], hoje, {hoje})
+    assert "confirme-os" in h and "ver mais" not in h  # só os avisos da Exa encolhem: este diz o que fazer
+    # os parênteses dizem o motivo: ficam (caso real: o aviso sem motor perdia "falta a chave da API")
+    assert primeira_frase("Nenhum motor pronto (Claude: falta a chave da API). " + "x " * 80) == \
+        "Nenhum motor pronto (Claude: falta a chave da API)."
+
+
+def test_ui__numeros_datas_e_frases_em_portugues():
+    """Vírgula decimal, datas dd/mm/aaaa em todos os separadores e frases juntas sem pontos a dobrar."""
+    from app.ui.project_view import _data, _frase, _fmt_cost, _num
+    assert _num(0.12345, 4) == "0,1235" and _fmt_cost(None) == "-" and _fmt_cost(0.5) == "0,5000 USD"
+    assert _data("2026-12-18") == "18/12/2026" and _data("2026-12-18 09:30") == "18/12/2026 09:30" and _data(None) == ""
+    assert _frase("Confirme no link se é o material pedido.", "Mais 7 opções") == \
+        "Confirme no link se é o material pedido. Mais 7 opções"
+    r = ItemResult(pedido="caixa", quantidade=None, n_opcoes=7, resultados=[
+        {"referencia": "WXA686N", "marca": "Hager", "confianca": FALTA_CONFIRMAR, "duvida": "Confirme no link."},
+        {"referencia": "R2", "marca": None, "confianca": FALTA_CONFIRMAR, "opcao": True, "duvida": None}])
+    texto = ProjectView._summary(None, r)
+    assert ".." not in texto and "Confirme no link. Mais 7 opções" in texto
+
+
+def test_ui__comparacoes_so_aparecem_com_comparacoes(janela_niveis):
+    v = janela_niveis.vista()
+    i = ABAS.index("Comparações")
+    assert not v.tabs.isTabVisible(i)  # projeto sem comparações: menos um separador
+    v.chk_compare.setChecked(True)
+    assert v.tabs.isTabVisible(i)
+    v.chk_compare.setChecked(False)
+    assert not v.tabs.isTabVisible(i)
+    assert v.req_text.placeholderText().startswith("Os rascunhos aparecem aqui")
+
+
+def test_exa__aviso_das_paginas_nao_lidas_junta_o_mesmo_site():
+    from app.servicos.pesquisa_web import aviso_nao_lidas
+    js, proibido = "o site só mostra o conteúdo com JavaScript", "o site recusou o acesso (HTTP 403)"
+    a = aviso_nao_lidas([("Siemens.com", js), ("siemens.com", js), ("siemens.com", proibido), ("smc.eu", js),
+                         ("festo.com", js)])
+    assert a == ("Exa: 5 página(s) não se leram (siemens.com (2 páginas): " + js + "; siemens.com: " + proibido +
+                 "; smc.eu: " + js + "; e mais 1 site(s)). Ficam na tabela só com o link.")
+    assert "...." not in a and ".." not in a.replace("(s)", "")
 
 
 if __name__ == "__main__":

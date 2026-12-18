@@ -116,13 +116,13 @@ tripe = ["altura", "comprimento do cabo"]
 # 4.11 Estado do produto
 [estado]
 recondicionado = ["recondicionad", "refurbished", "reacondicionad", "remanufactured"]
-usado = ["usado", "usada", "used", "segunda mao", "second hand", "pre-owned"]
+usado = ["usado", "usada", "used", "segunda mao", "segunda mano", "second hand", "pre-owned"]
 outlet = ["outlet"]
 # não contam (o texto diz outra coisa com a mesma palavra)
 nao_contam = ["socket outlet", "power outlet", "wall outlet", "outlet box", "pode ser usado", "podem ser usados",
               "usado em", "usada em", "usado para", "usada para", "used in", "used for", "used with", "can be used",
-              "is used", "are used"]
-campos = ["estado", "condicao", "condition"]
+              "is used", "are used", "usado en", "usada en", "puede ser usado", "pueden ser usados"]
+campos = ["estado", "condicao", "condicion", "condition"]
 
 # 5.3 Fornecedores habituais, pela ordem de preferência
 [ordem]
@@ -135,7 +135,7 @@ fornecedores_habituais = ["loja.sonepar.pt"]
 # cujo site está na lista pesquisa-se primeiro só nesse site.
 [exa]
 lojas = ["pt.rs-online.com", "manutan.pt", "kaiserkraft.pt", "vwr.com", "avantorsciences.com", "unisgroup.com",
-         "loja.sonepar.pt", "es.rs-online.com"]
+         "loja.sonepar.pt", "es.rs-online.com", "es.rubix.com"]
 
 [exa.marcas]
 festo = "festo.com"

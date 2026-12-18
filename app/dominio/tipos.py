@@ -65,7 +65,7 @@ TIPOS: tuple[Tipo, ...] = (  # pela ordem: "cilindro de fechadura" antes de "cil
     Tipo("eletroválvula", _p(_ELETROVALVULA), _p(_ELETROVALVULA)),
     Tipo("racor", _p(_RACOR), _p(_RACOR)),
     Tipo("tubo pneumático",
-         _p(r"\b(?:tubo|tubagem|mangueira)s?\b.{0,20}\b(?:pneumatic|ar\s+comprimido|pu|pa|poliuretano|poliamida)\b"),
+         _p(r"\b(?:tubo|tubagem|mangueira)s?\b.{0,20}\b(?:pneumatic\w*|ar\s+comprimido|pu|pa|poliuretano|poliamida)\b"),
          _p(r"\b(?:tubos?|tubagem|mangueiras?|tube|tubing|hose)\b"),
          _p(r"\btubos?\s+(?:de\s+)?(?:led|fluorescente|isolante|anelado|corrugado|vd|escape)|termorretr|\bcalha")),
     Tipo("disjuntor", _p(_DISJUNTOR), _p(_DISJUNTOR)),
@@ -199,6 +199,8 @@ def mesmo_material(pedido: str, nome: str, pagina: str = "", marca: str | None =
     também traduzida, como na comparação (3.18, 3.19: "duplo" e "double", "caixa" e "case"). Um pedido sem palavras (só
     números) não se filtra aqui. so_tipo: o pedido traz um código; aí só conta o tipo (o código já diz o que é, e a
     regra dos códigos trata do resto)."""
+    from .tradutor import em_portugues  # 3.19: o produto também em português
+    nome, pagina = em_portugues(nome or ""), em_portugues(pagina or "")
     tipo = tipo_do_pedido(pedido)
     if tipo is not None:
         return e_do_tipo(tipo, nome, pagina, marca)

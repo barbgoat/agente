@@ -22,6 +22,7 @@ from .dominios_web import host_of, domain_allowed, normalize_domain
 from .modelos import FALTA_CONFIRMAR, IGUAL, MUITO_PARECIDO, nivel
 from .regras import code_in_text
 from .texto import codigo_modelo, codigo_no_pedido, norm_ref, sem_acentos
+from .tradutor import em_ingles, em_portugues  # noqa: F401 (em_ingles: a pesquisa em inglês, 7.2)
 from . import parametros
 
 CHAMAR, BOTAO, NAO = "chamar", "botão", "não"
@@ -104,54 +105,7 @@ def contador_texto(usadas: int, limite: int) -> str:
 
 
 # ====================================================================================================== línguas
-_FRASES = (  # primeiro as expressões, depois as palavras (sem acentos, como fica o pedido)
-    ("projetor de video", "video projector"), ("projector de video", "video projector"),
-    ("fonte de alimentacao", "power supply"), ("fonte alimentacao", "power supply"),
-    ("fonte", "power supply"), ("cilindro pneumatico", "pneumatic cylinder"),
-    ("tubo pneumatico", "pneumatic tubing"), ("valvula solenoide", "solenoid valve"),
-    ("interruptor inversor", "changeover switch"), ("comutador inversor", "changeover switch"),
-    ("sensor indutivo", "inductive sensor"), ("sensor capacitivo", "capacitive sensor"),
-    ("sensor fotoeletrico", "photoelectric sensor"), ("sensor magnetico", "magnetic sensor"),
-    ("fim de curso", "limit switch"), ("duplo efeito", "double acting"), ("simples efeito", "single acting"),
-    ("racor rapido", "push-in fitting"), ("rosca macho", "male thread"), ("rosca femea", "female thread"),
-    ("tensao de saida", "output voltage"), ("corrente de saida", "output current"),
-    ("contacto auxiliar", "auxiliary contact"), ("botao de pressao", "push button"),
-)
-_PALAVRAS = {
-    "racor": "fitting", "racores": "fittings", "cotovelo": "elbow", "joelho": "elbow", "reto": "straight",
-    "direito": "straight", "uniao": "union", "reducao": "reducer", "cilindro": "cylinder", "curso": "stroke",
-    "diametro": "diameter", "amortecimento": "cushioning", "eletrovalvula": "solenoid valve",
-    "electrovalvula": "solenoid valve", "valvula": "valve", "tubo": "tubing", "mangueira": "hose",
-    "pneumatico": "pneumatic", "pneumatica": "pneumatic", "eletrico": "electric", "indutivo": "inductive",
-    "capacitivo": "capacitive", "fotoeletrico": "photoelectric", "magnetico": "magnetic", "interruptor": "switch",
-    "comutador": "switch", "inversor": "changeover", "disjuntor": "circuit breaker", "rele": "relay",
-    "bobina": "coil", "rosca": "thread", "macho": "male", "femea": "female", "alimentacao": "supply",
-    "saida": "output", "entrada": "input", "corrente": "current", "tensao": "voltage", "potencia": "power",
-    "alcance": "range", "cabo": "cable", "conector": "connector", "ligacao": "connection", "vias": "way",
-    "pressostato": "pressure switch", "manometro": "pressure gauge", "regulador": "regulator", "filtro": "filter",
-    "silenciador": "silencer", "polegada": "inch", "polegadas": "inch", "azul": "blue", "preto": "black",
-    "branco": "white", "vermelho": "red", "verde": "green", "amarelo": "yellow", "transparente": "transparent",
-    "latao": "brass", "aco": "steel", "inox": "stainless steel", "plastico": "plastic", "aluminio": "aluminium",
-    "projetor": "floodlight", "projector": "floodlight", "tripe": "tripod",
-    "polos": "poles", "polo": "pole", "com": "with", "sem": "without", "para": "for", "e": "and",
-    "de": "", "do": "", "da": "", "dos": "", "das": "", "em": "", "um": "", "uma": "",  # "a" não: pode ser ampere
-}
-# uma palavra solta: não faz parte de um código ("QSL-10H") nem de uma medida ("10mm")
-_PALAVRA = re.compile(r"(?<![\w/-])[a-z]+(?![\w/-])")
-
-
-def em_ingles(texto: str) -> str | None:
-    """O pedido em inglês, com o glossário: medidas, marcas e códigos ficam como estão, e o que o glossário não conhece
-    também. None se nada muda (não vale a pena outra pesquisa)."""
-    t = " ".join(sem_acentos(texto).split())
-    if not t:
-        return None
-    en = t
-    for pt, ing in _FRASES:
-        en = re.sub(rf"(?<![\w/-]){pt}(?![\w/-])", ing, en)
-    en = _PALAVRA.sub(lambda m: _PALAVRAS.get(m.group(0), m.group(0)), en)
-    en = " ".join(en.replace(" ,", ",").split())
-    return en if en and en != t else None
+# o pedido em inglês (7.2): o glossário está no tradutor
 
 
 LINGUAS = frozenset("pt en es fr de it nl pl cs sk sv da fi no hu ro tr ru zh ja ko el bg hr sl lt lv et".split())
@@ -513,7 +467,8 @@ def _marcas_inteiras() -> re.Pattern:
 
 
 def opcao_que_nao_se_mostra(pedido: str, titulos: list[str], medidas: list[list[str]], site: str = "",
-                            marca: str | None = None, serie_do_fabricante: bool = False) -> str | None:
+                            marca: str | None = None, serie_do_fabricante: bool = False,
+                            comparada: bool = False) -> str | None:
     """7.6: porque é que uma opção (uma página que não se comparou com o pedido: não se leu, não mostra a referência, é
     uma série, uma categoria ou uma lista) não aparece; None se aparece. titulos: o que a Exa e a página dizem dela;
     medidas: as do pedido no título (medidas_por_confirmar). Com um código no pedido, aparece (o código decide).
@@ -526,7 +481,8 @@ def opcao_que_nao_se_mostra(pedido: str, titulos: list[str], medidas: list[list[
       pede, num pedido com uma palavra que diz de que tipo é ("CASQUILHO E14 P/ABAJUR" para "casquilho duplo 3/4"):
       essa palavra é o que distingue um casquilho de outro. Ficam: um tipo da tabela (tem as regras dele), a série de
       um fabricante (depende do modelo), um título só com o tipo ("Casquilhos": a página pode dizer o resto) e um
-      pedido só com medidas ("Parafusos de cabeça sextavada" para "parafuso M8x30": podem estar na página)."""
+      pedido só com medidas ("Parafusos de cabeça sextavada" para "parafuso M8x30": podem estar na página).
+    comparada: uma linha comparada (linha_que_nao_se_mostra); medidas são as da comparação, com a página lida."""
     from .caracteristicas import _PALAVRAS_DOS_TIPOS, tem_o_tipo  # aqui: caracteristicas importa este módulo
     from .medidas import MARCAS_COMUNS, marca_reconhecida
     from .texto import terms
@@ -540,7 +496,9 @@ def opcao_que_nao_se_mostra(pedido: str, titulos: list[str], medidas: list[list[
 
     def do_tipo(t: str) -> bool:
         """O texto diz o tipo: pela tabela dos tipos ou como o tipo se escreve noutras línguas ("Fuente para
-        Raspberry Pi"); o que faz dele outra coisa ("cilindro de fechadura") não."""
+        Raspberry Pi"), também lido em português (3.19: "Acoplamiento de compresión" é um racor); o que faz dele outra
+        coisa ("cilindro de fechadura") não."""
+        t = em_portugues(t)
         if tipo is not None:
             if e_do_tipo(tipo, t, "", marca) or (" " not in t and t in _PALAVRAS_DOS_TIPOS):
                 return True
@@ -553,12 +511,14 @@ def opcao_que_nao_se_mostra(pedido: str, titulos: list[str], medidas: list[list[
     resto = _NORMA.sub(" ", texto)
     for c in codigos:
         resto = resto.replace(c, " ")
-    da_loja = set(terms((site or "").replace(".", " "))) | _DA_PAGINA
+    da_loja = set(terms((site or "").replace(".", " "))) | _DA_PAGINA  # site: o domínio e o endereço da página
     # as palavras que dizem o que é (sem números, unidades, cores, marcas nem as da loja e da página)
     resto = _marcas_inteiras().sub(" ", " ".join(sem_acentos(resto).lower().split()))
     palavras = [w for w in palavras_do_material(resto) if w.isalpha() and w not in da_loja
                 and w not in MARCAS_COMUNS and not marca_reconhecida(w)]
     pedidas = [m for m in medidas if m[0] != "o que é"]
+    if comparada and (not do_tipo(texto) or any(m[3] != POR_CONFIRMAR for m in pedidas)):
+        return None  # o tipo, com a página, decide-o mesmo_material; o que não confere já diz Não serve (4.1)
     if not do_tipo(texto):
         if not palavras:
             return None
@@ -571,7 +531,18 @@ def opcao_que_nao_se_mostra(pedido: str, titulos: list[str], medidas: list[list[
     # estar na página
     if tipo is not None or not any(m[0] == "característica" for m in pedidas) or all(do_tipo(w) for w in palavras):
         return None
-    return f"o título («{mostrar}») não confirma nada do que o pedido diz ({', '.join(m[1] for m in pedidas[:3])})"
+    quais = ", ".join(m[1] for m in pedidas[:3])
+    if comparada:
+        return f"nem o nome («{mostrar}») nem a página confirmam nada do que o pedido diz ({quais})"
+    return f"o título («{mostrar}») não confirma nada do que o pedido diz ({quais})"
+
+
+def linha_que_nao_se_mostra(pedido: str, nome: str, medidas, site: str = "", marca: str | None = None) -> str | None:
+    """7.6: porque é que uma linha comparada (página lida, com referência) não aparece; None se aparece. A mesma prova
+    das opções, com a página: num tipo que a tabela dos tipos não conhece, num pedido sem código e com uma palavra que
+    diz de que tipo é, o nome diz o tipo, com outras palavras, e nem ele nem a página confirmam nada do que o pedido
+    pede, tudo Por confirmar ("CASQUILHO E14 P/ABAJUR" para "casquilho duplo 3/4"). medidas: as da comparação."""
+    return opcao_que_nao_se_mostra(pedido, [nome], [list(m) for m in medidas], site, marca, comparada=True)
 
 
 def _o_tipo_do_pedido(pedido: str) -> str:
@@ -583,6 +554,13 @@ def _o_tipo_do_pedido(pedido: str) -> str:
         return f"que é {um(tipo.nome)}"
     o_que = o_que_se_pede(pedido_inicial(pedido))
     return f"«{_como_no_pedido(o_que, pedido)}»" if o_que else "o tipo de material"
+
+
+def do_site_da_marca(pedido: str, marca_do_site: str | None) -> bool:
+    """5.7: a página é do site da marca que o pedido nomeia (sieportal.siemens.com para "fonte Siemens ...")."""
+    from .caracteristicas import marcas_em  # aqui: caracteristicas importa este módulo
+    from .medidas import chave_marca
+    return bool(marca_do_site) and chave_marca(marca_do_site) in {chave_marca(m) for m in marcas_em(pedido)}
 
 
 def resumo_das_medidas(medidas: list[list[str]]) -> str:

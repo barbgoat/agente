@@ -35,7 +35,7 @@ from ..dominio.texto import codigo_no_pedido, norm_ref
 from ..servicos.validacao import can_reject, can_validate, chave_rejeitada, reject, validate
 from .nivel import SeletorNivel
 from .conversa import PainelConversa
-from .historico import html_do_historico, LIGACAO_DIA, LIGACAO_TODOS, por_dias
+from .historico import html_do_historico, LIGACAO_DIA, LIGACAO_MSG, LIGACAO_TODOS, por_dias
 from .processo import ProcessoDialog
 from .results_table import encher_motivos, ResultsTable, SEM_MOTIVO
 from .theme import ACCENT, ACCENT_HOVER, DANGER, MUTED, TEXT, WARN, icon
@@ -49,8 +49,27 @@ ABAS = ("Resultados", "Base de dados", "Pedidos a fornecedores", "Comparações"
 PAINEL_LARGURA, PAINEL_MINIMO = 350, 290  # barra da pesquisa, à esquerda (arrasta-se para a alargar)
 
 
+SEM_DADOS = "-"  # numa tabela, um valor que ainda não existe
+
+
 def _fmt_cost(c) -> str:
-    return "n/d" if c is None else f"{c:.4f} USD"
+    return SEM_DADOS if c is None else f"{_num(c, 4)} USD"
+
+
+def _num(v: float, casas: int) -> str:
+    """Números com vírgula decimal, como se escreve em português."""
+    return f"{v:.{casas}f}".replace(".", ",")
+
+
+def _data(v) -> str:
+    """Datas como dd/mm/aaaa em todos os separadores (a base guarda aaaa-mm-dd)."""
+    t = str(v or "")
+    return f"{t[8:10]}/{t[5:7]}/{t[:4]}{t[10:]}" if len(t) >= 10 and t[4] == "-" and t[7] == "-" else t
+
+
+def _frase(txt: str, mais: str) -> str:
+    """Junta uma frase à outra sem pontos a dobrar ("pedido.. Mais")."""
+    return f"{txt.rstrip().rstrip('.')}. {mais.strip()}" if mais.strip() else txt
 
 
 def _card() -> QFrame:
@@ -93,7 +112,9 @@ class ProjectView(QWidget):
                                         ("search", "folder", "mail", "eye", "file"), ABAS):
             tabs.addTab(construir(), icon(ico, MUTED), nome)
         tabs.currentChanged.connect(self._tab_changed)
+        self.chk_compare.toggled.connect(lambda _: self._mostrar_comparacoes())
         self.tabs = tabs
+        self._mostrar_comparacoes()
         direita = QWidget()
         dl = QVBoxLayout(direita)
         dl.setContentsMargins(8, 6, 8, 0)
@@ -111,6 +132,7 @@ class ProjectView(QWidget):
         lay.addWidget(split)
         self._hist = self.db.chat_history()[-3000:]
         self._dias_abertos = {dt.date.today()}
+        self._avisos_abertos: set[int] = set()
         self._render_historico(fim=True)
         self.update_photo_button()
 
@@ -378,7 +400,8 @@ class ProjectView(QWidget):
         """Volta a desenhar o histórico: no fim (mensagem nova) ou no mesmo sítio (abrir ou fechar um dia)."""
         barra = self.chat.verticalScrollBar()
         pos = barra.value()
-        self.chat.setHtml(html_do_historico(self._hist, dt.date.today(), self._dias_abertos))
+        self.chat.setHtml(html_do_historico(self._hist, dt.date.today(), self._dias_abertos,
+                                              self._avisos_abertos))
         por = lambda: barra.setValue(barra.maximum() if fim else pos)  # noqa: E731
         por()
         QTimer.singleShot(0, por)  # o texto comprido acaba de se arrumar depois: volta a pôr no sítio
@@ -388,6 +411,8 @@ class ProjectView(QWidget):
         if alvo.startswith(LIGACAO_TODOS):
             dias = {d for d, _ in por_dias(self._hist, dt.date.today())}
             self._dias_abertos = dias if alvo.endswith("abrir") else set()
+        elif alvo.startswith(LIGACAO_MSG):
+            self._avisos_abertos ^= {int(alvo[len(LIGACAO_MSG):])}
         elif alvo.startswith(LIGACAO_DIA):
             dia = dt.date.fromisoformat(alvo[len(LIGACAO_DIA):])
             self._dias_abertos ^= {dia}
@@ -798,11 +823,11 @@ class ProjectView(QWidget):
             txt += ", da base local"
         alts = [x["referencia"] for x in main[1:] if x["confianca"] == MUITO_PARECIDO]
         if alts:
-            txt += f". Muito parecidos: {', '.join(alts)}"
+            txt = _frase(txt, f"Muito parecidos: {', '.join(alts)}")
         if top.get("duvida") and top["confianca"] != IGUAL:
-            txt += f". {top['duvida']}"
+            txt = _frase(txt, top["duvida"])
         if opcoes:
-            txt += f". Mais {r.n_opcoes} opções nos sites: veja a tabela"
+            txt = _frase(txt, f"Mais {r.n_opcoes} opções nos sites: veja a tabela")
         return txt
 
     def _mostrar_tempo(self, feitas: list[ItemResult]) -> None:
@@ -1097,6 +1122,8 @@ class ProjectView(QWidget):
                     v = "Abrir"
                 elif k == "motor" and v:
                     v = self.main.engine_name(v)
+                elif k == "data":
+                    v = _data(v)
                 it = QTableWidgetItem("" if v is None else str(v))
                 if k in ("link", "datasheet") and r.get(k):
                     it.setIcon(icon("link", ACCENT_HOVER))
@@ -1167,7 +1194,9 @@ class ProjectView(QWidget):
         split.addWidget(self.req_list)
         split.addWidget(self.req_text)
         split.setSizes([240, 600])
-        lay.addWidget(split)
+        self.req_text.setPlaceholderText("Os rascunhos aparecem aqui, um por fornecedor. Guarde referências na tabela "
+                                         "de resultados e carregue em Gerar rascunhos.")
+        lay.addWidget(split, 1)  # o espaço que sobra vai para os rascunhos, não para à volta do título
         bot = QHBoxLayout()
         b_copy = _btn("Copiar texto", "copy")
         b_copy.clicked.connect(lambda: (QGuiApplication.clipboard().setText(self.req_text.toPlainText()),
@@ -1194,7 +1223,7 @@ class ProjectView(QWidget):
     def refresh_requests(self) -> None:
         self.req_list.clear()
         for r in self.db.requests():
-            it = QListWidgetItem(f"{r['fornecedor']}  ({r['data']})")
+            it = QListWidgetItem(f"{r['fornecedor']}  ({_data(r['data'])})")
             it.setData(Qt.UserRole, r)
             self.req_list.addItem(it)
         if self.req_list.count():
@@ -1222,8 +1251,11 @@ class ProjectView(QWidget):
         l1.addWidget(QLabel("Desempenho por motor", objectName="CardTitle"))
         l1.addWidget(QLabel("Taxa de acerto = validadas / (validadas + rejeitadas)", objectName="Hint"))
         self.stats_table = QTableWidget(0, 8)
-        self.stats_table.setHorizontalHeaderLabels(["Motor", "Comparações", "Tempo médio (s)", "Custo total (USD)",
-                                                    "Erros", "Validadas", "Rejeitadas", "Taxa de acerto"])
+        self.stats_table.setHorizontalHeaderLabels(["Motor", "Comparações", "Tempo (s)", "Custo (USD)",
+                                                    "Erros", "Validadas", "Rejeitadas", "Acerto"])
+        for c, dica in ((2, "Tempo médio de cada pesquisa, em segundos"), (3, "Custo total, em dólares"),
+                        (7, "Taxa de acerto: validadas / (validadas + rejeitadas)")):
+            self.stats_table.horizontalHeaderItem(c).setToolTip(dica)
         self.stats_table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
         self.stats_table.setMaximumHeight(130)
         l1.addWidget(self.stats_table)
@@ -1253,21 +1285,30 @@ class ProjectView(QWidget):
         self.stats_table.setRowCount(len(st))
         for i, s in enumerate(st):
             vals = [self.main.engine_name(s["motor"]), s.get("comparacoes", 0),
-                    f"{s['tempo_medio_s']:.1f}" if s.get("tempo_medio_s") is not None else "n/d",
-                    f"{s.get('custo_total_usd') or 0:.4f}", s.get("erros", 0),
+                    _num(s["tempo_medio_s"], 1) if s.get("tempo_medio_s") is not None else SEM_DADOS,
+                    _num(s.get("custo_total_usd") or 0, 4), s.get("erros", 0),
                     s.get("validados_total", 0), s.get("rejeitados_total", 0),
-                    f"{s['taxa_acerto']:.0%}" if s.get("taxa_acerto") is not None else "n/d"]
+                    f"{s['taxa_acerto']:.0%}" if s.get("taxa_acerto") is not None else SEM_DADOS]
             for c, v in enumerate(vals):
                 self.stats_table.setItem(i, c, QTableWidgetItem(str(v)))
         comps = self.db.comparisons()
         self.comp_table.setRowCount(len(comps))
         for i, c in enumerate(comps):
-            vals = [time.strftime("%Y-%m-%d %H:%M", time.localtime(c["ts"])), c["pedido"],
-                    self.main.engine_name(c["motor"]), c["modelo"] or "", f"{c['tempo_s'] or 0:.1f}",
+            vals = [time.strftime("%d/%m/%Y %H:%M", time.localtime(c["ts"])), c["pedido"],
+                    self.main.engine_name(c["motor"]), c["modelo"] or "", _num(c["tempo_s"] or 0, 1),
                     _fmt_cost(c["custo_usd"]).replace(" USD", ""),
                     c["erro"] or str(c["n_resultados"]), f"{c['validados']} / {c['rejeitados']}"]
             for j, v in enumerate(vals):
                 self.comp_table.setItem(i, j, QTableWidgetItem(str(v)))
+        self._mostrar_comparacoes(bool(comps))
+
+    def _mostrar_comparacoes(self, ha: bool | None = None) -> None:
+        """O separador Comparações só aparece com comparações feitas ou com a opção "Comparar os dois motores" ligada."""
+        if not hasattr(self, "tabs"):
+            return
+        if ha is None:
+            ha = bool(self.db.comparisons())
+        self.tabs.setTabVisible(ABAS.index("Comparações"), ha or self.chk_compare.isChecked())
 
     def _tab_changed(self, idx: int) -> None:
         if idx == 1:

@@ -763,13 +763,16 @@ class Searcher:
             cands, n_pag = mais or cands, n_pag + n  # os do "código" só valiam por o terem no nome
         res.n_paginas = metrica.n_fontes = n_pag
         fora: list[str] = []
-        res.resultados = rank_candidates(cands, pedido, self.cfg.max_alternativas, self.db.rejected_set(), fora=fora)
+        motivos: list[str] = []  # 7.6: os que dizem o tipo e nada do que o pedido pede
+        res.resultados = rank_candidates(cands, pedido, self.cfg.max_alternativas, self.db.rejected_set(), fora=fora,
+                                         motivos=motivos)
         for r in res.resultados:
             r["pedido"] = pedido
         if fora:
             tipo = tipo_do_pedido(pedido)
             res.processo["sem_motor"] = [f"Tirados por não serem {um(tipo.nome) if tipo else 'do material pedido'}: "
                                          f"{', '.join(fora[:6])}{', ...' if len(fora) > 6 else ''}."]
+            res.processo["sem_motor"] += [f"{m}; não se mostra." for m in motivos]
         if not res.resultados:
             tipo = tipo_do_pedido(pedido)
             motivo = (f"Os produtos encontrados não são do material pedido{f' ({tipo.nome})' if tipo else ''}." if fora

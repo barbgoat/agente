@@ -17,6 +17,7 @@ from .medidas import SINONIMOS, _distancia, _NUM as _NUMEROS, _tem, _variantes, 
 from . import parametros
 from .texto import code_norm, codigo_no_pedido, gamas_no_pedido, looks_like_code, sem_acentos
 from .tipos import SUBTIPOS, TIPOS, tipo_do_pedido
+from .tradutor import em_portugues, palavras_conhecidas, sinonimo_no_texto, tipo_noutras_linguas, traducoes
 
 Intervalo = tuple[float, float]  # (16, 16) = 16 A; (9, 13) = regulável de 9 a 13 A
 
@@ -51,7 +52,7 @@ _VIAS = re.compile(r"(?<![\d/])([2-5])/([23])(?![\d/])(?!\s*(?:pol|\"))")  # vá
 _FRACAO = re.compile(r"(?<![\d/.,])(?:([123])\s+)?(\d{1,2})/(2|4|8|16|32)(?![\d/])")
 _POLEGADAS = re.compile(rf"{_ANTES}(\d+)\s?(?:\"|''|pol\b|polegadas?)")
 _CONDUTORES = re.compile(rf"{_ANTES}(\d{{1,2}})\s?(g|x)\s?(\d+(?:[.,]\d+)?)(?:\s?mm2)?{_FIM_N}(?!\s?(?:x|mm\b|a\b))")
-_E_CABO = re.compile(r"\bcabos?\b|\bfios?\b|\bcondutor|\bmangueira|\bh0[357]|\b(?:fvv|rvk|xv|vv)\b|\b\d{1,2}g\d")
+_E_CABO = re.compile(r"\bcabos?\b|\bcables?\b|\bfios?\b|\bcondutor|\bmangueira|\bh0[357]|\b(?:fvv|rvk|xv|vv)\b|\b\d{1,2}g\d")
 _PROTECAO = re.compile(rf"{_ANTES}([1-4])\s?x\s?(\d+)\s?a\b")           # "3x16A" = 3P 16A
 _LADOS = re.compile(rf"(?<![\d.,])(\d+(?:[.,]\d+)?(?:\s?x\s?\d+(?:[.,]\d+)?)+)(?:\s?(?:mm2|mm|cm))?{_FIM_N}")
 _CURVA = re.compile(r"\b(?:curva|classe|cl|caracteristica)\s?:?\s?-?([bcdkz])\b")
@@ -1075,31 +1076,16 @@ def tem_o_produto_do_para(pedido: str, nome: str) -> bool:
     return any(re.search(rf"(?<![a-z0-9]){re.escape(w)}", n) for w in fortes)
 
 
-# 2.15: como se escreve o tipo de material noutras línguas (títulos de páginas em inglês e em espanhol)
-_TIPO_NOUTRAS_LINGUAS = {
-    "caixa": ("case", "enclosure", "housing", "box", "caja", "cx"), "bobina": ("coil", "solenoid"),
-    "suporte": ("bracket", "mount", "holder", "soporte"), "cabo": ("cable", "cord", "lead"),
-    "fonte": ("power supply", "power supplies", "psu", "fuente", "adaptador ac dc", "ac dc adapter"), "tampa": ("cover", "lid", "tapa"), "carregador": ("charger", "cargador"),
-    "dissipador": ("heatsink", "heat sink", "disipador"), "ventoinha": ("fan", "ventilador"),
-    "bateria": ("battery", "batteries", "akku"), "capa": ("case", "cover", "funda"), "filtro": ("filter",),
-    "projetor": ("floodlight", "flood light", "foco", "proyector", "work light", "worklight", "luz de trabajo"),
-    "adaptador": ("adapter", "adaptor"), "ecra": ("display", "screen", "pantalla"), "teclado": ("keyboard",),
-    # o casquilho de canalização (duplo, de redução), o de chumaceira e o de lâmpada: as medidas dizem qual
-    "casquilho": ("niple", "nipple", "bushing", "bush", "casquillo", "lampholder", "lamp holder", "portalamparas"),
-}
-
-
 def tem_o_tipo(pedido: str, texto: str, certeza: bool = False) -> bool:
     """2.15: o texto diz o tipo de material do pedido ("caixa"), em português (também no plural ou abreviado) ou como
     se escreve noutras línguas ("case", "caja"). True se não se sabe: sem tipo no pedido, ou um tipo de que a app não
     conhece a tradução ("tinteiro"); nesse caso a linha fica à vista, por confirmar. certeza: aí, o texto tem mesmo de dizer o tipo."""
-    from .descoberta_web import _PALAVRAS  # aqui: descoberta_web importa regras, que importa este módulo
     tipo = sem_acentos(o_que_se_pede(pedido_inicial(pedido)) or "").lower()
     if not tipo:
         return True
     t = f" {' '.join(re.findall(r'[a-z0-9]+', sem_acentos(texto or '').lower()))} "
     raiz = tipo[:max(4, len(tipo) - 2)]
-    traduzido = (*_TIPO_NOUTRAS_LINGUAS.get(tipo, ()), *([_PALAVRAS[tipo]] if _PALAVRAS.get(tipo) else ()))
+    traduzido = tipo_noutras_linguas(tipo)
     formas = (*traduzido, *SINONIMOS.get(tipo, ()))
     if not traduzido and not certeza:
         return True
@@ -1131,30 +1117,29 @@ def serve_para_o_modelo(pedido: str, texto: str, pagina: str = "") -> bool:
     return tem_o_produto_do_para(pedido, f"{texto} {pagina}") and tem_o_tipo(pedido, texto)
 
 
-_NEGADO_DEPOIS = r"(?:vendid[oa]s?\s+a\s+parte|nao\s+(?:esta\s+|estao\s+)?incluid|not\s+included|sold\s+separately)"
+# também nas páginas em espanhol: "se vende por separado", "no incluido"
+_NEGADO_DEPOIS = (r"(?:vendid[oa]s?\s+(?:a\s+parte|por\s+separado)|se\s+vende\s+por\s+separado|"
+                  r"nao\s+(?:esta\s+|estao\s+)?incluid|no\s+(?:esta\s+|estan\s+)?incluid|not\s+included|"
+                  r"sold\s+separately)")
 
 
 def _negado(palavra: str, texto: str) -> bool:
-    """O produto diz que não traz a palavra: "sem tripé", "tripé vendido à parte", "tripod not included" (3.14)."""
+    """O produto diz que não traz a palavra: "sem tripé", "tripé vendido à parte", "tripod not included", "sin
+    trípode" (3.14)."""
     raiz = re.escape(palavra[:max(4, len(palavra) - 2)])
     t = " ".join(sem_acentos(texto).lower().split())
-    return bool(re.search(rf"\b(?:sem|without|excl\w*)\s+(?:(?:o|a|os|as)\s+)?{raiz}\w*|\b{raiz}\w*\s+(?:\w+\s+)?"
+    return bool(re.search(rf"\b(?:sem|sin|without|excl\w*)\s+(?:(?:o|a|os|as|el|la|los|las)\s+)?{raiz}\w*|\b{raiz}\w*\s+(?:\w+\s+)?"
                           rf"{_NEGADO_DEPOIS}", t))
 
 
 def _dito_com(palavra: str, texto: str) -> bool:
-    """O produto diz que traz a palavra: "com tripé", "with tripod", "tripé incluído" (3.14). "Compatível com tripé"
-    não diz que o traz."""
+    """O produto diz que traz a palavra: "com tripé", "with tripod", "con trípode", "tripé incluído" (3.14).
+    "Compatível com tripé" (ou "compatible con") não diz que o traz."""
     raiz = re.escape(palavra[:max(4, len(palavra) - 2)])
     t = " ".join(sem_acentos(texto).lower().split())
-    return bool(re.search(rf"(?<!compativel )(?<!compatible )\b(?:com|with|incl\w*)\s+(?:(?:o|a|os|as|um|uma)\s+)?"
+    return bool(re.search(rf"(?<!compativel )(?<!compatible )\b(?:com|con|with|incl\w*)\s+"
+                          rf"(?:(?:o|a|os|as|um|uma|el|la|los|las|un)\s+)?"
                           rf"{raiz}\w*|\b{raiz}\w*\s+incluid", t))
-# o que o glossário das pesquisas em inglês (descoberta_web) não traz
-_EM_INGLES = {"niquelado": "nickel", "rasante": "flush", "blindado": "shielded", "duplo": "double", "simples": "single",
-              "efeito": "acting", "estanque": "waterproof", "roscado": "threaded", "magnetico": "magnetic",
-              "cilindrico": "cylindrical", "retangular": "rectangular", "quadrado": "square"}
-
-
 _LACUNA = re.compile(r"(?<!\\)\.\{0,\d+\}")  # ".{0,30}": o que pode haver entre duas palavras de um tipo
 
 
@@ -1222,25 +1207,31 @@ def _por_reconhecer(pedido: str, ctx: frozenset, marcas: Collection[str]) -> lis
     return out
 
 
-# a mesma coisa dita de outras maneiras, no texto do produto (sem acentos, em minúsculas). Formas dos racores: o
-# cotovelo é o joelho, o "em L" e o "elbow"; o reto é o direito e o "straight"; o T é o "tee"
-_COTOVELO = r"\b(?:cotovelo|joelho|elbow|angular|curva|em\s+l|l-?(?:fitting|shaped|connector))\b"
-_RETO = r"\b(?:reto|recto|direito|straight)\b"
-_EM_T = r"\b(?:em\s+t|tee|t-?(?:fitting|connector))\b"
-_SINONIMOS = {"cotovelo": _COTOVELO, "joelho": _COTOVELO, "angular": _COTOVELO, "reto": _RETO, "recto": _RETO,
-              "direito": _RETO, "uniao": r"\b(?:uniao|union)\b", "reducao": r"\b(?:reducao|reducer|reducing)\b"}
-
-
 def _tem_palavra(palavra: str, tem: set[str], texto: str = "") -> bool:
-    """A palavra está no produto, em português ou em inglês ("latao" ou "brass"), ou por um sinónimo (_SINONIMOS:
-    "cotovelo" e "em L"). texto: o do produto, para os sinónimos de mais de uma palavra."""
-    if not falta_palavra(palavra, tem):
+    """A palavra está no produto, em português, em inglês ou em espanhol ("latao", "brass" ou "laton"), ou por um
+    sinónimo ("cotovelo" e "em L"): o tradutor (3.19). texto: o do produto, para os sinónimos de mais de uma palavra."""
+    if not falta_palavra(palavra, tem) or sinonimo_no_texto(palavra, texto):
         return True
-    if palavra in _SINONIMOS and re.search(_SINONIMOS[palavra], " ".join(sem_acentos(texto).lower().split())):
-        return True
-    from .descoberta_web import _PALAVRAS  # aqui: descoberta_web importa regras, que importa este módulo
-    en = _PALAVRAS.get(palavra) or _EM_INGLES.get(palavra)
-    return bool(en) and all(not falta_palavra(x, tem) for x in en.split())
+    return any(all(not falta_palavra(x, tem) for x in t.split()) for t in traducoes(palavra))
+
+
+# 3.25: o material que o fabricante escreve num pedaço do código ("MN1H-2-3/8-MS": MS, de Messing, é latão). Só nas
+# marcas em que se sabe o que a abreviatura quer dizer
+_MATERIAL_NO_CODIGO_DA_MARCA = {"festo": {"latao": ("MS",)}}
+_CODIGO_COM_PEDACOS = re.compile(r"(?<![\w-])[A-Za-z0-9]+(?:-[A-Za-z0-9/.]+)+")
+
+
+def _material_no_codigo(palavra: str, texto: str, marca: str | None) -> bool:
+    """3.25: a palavra do pedido ("latao") é um material que o código do produto diz, num pedaço depois do primeiro
+    ("MN1H-2-3/8-MS"), numa marca da tabela (a do produto ou escrita no texto)."""
+    t = sem_acentos(f"{marca or ''} {texto}").lower()
+    for nome, materiais in _MATERIAL_NO_CODIGO_DA_MARCA.items():
+        abrevs = materiais.get(sem_acentos(palavra).lower())
+        if abrevs and re.search(rf"\b{nome}\b", t):
+            for cod in _CODIGO_COM_PEDACOS.findall(texto or ""):
+                if looks_like_code(cod) and any(x.upper() in abrevs for x in cod.split("-")[1:]):
+                    return True
+    return False
 
 
 # ---------------------------------------------------------------- palavras que não se reconhecem: o que podem ser
@@ -1251,14 +1242,13 @@ _UNIDADES_FALADAS = ("amperes", "volts", "watts", "milimetros", "metros", "polos
 def _vocabulario() -> dict[str, str]:
     """As palavras que o programa conhece (sem acentos) -> como se mostram: as marcas, os tipos de material, as palavras
     do glossário, os sinónimos, os números por extenso e as unidades faladas."""
-    from .descoberta_web import _PALAVRAS  # aqui: descoberta_web importa regras, que importa este módulo
     out: dict[str, str] = {}
     for m in MARCAS_COMUNS:
         out.setdefault(sem_acentos(m.lower()), m.title())
     for t in (*TIPOS, *(x for subs in SUBTIPOS.values() for x in subs)):
         for w in re.findall(r"\w+", t.nome):
             out.setdefault(sem_acentos(w.lower()), w)
-    for fonte in (_PALAVRAS, _EM_INGLES, _SINONIMOS, _NUMEROS, _CORES, dict.fromkeys(_SO_ROTULOS),
+    for fonte in (palavras_conhecidas(), _NUMEROS, _CORES, dict.fromkeys(_SO_ROTULOS),
                   dict.fromkeys(_UNIDADES_FALADAS)):
         for k in fonte:
             for w in k.split():
@@ -1375,7 +1365,11 @@ def comparar(pedido: str, produto: str, pagina: str = "", marca: str | None = No
     produto, o pedido com que foi guardado). marca: a do produto, se se souber. marcas: as que se reconhecem no pedido.
     pagina_do_produto: a página é só a zona do próprio produto (sem relacionados nem acessórios): aí também pode
     contradizer ("Trifásica", "24V DC / 20A"), quando o valor pedido não aparece nela de nenhuma maneira.
-    marca_da_gama: a marca dos produtos que têm no nome a gama pedida (2.3), se se souber."""
+    marca_da_gama: a marca dos produtos que têm no nome a gama pedida (2.3), se se souber.
+    O pedido é em português; o produto e a página podem estar em inglês ou em espanhol: leem-se também em português
+    (tradutor.em_portugues, 3.19). O que se mostra da página é sempre o texto original."""
+    original = pagina
+    produto, pagina = em_portugues(produto or ""), em_portugues(pagina or "")
     ctx = _contexto(pedido) | _contexto(produto)  # um diferencial, um descarregador, um contactor
     dif = "dif" in ctx
     quer, tem = caracteristicas(pedido, ctx), _ler(produto, ctx)
@@ -1522,7 +1516,7 @@ def comparar(pedido: str, produto: str, pagina: str = "", marca: str | None = No
             nao = []
             for v in sorted(faltam, key=str):
                 if v in na_pagina and sufixo:
-                    linha(tipo, v, _na_pagina(tipo, v, quer, pagina, ctx, tol, dif, False), CONFERE)
+                    linha(tipo, v, _na_pagina(tipo, v, quer, original, ctx, tol, dif, False), CONFERE)
                     continue
                 estado, achado = pela_regra(v, lista, c)
                 if estado == CONFERE:
@@ -1562,7 +1556,7 @@ def comparar(pedido: str, produto: str, pagina: str = "", marca: str | None = No
             ainda = []
             for v in sorted(faltam, key=str):
                 if v in na_pagina:
-                    linha(tipo, v, _na_pagina(tipo, v, quer, pagina, ctx, tol, dif,
+                    linha(tipo, v, _na_pagina(tipo, v, quer, original, ctx, tol, dif,
                                               contactor and tipo in ("V", "corrente")), CONFERE)
                     continue
                 if regra == parametros.MINIMA and _e_par(v):  # uma mínima superior na página também confere
@@ -1689,7 +1683,8 @@ def comparar(pedido: str, produto: str, pagina: str = "", marca: str | None = No
                 else:  # não o diz, ou só fala dele ("compatível com tripé"): por confirmar
                     faltam.append(quer)
                     medidas.append((rotulo, quer, "", POR_CONFIRMAR))
-            elif _tem_palavra(w, no_produto, f"{produto} {pagina}"):
+            elif _tem_palavra(w, no_produto, f"{produto} {pagina}") or _material_no_codigo(w, f"{produto} {pagina}",
+                                                                                          marca):
                 if _negado(w, f"{produto} {pagina}"):
                     diferentes.append(f"sem {escrita}")
                     medidas.append((rotulo, escrita, f"sem {escrita}", NAO_CONFERE))

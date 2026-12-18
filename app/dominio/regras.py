@@ -279,8 +279,14 @@ def chave_ordem(r: dict) -> tuple:
     # as opções (produtos do catálogo que não se compararam) depois das linhas comparadas; as que não dizem o tipo, no
     # fim do grupo. As rejeitadas noutro projeto, no fim de tudo (10.2)
     opcao = 2 if r.get("sem_tipo") else 1 if r.get("opcao") else 0
+    # 5.7: entre as opções, as que já mudam alguma coisa do pedido ("PSU8200" para "PSU100S") depois das que não
+    # mudam nada; e, se o pedido diz a marca, primeiro as do site da marca, mesmo com um título que não diz o tipo
+    # ("6EP1333-2BA20 - Siemens SiePortal"). As linhas comparadas continuam antes de todas as opções
+    muda_ja = bool(r.get("opcao")) and any(m[3] == MUDA for m in medidas)
+    fora_da_marca = bool(r.get("opcao")) and not r.get("site_da_marca")
     return (not r.get("este"), bool(r.get("rejeitada_noutro")), _ORDEM.get(nivel(r.get("confianca")), len(_ORDEM)),
-            fim, opcao, sum(m[3] == POR_CONFIRMAR for m in medidas), sum(m[3] == MUDA for m in medidas),
+            fim, muda_ja, fora_da_marca, opcao, sum(m[3] == POR_CONFIRMAR for m in medidas),
+            sum(m[3] == MUDA for m in medidas),
             any(", pediu " in str(m[2]) for m in medidas), habitual)
 
 
@@ -491,10 +497,14 @@ def candidate(pedido: str, quantidade, ref: str, marca, fornecedor: str, nome: s
 
 
 def rank_candidates(found: list[dict], pedido: str, max_alt: int = 3, rejected: set[str] | None = None,
-                    prefixo: str = "Sem motor", fora: list[str] | None = None) -> list[dict]:
+                    prefixo: str = "Sem motor", fora: list[str] | None = None,
+                    motivos: list[str] | None = None) -> list[dict]:
     """Tira repetidos e rejeitadas, dá o resultado de cada linha (decidir) e ordena (ordenar). Tira também o que não é
-    do material pedido (tipos.mesmo_material: outro tipo, ou só um número igual), menos o código pedido e os que o
-    completam; fora: recebe as referências tiradas. max_alt já não limita (5.6)."""
+    do material pedido (tipos.mesmo_material: outro tipo, ou só um número igual) e o que diz o tipo e nada do que o
+    pedido pede (7.6, linha_que_nao_se_mostra), menos o código pedido e os que o completam; fora: recebe as referências
+    tiradas; motivos: "link: motivo" das tiradas pela 7.6. max_alt já não limita (5.6)."""
+    from .descoberta_web import linha_que_nao_se_mostra  # aqui: descoberta_web importa este módulo
+    from .dominios_web import host_of
     rejected = rejected or set()
     codigo = codigo_no_pedido(pedido)
     ncod = norm_ref(codigo or "")
@@ -521,6 +531,14 @@ def rank_candidates(found: list[dict], pedido: str, max_alt: int = 3, rejected: 
                                                                   so_tipo=bool(codigo)):
             if fora is not None:
                 fora.append(r["referencia"])
+            continue
+        site = f"{(r.get('fornecedor') or '').removeprefix('Exa · ')} {host_of(r.get('link') or '')}"
+        if not r["_este"] and not completa and (motivo := linha_que_nao_se_mostra(
+                pedido, r["descricao"] or "", r["_comparacao"].medidas, site, r["marca"])):
+            if fora is not None:
+                fora.append(r["referencia"])
+            if motivos is not None:
+                motivos.append(f"{r.get('link') or r['referencia']}: {motivo}")
             continue
         if n in vistos:
             antes = unicos[vistos[n]]

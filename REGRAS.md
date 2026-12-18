@@ -262,7 +262,21 @@ não faz de "Double check valve 3/4" um casquilho duplo. Num pedido com código,
 
 3.19 Também se comparam, em português e em inglês: AC/DC, PNP/NPN, NO/NC (NA/NF), número de fios, alcance de deteção,
 comprimento do cabo, monofásico/trifásico, cor, polos e curva. As palavras técnicas sem regra própria comparam-se
-também traduzidas e com sinónimos (latão = brass; cotovelo = em L; reto, em T, união, redução).
+também traduzidas, em inglês e em espanhol (as lojas de Espanha), e com sinónimos (latão = brass = latón; duplo =
+double = doble; cotovelo = em L = elbow = codo; reto, união, redução). O tipo do material também se reconhece noutras
+línguas (parafuso = screw, bolt, tornillo; caixa = case, caja), e "cable" diz que é um cabo, como "cabo" (os
+condutores, 3x1,5, leem-se). O pedido é em português; a página pode estar em português, inglês ou espanhol, também
+no que diz se traz ou não uma peça ("sin trípode", "se vende por separado", 3.14) e no estado do produto ("segunda
+mano", "Condición: usado", 4.11). O vocabulário está todo num só sítio, o tradutor, e uma palavra nova entra aí.
+
+**O produto lê-se em português.** Antes de se comparar, o nome e a página de um produto em inglês ou em espanhol passam
+também para português, e todas as regras se aplicam a esse texto como a uma página portuguesa: "Caja estanca IP65" lê-se
+"caixa estanque IP65", "Power supply 24 V, single phase" lê-se "fonte de alimentação 24 V, monofásico", "Raspberry Pi 5
+Case, red" tem a cor vermelho (Muda para "preta"). O texto original fica: o que se mostra da página é sempre o que lá
+está escrito ("na página: «Output current 5 A»"). Só se traduz o que tem um sentido: códigos, medidas e marcas ("Top
+Cable", "Schneider Electric") ficam como estão; uma palavra com dois sentidos também ("case" é caixa ou capa, "socket"
+é tomada ou sextavado interior, "outlet" é tomada ou o estado do produto), e as que também são portuguesas ("foco",
+"cinta", "simples", "se for"). "Red" depois de "de" é espanhol ("cable de red": rede, não vermelho).
 
 ### Marcas
 
@@ -290,6 +304,10 @@ Telemecanique, ou o contrário, fica por confirmar, nunca Não serve.
 3.24 **Números dentro de um código** nunca confirmam nem contradizem uma medida: "6EP1333-2BA20" não diz 20 A, e
 "MNH1H-2-3/8-MS" não diz 3/8". Vale no pedido e no produto. Exceção: as designações normalizadas de roscas e cabos,
 reconhecidas pelo formato ("G1/4", "M12", "3G2,5"), também dentro de um código ("QS-G1/4-8" diz G1/4).
+
+3.25 **O material no código do fabricante:** numa marca em que se sabe o que a abreviatura quer dizer, um pedaço do
+código depois do primeiro confirma o material pedido (Festo: "MN1H-2-3/8-MS" é latão, MS de Messing). Noutra marca, ou
+sem a abreviatura, o material continua por confirmar.
 
 ---
 
@@ -360,8 +378,11 @@ depois a semelhança das palavras.
 
 5.7 Nas linhas da Web que não se compararam (só o link, ou um código no título), primeiro as que dizem no título a
 versão pedida ("Pi 5", 2.8); dentro disso, alternam entre os sites: uma de cada um à
-vez, para uma loja com muitas páginas não esconder as outras. Na tabela vale depois a 5.3: primeiro as que têm menos
-características por confirmar. As que não dizem o tipo de material ("projetor", também noutras línguas) ficam no fim.
+vez, para uma loja com muitas páginas não esconder as outras. Na tabela, entre estas linhas (as comparadas vêm sempre
+antes): as que já mudam alguma coisa do pedido ("PSU8200" para "PSU100S") depois das que não mudam nada; se o pedido diz
+a marca, primeiro as do site da marca ("6EP1333-2BA20 - Siemens SiePortal" para uma fonte Siemens), mesmo com um título
+que não diz o tipo; depois, as que não dizem o tipo de material ("projetor", também noutras línguas) ficam no fim, e
+vale a 5.3: primeiro as que têm menos características por confirmar.
 
 ---
 
@@ -414,7 +435,7 @@ linha fica, para se saber qual faltou).
 
 7.1 Só nos sites da lista (hoje: festo.com, smc.eu, siemens.com, telemecaniquesensors.com e as lojas). Os que são
 lojas (hoje: pt.rs-online.com, es.rs-online.com, manutan.pt, kaiserkraft.pt, vwr.com e avantorsciences.com, unisgroup.com,
-loja.sonepar.pt) estão no regras.toml, em [exa] lojas: são a **lista obrigatória**. Os **sites extra** (hoje: mauser.pt)
+loja.sonepar.pt, es.rubix.com) estão no regras.toml, em [exa] lojas: são a **lista obrigatória**. Os **sites extra** (hoje: mauser.pt)
 escrevem-se nas Definições, em Sites permitidos, e só se pesquisam na fase 2, sem MRO (6.8). Ao abrir, a app junta as lojas obrigatórias
 à lista de sites. Os outros são de fabricantes, e a marca de cada um está em
 [exa.marcas]. Os fornecedores sem loja online (compra por contacto ou cotação) não se pesquisam. A RS entra também
@@ -463,7 +484,8 @@ numa categoria ou num pedido com código. **Outro material também não aparece*
 Porquê? com o motivo. Só se esconde com prova; o que não se sabe fica Falta confirmar:
 - o título tem palavras que dizem o que é, nenhuma diz o tipo do pedido (3.18), e não confirma tudo o que o pedido
   pede: "Double Knuckle Joint" ou "Caçonetes" para "casquilho duplo 3/4". Ficam: um título só com um código, a marca
-  ou palavras da página ("Produto 1", "Página"), que não diz nada; e um que confirma tudo, que pode dizer o tipo numa
+  ou palavras da página ou do site, também do endereço da página ("Produto 1", "Página", "6EP1333-2BA20 - Siemens
+  SiePortal" de sieportal.siemens.com), que não diz nada; e um que confirma tudo, que pode dizer o tipo numa
   língua que a app não conhece ("Double nipple E-3/4-3/4-MS"), a não ser que diga outro tipo da tabela dos tipos
   ("Eletroválvula 1/4" para "racor 1/4");
 - num tipo que a tabela dos tipos não conhece, o título diz o tipo, com outras palavras, e nada do que o pedido pede,
@@ -472,6 +494,13 @@ Porquê? com o motivo. Só se esconde com prova; o que não se sabe fica Falta c
   regras dele: "Racores instantâneos" para "racor cotovelo 10mm"), a série de um fabricante (depende do modelo), um
   título só com o tipo ("Casquilhos") e um pedido só com medidas ("Parafusos de cabeça sextavada" para "parafuso
   M8x30"): o resto pode estar na página.
+
+A segunda prova vale também para uma linha comparada (página lida, com a referência), num pedido sem código: o nome
+diz o tipo, com outras palavras, e nem ele nem a página confirmam nada do que o pedido pede, tudo Por confirmar
+("CASQUILHO E14 P/ABAJUR" com a página "Casquilho E14 para abajur, em plástico branco"; "Caixa de ferramentas
+metálica" para "caixa estanque IP65 200x150"). Não aparece e fica no Porquê? com o motivo. Ficam as mesmas exceções e
+o que a página confirma ("Caixa de ferramentas metálica" com "estanque IP65" na página); o que não confere continua a
+aparecer como Não serve (4.1), com o porquê. Um nome que não diz o tipo segue a 3.18, com a página.
 
 7.7 Uma página cujo título já diz outra versão ("RPI4 Case" para "Raspberry Pi 5") não se abre, não conta para `exa_paginas` e não aparece: fica nos excluídos,
 com o motivo.

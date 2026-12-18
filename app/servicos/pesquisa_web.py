@@ -25,7 +25,7 @@ from ..dominio import parametros
 
 from ..dominio.descoberta_web import (CATEGORIA, algo_serve, alternar_sites, CODIGO_NO_TITULO, DOCUMENTO_PDF, LISTA, PDF, SERIE, SERIE_ESCOLHA,
                                       VARIANTE_NAO_LIDA, FASE_MRO, FASE_SEM_MRO, PassoDaExa, chave_da_pesquisa, nome_da_fase, escolher_variantes,
-                                      codigo_no_titulo, contador_texto, e_pdf, em_ingles, linha_comparada,
+                                      codigo_no_titulo, contador_texto, do_site_da_marca, e_pdf, em_ingles, linha_comparada,
                                       medidas_por_confirmar, opcao_que_nao_se_mostra, ordenar_links, passos_da_exa,
                                       perto_do_codigo, resumo_das_medidas, sem_lingua)
 from ..dominio.caracteristicas import outra_versao
@@ -195,7 +195,10 @@ class PesquisaWeb:
             cands += anterior
             if parar:
                 break
-        out.linhas = rank_candidates(cands, pedido, max_alt, rejeitadas, PREFIXO) if cands else []
+        tiradas: list[str] = []  # 7.6: dizem o tipo e nada do que o pedido pede, nem na página
+        out.linhas = rank_candidates(cands, pedido, max_alt, rejeitadas, PREFIXO, motivos=tiradas) if cands else []
+        out.processo += [f"{t}; não se mostra." for t in tiradas]
+        out.escondidas += len(tiradas)
         if fase == FASE_MRO and self.extras and not any(r["confianca"] == IGUAL for r in out.linhas):
             out.faltam_extras = True
         # 5.7: primeiro as que dizem a versão pedida ("Pi 5"); depois, uma de cada site à vez
@@ -204,9 +207,7 @@ class PesquisaWeb:
         for r in (*out.linhas, *out.opcoes):  # 6.8: a secção da tabela
             r["seccao"] = SEM_MRO if (r.get("fornecedor") or "").removeprefix("Exa · ") in self.extras else MRO
         if nao_lidas:
-            quais = "; ".join(f"{s}: {m}" for s, m in nao_lidas[:3]) + ("; ..." if len(nao_lidas) > 3 else "")
-            out.avisos.append(f"Exa: {len(nao_lidas)} página(s) não se leram. {quais[0].upper() + quais[1:]}. Ficam na "
-                              "tabela só com o link.")
+            out.avisos.append(aviso_nao_lidas(nao_lidas))
         if out.escondidas:
             out.avisos.append(f"Exa: {out.escondidas} página(s) de outro modelo ou de outro tipo de material não "
                               "se mostram; estão no Porquê?.")
@@ -381,6 +382,7 @@ class PesquisaWeb:
         out.opcoes.append({
             "medidas": medidas_por_confirmar(pedido, f"{serie.nome} {cod}")[0],
             "pedido": pedido, "quantidade": quantidade, "referencia": cod, "marca": serie.marca,
+            "site_da_marca": do_site_da_marca(pedido, serie.marca),
             "fornecedor": f"Exa · {site}", "descricao": f"{serie.nome} {cod}"[:160], "preco": None, "data": None,
             "datasheet": None, "link": url, "confianca": FALTA_CONFIRMAR, "opcao": True, "origem": "exa", "verificado": False, "motor": None,
             "duvida": f"{VARIANTE_NAO_LIDA}" + (f" ({motivo})" if motivo else "") + " Abra o link e confirme as "
@@ -406,7 +408,8 @@ class PesquisaWeb:
             junto = " ".join(dict.fromkeys(t for t in titulos if t))
             no_titulo = medidas if junto == (descricao or "") else medidas_por_confirmar(
                 pedido, junto, perto_do_codigo(pag.texto, pag.codigo_loja))[0]
-            if motivo := opcao_que_nao_se_mostra(pedido, titulos, no_titulo, site, pag.marca,
+            # as palavras do site são as do endereço da página: "SiePortal" de sieportal.siemens.com não é um material
+            if motivo := opcao_que_nao_se_mostra(pedido, titulos, no_titulo, f"{site} {host_of(link.url)}", pag.marca,
                                                  pag.tipo == SERIE and bool(pag.marca)):
                 out.processo.append(f"{link.url}: {motivo}; não se mostra.")
                 out.escondidas += 1
@@ -419,6 +422,7 @@ class PesquisaWeb:
             out.opcoes.append({
                 "medidas": medidas, "codigo_loja": pag.codigo_loja,
                 "sem_tipo": not tem_o_tipo(pedido, f"{descricao or ''} {perto_do_codigo(pag.texto, pag.codigo_loja)}"),
+                "site_da_marca": do_site_da_marca(pedido, pag.marca),
                 "pedido": pedido, "quantidade": quantidade, "referencia": "", "marca": pag.marca,
                 "fornecedor": f"Exa · {site}", "descricao": (descricao or "")[:160] or None, "preco": None, "data": None,
                 "datasheet": pag.datasheet, "link": link.url, "confianca": FALTA_CONFIRMAR, "opcao": True, "origem": "exa", "verificado": True,
@@ -502,3 +506,16 @@ class PesquisaWeb:
         return candidate(pedido, quantidade, as_written(pag.referencia, pag.nome), pag.marca, f"Exa · {site}",
                          pag.nome, link.url, pag.datasheet, None, score, origem="exa",
                          nota=f"referência escrita na página de {site}, encontrada pela Exa", texto=pag.texto)
+
+
+def aviso_nao_lidas(nao_lidas: list[tuple[str, str]]) -> str:
+    """As páginas que não se leram, uma linha por site e motivo (o mesmo site com outra maiúscula conta como um), as 3
+    primeiras por extenso e as outras só contadas."""
+    juntas: dict[tuple[str, str], int] = {}
+    for site, motivo in nao_lidas:
+        chave = (site.lower(), motivo.rstrip(". "))
+        juntas[chave] = juntas.get(chave, 0) + 1
+    partes = [f"{s}{f' ({n} páginas)' if n > 1 else ''}: {m}" for (s, m), n in list(juntas.items())[:3]]
+    resto = len(juntas) - 3
+    quais = "; ".join(partes) + (f"; e mais {resto} site(s)" if resto > 0 else "")
+    return f"Exa: {len(nao_lidas)} página(s) não se leram ({quais}). Ficam na tabela só com o link."

@@ -135,7 +135,7 @@ class MainWindow(QMainWindow):
         el_exa.addWidget(self.b_exa)
         self.barra_exa = QProgressBar(objectName="BarraExa")  # quanto do limite do mês já se gastou
         self.barra_exa.setRange(0, 100)
-        self.barra_exa.setFormat("%p%")
+        self.barra_exa.setTextVisible(False)  # o número fica no botão, por extenso (a 6 pt não se lia)
         el_exa.addWidget(self.barra_exa)
         tl.addWidget(exa, 0, Qt.AlignVCenter)
         self.sync_label = QLabel("", objectName="Pill")  # só aparece com a rede local ligada
@@ -280,6 +280,7 @@ class MainWindow(QMainWindow):
             self.uso_motor.setVisible(bool(e.contagem))
         self.barra_exa.setValue(round(100 * r.exa_parte))
         self.barra_exa.setToolTip(contador_texto(r.exa_mes, r.exa_limite))
+        self.b_exa.setText(f" Web (Exa)  {r.exa_mes}/{r.exa_limite}" if r.exa_limite else " Web (Exa)")
 
     def _cor_exa(self, ativo: bool) -> None:
         self.b_exa.setIcon(icon("network", OK if ativo else MUTED))

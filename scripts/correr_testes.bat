@@ -17,10 +17,10 @@ set QT_QPA_FONTDIR=C:\Windows\Fonts
 
 REM ---- nivel 1 (rapida): areas que so testam regras do REGRAS.md, sem janelas nem esperas (nao e um grupo:
 REM      cada uma destas areas continua no seu grupo)
-set "N_RAPIDA=caracteristicas regras texto leituras resultado fases fontes_pode_servir regras_ficheiro referencia_certa"
+set "N_RAPIDA=caracteristicas regras texto leituras resultado fases fontes_pode_servir regras_ficheiro referencia_certa tradutor"
 
 REM ---- nivel 2, grupos: as areas de cada um (o nome de cada teste comeca por test_<area>__)
-set "G_REGRAS=caracteristicas regras texto fase2_comparacao referencia_certa codigos tipos escrita fichas paginas confirmacao fontes_pode_servir regras_ficheiro leituras resultado"
+set "G_REGRAS=caracteristicas regras texto fase2_comparacao referencia_certa codigos tipos escrita fichas paginas confirmacao fontes_pode_servir regras_ficheiro leituras resultado tradutor"
 set "G_PESQUISA=fase1_pesquisa exa fases catalogo_fontes robustez local_confirmado opcoes niveis motor_falha motor_pausa avisos_motor teste_ligacao servicos avaliacao"
 set "G_INTERFACE=ui janela tabela conversa pesquisa_guiada questionario instancia_unica historico"
 set "G_DADOS=copias fase3_validacao_bd fase4_orcamento_emails fase5_fotos fase6_sync logs uso arquitetura dependencias"
@@ -34,6 +34,7 @@ if not exist ".venv\Scripts\python.exe" (
 
 set "TODAS= %G_REGRAS% %G_PESQUISA% %G_INTERFACE% %G_DADOS% "
 set "K="
+set "FALHADOS="
 set "OPCOES="
 set "NOMES="
 for %%A in (%*) do (
@@ -43,7 +44,7 @@ for %%A in (%*) do (
     ) else if /i "%%~A"=="falhados" (
         REM so os que falharam da ultima vez (memoria do pytest fora do projeto, ver pytest.ini)
         set "NOMES=!NOMES! falhados"
-        set "OPCOES=!OPCOES! --lf --lfnf=none"
+        set "FALHADOS=1"
     ) else (
         set "NOMES=!NOMES! %%~A"
         set "LISTA="
@@ -61,6 +62,17 @@ for %%A in (%*) do (
         ) else (
             if defined K (set "K=!K! or %%~A") else (set "K=%%~A")
         )
+    )
+)
+
+REM "falhados" sozinho: --lf; com grupos ou areas, junta-se a eles (os nomes vem da memoria do pytest)
+if defined FALHADOS (
+    if defined K (
+        set "FK="
+        for /f "delims=" %%N in ('".venv\Scripts\python.exe" scripts\testes\ultimos_falhados.py') do set "FK=%%N"
+        if defined FK set "K=!K! or !FK!"
+    ) else (
+        set "OPCOES=!OPCOES! --lf --lfnf=none"
     )
 )
 
