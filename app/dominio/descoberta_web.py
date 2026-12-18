@@ -1,7 +1,7 @@
 """Pesquisa aberta na Web (Exa): as regras, sem rede nem ficheiros.
 
 - Quando se chama: só quando a base local, os catálogos e as lojas não dão exato, provável nem a confirmar. Se só dão
-  "a confirmar", não se chama sozinha: fica o botão "Procurar também na web".
+  "a confirmar", não se chama sozinha: fica o botão "Avançar Fase 2".
 - Por que ordem se pesquisa (7.2): a) o site da marca que o pedido diz, b) os sites dos fabricantes, c) por fim, as
   lojas; em português, e em inglês (glossário fixo, sem motor) só numa pesquisa que sobre. Uma pesquisa só poupa a
   seguinte se tiver dado uma linha comparada (7.10).
@@ -16,7 +16,8 @@ import re
 from dataclasses import dataclass
 from urllib.parse import parse_qsl, unquote, urlencode, urlparse
 
-from .dominios_web import domain_allowed, normalize_domain
+from .caracteristicas import POR_CONFIRMAR
+from .dominios_web import host_of, domain_allowed, normalize_domain
 from .modelos import FALTA_CONFIRMAR, IGUAL, MUITO_PARECIDO, nivel
 from .regras import code_in_text
 from .texto import codigo_modelo, codigo_no_pedido, norm_ref, sem_acentos
@@ -25,15 +26,33 @@ from . import parametros
 CHAMAR, BOTAO, NAO = "chamar", "botão", "não"
 ARTIGO, SERIE, CATEGORIA, PDF, LISTA = "artigo", "série", "categoria", "pdf", "lista"
 CODIGO_NO_TITULO = "Código no título; página não verificada"
-PROCURAR_TAMBEM = "Procurar também na web"
-PESQUISAR_NA_MESMA = "Pesquisar na mesma"
+PROCURAR_TAMBEM = PESQUISAR_NA_MESMA = "Avançar Fase 2"  # as lojas só deram Falta confirmar; o pedido é vago
+PROCURAR_NOS_EXTRA = "Avançar Fase 3"
+FASES = {1: "motor de busca", 2: "Exa, sites predefinidos", 3: "fora de MRO's, sites extra"}  # 6.8
+
+
+def nome_da_fase(n: int) -> str:
+    return f"Fase {n} de {len(FASES)}: {FASES[n]}"
+
+
+def custo_da_web(fase: int = 2) -> int:
+    """As pesquisas da Exa que um pedido pode gastar nesta fase."""
+    return parametros.v().exa_pesquisas_extra if fase == 3 else parametros.v().exa_pesquisas
+
+
+def mensagem_dos_extras(extras: list[str], encontrou: bool = True) -> str:
+    """6.8: a fase 2 fez-se e a 3 não: fica o botão. encontrou: a 2 deu algum resultado."""
+    mostrar = ", ".join(extras[:3]) + (f" e mais {len(extras) - 3}" if len(extras) > 3 else "")
+    n = custo_da_web(3)
+    return (f"Os sites predefinidos {'já deram' if encontrou else 'não deram'} resultados. A Fase 3 procura fora de MRO's "
+            f"({mostrar}): gasta {n} pesquisa{'' if n == 1 else 's'}.")
 DESLIGADA = "A pesquisa na Web (Exa) está desligada: liga-se no botão Web (Exa), na barra de cima."
 
 
 def mensagem_a_confirmar() -> str:
-    """O texto do botão "Procurar também na web", com as pesquisas que pode gastar (exa_pesquisas, 7.2)."""
+    """O texto do botão "Avançar Fase 2", com as pesquisas que pode gastar (exa_pesquisas, 7.2)."""
     return ("As lojas só deram resultados com características por confirmar. Pode procurar também na Web (Exa): gasta "
-            f"até {parametros.v().exa_pesquisas} pesquisas do limite do mês.")
+            f"até {custo_da_web()} pesquisas do limite do mês.")
 
 
 def sem_resultado_bom(pedido: str) -> str:
@@ -46,10 +65,17 @@ SERIE_ESCOLHA = "Página da série; escolha o modelo."
 
 
 # ====================================================================================================== quando
+def falta_o_que_nao_conhece(linha: dict) -> bool:
+    """O produto não diz uma palavra do pedido que nenhuma regra conhece ("Makita", "Latitude"): pode ser outra coisa.
+    Esta linha não trava a Exa (6.1, 7.10)."""
+    return any(m[0] in ("característica", "compatível com") and m[3] == POR_CONFIRMAR
+               for m in linha.get("medidas") or [])
+
+
 def quando_chamar(resultados: list[dict]) -> str:
     """NAO: já há um Igual (6.1: pára no primeiro Igual). BOTAO: só Falta confirmar de linhas comparadas (decide a
     pessoa). CHAMAR: nada disso (as opções do catálogo, que não se compararam, não contam)."""
-    niveis = {nivel(r.get("confianca")) for r in resultados if not r.get("opcao")}
+    niveis = {nivel(r.get("confianca")) for r in resultados if not r.get("opcao") and not falta_o_que_nao_conhece(r)}
     if IGUAL in niveis:
         return NAO
     return BOTAO if FALTA_CONFIRMAR in niveis else CHAMAR
@@ -74,7 +100,8 @@ def contador_texto(usadas: int, limite: int) -> str:
 
 # ====================================================================================================== línguas
 _FRASES = (  # primeiro as expressões, depois as palavras (sem acentos, como fica o pedido)
-    ("fonte de alimentacao", "power supply"), ("cilindro pneumatico", "pneumatic cylinder"),
+    ("fonte de alimentacao", "power supply"), ("fonte alimentacao", "power supply"),
+    ("fonte", "power supply"), ("cilindro pneumatico", "pneumatic cylinder"),
     ("tubo pneumatico", "pneumatic tubing"), ("valvula solenoide", "solenoid valve"),
     ("interruptor inversor", "changeover switch"), ("comutador inversor", "changeover switch"),
     ("sensor indutivo", "inductive sensor"), ("sensor capacitivo", "capacitive sensor"),
@@ -162,16 +189,40 @@ def sem_lingua(url: str) -> str:
     return normalize_domain(p.hostname or "") + "/" + "/".join(s) + (f"?{q}" if q else "")
 
 
-def ordenar_links(links: list) -> list:
+def ordenar_links(links: list, pedido: str = "", extras: tuple | list = ()) -> list:
     """Português primeiro, depois inglês, depois sem língua conhecida e as outras línguas no fim (dentro de cada grupo,
-    pela ordem da Exa). O mesmo artigo em vários países fica uma vez, na melhor língua. links: com .url."""
+    pela ordem da Exa). O mesmo artigo em vários países fica uma vez, na melhor língua. links: com .url. Com o pedido,
+    vão à frente os links cujo título já diz o produto forte e o tipo de material (2.15), destes os que dizem
+    a versão pedida ("Pi 5"), e as lojas alternam, um link de cada à vez: só se abrem exa_paginas."""
+    from .caracteristicas import diz_a_versao, serve_para_o_modelo  # aqui: caracteristicas importa este módulo
     vistos, out = set(), []
     for link in sorted(links, key=lambda x: _PRIORIDADE.get(lingua_do_link(x.url), 3)):
         k = sem_lingua(link.url)
         if k not in vistos:
             vistos.add(k)
             out.append(link)
-    return out
+    if not pedido:
+        return out
+    lojas, voltas, chaves = (*parametros.atual().exa_lojas, *extras), {}, {}
+    for x in out:
+        grupo = (not serve_para_o_modelo(pedido, x.titulo), not diz_a_versao(pedido, x.titulo),
+                 _PRIORIDADE.get(lingua_do_link(x.url), 3))
+        host = host_of(x.url)
+        voltas[grupo, host] = voltas.get((grupo, host), 0) + 1
+        chaves[id(x)] = (*grupo, voltas[grupo, host] if _na_lista(host, lojas) else 0)
+    return sorted(out, key=lambda x: chaves[id(x)])
+
+
+def alternar_sites(linhas: list[dict]) -> list[dict]:
+    """5.7: as linhas da Web que não se compararam, uma de cada site à vez (os sites pela ordem em que apareceram):
+    uma loja com muitas páginas não esconde as outras atrás do "mais N"."""
+    por_site: dict[str, int] = {}
+    voltas = []
+    for r in linhas:
+        site = r.get("fornecedor") or ""
+        por_site[site] = por_site.get(site, 0) + 1
+        voltas.append(por_site[site])
+    return [r for _, r in sorted(zip(voltas, linhas), key=lambda x: x[0])]
 
 
 def chave_da_pesquisa(texto: str, sites: list[str], pais: str) -> str:
@@ -180,17 +231,23 @@ def chave_da_pesquisa(texto: str, sites: list[str], pais: str) -> str:
 
 
 # ========================================================================================== a ordem das pesquisas
-_ONDE = {"a": "no site da marca", "b": "nos sites dos fabricantes", "c": "nas lojas"}
+_ONDE = {"a": "no site da marca", "b": "nos sites dos fabricantes", "c": "nas lojas",
+         "d": "nos sites extra"}
 
 
 @dataclass(frozen=True)
 class PassoDaExa:
-    """Uma pesquisa na Exa (7.2): o passo (a: o site da marca, b: os sites dos fabricantes, c: as lojas), a língua, o
+    """Uma pesquisa na Exa (7.2): o passo (a: o site da marca, b: os sites dos fabricantes, c: as lojas, d: os sites
+    extra), a língua, o
     texto e os sites."""
     passo: str
     lingua: str
     texto: str
     sites: tuple[str, ...]
+
+    @property
+    def fase(self) -> int:
+        return 3 if self.passo == "d" else 2
 
     @property
     def nome(self) -> str:
@@ -210,16 +267,21 @@ def sites_da_marca(pedido: str, sites: list[str]) -> list[str]:
     return [s for s in sites if alvos and _na_lista(s, alvos)]
 
 
-def passos_da_exa(pedido: str, sites: list[str], en: str | None = None) -> list[PassoDaExa]:
+def passos_da_exa(pedido: str, sites: list[str], en: str | None = None,
+                  extras: tuple | list = ()) -> list[PassoDaExa]:
     """7.2: as pesquisas pela ordem, no máximo exa_pesquisas (as em inglês contam). a) Se o pedido diz a marca e ela tem
-    site na lista, só esse site; b) os sites dos fabricantes, sem o de a); c) por fim, as lojas (os sites da lista que
-    estão em [exa] lojas, no regras.toml). Todas em português; a em inglês só ocupa uma pesquisa que sobre, a seguir à
-    última dos fabricantes, e nunca tira o lugar às lojas. Quando cada uma se faz: linha_comparada (7.10)."""
+    site na lista, só esse site; b) os sites dos fabricantes, sem o de a); c) as lojas obrigatórias (os sites da lista que
+    estão em [exa] lojas, no regras.toml); d) fase 3: os sites extra (das Definições), a mais das exa_pesquisas, só se as outras não
+    deram nada que sirva (algo_serve). Todas em português; a em inglês só ocupa uma pesquisa que sobre, a seguir à
+    última dos fabricantes, e nunca tira o lugar às lojas. Um pedido de um aparelho da lista (Raspberry Pi, Arduino...),
+    que nenhum fabricante da lista faz, salta a b) e vai logo às lojas. Quando cada uma se faz: linha_comparada (7.10)."""
+    from .caracteristicas import de_aparelho  # aqui: caracteristicas importa este módulo
     r = parametros.atual()
     lojas = [s for s in sites if _na_lista(s, r.exa_lojas)]
+    extras = [s for s in extras if s not in sites] if r.valores.exa_pesquisas_extra else []
     fabricantes = [s for s in sites if s not in lojas]
     da_marca = sites_da_marca(pedido, fabricantes)
-    outros = [s for s in fabricantes if s not in da_marca]
+    outros = [] if (lojas or extras) and de_aparelho(pedido) else [s for s in fabricantes if s not in da_marca]
     passos = [PassoDaExa(p, "português", pedido, tuple(ss))
               for p, ss in (("a", da_marca), ("b", outros), ("c", lojas)) if ss]
     maximo = int(r.valores.exa_pesquisas)
@@ -227,14 +289,26 @@ def passos_da_exa(pedido: str, sites: list[str], en: str | None = None) -> list[
     if en and dos_fabricantes and len(passos) < maximo:
         i = dos_fabricantes[-1]
         passos.insert(i + 1, PassoDaExa(passos[i].passo, "inglês", en, passos[i].sites))
-    return passos[:maximo]
+    return passos[:maximo] + ([PassoDaExa("d", "português", pedido, tuple(extras))] if extras else [])
+
+
+def algo_serve(opcoes: list[dict], pedido: str) -> dict | None:
+    """7.2 d): a primeira linha que se não pôde comparar (a loja recusa a leitura) mas que serve pelo título: tem um
+    código, diz o tipo de material e a versão pedida ("Pi 5"), e nenhuma medida do título contraria o pedido. Poupa a pesquisa nas lojas extra."""
+    from .caracteristicas import comparar, diz_a_versao, tem_o_tipo  # aqui: caracteristicas importa este módulo
+    for r in opcoes:
+        nome = r.get("descricao") or ""
+        if (r.get("referencia") and tem_o_tipo(pedido, nome, certeza=True) and diz_a_versao(pedido, nome)
+                and not comparar(pedido, nome).diferentes):
+            return r
+    return None
 
 
 def linha_comparada(linha: dict) -> bool:
     """7.10: uma linha que poupa a pesquisa seguinte: um produto comparado com o pedido que deu Igual, Muito parecido ou
     Falta confirmar, com o código. Uma opção (série, PDF, categoria, página ou variante que não se leu, código no
     título: só o link ou um código que não se verificou) e um Não serve não contam."""
-    if linha.get("opcao") or linha.get("excluido") or not linha.get("referencia"):
+    if linha.get("opcao") or linha.get("excluido") or not linha.get("referencia") or falta_o_que_nao_conhece(linha):
         return False
     return nivel(linha.get("confianca")) in (IGUAL, FALTA_CONFIRMAR, MUITO_PARECIDO)
 

@@ -15,6 +15,9 @@ Tarefa: escolhe as referências destas fontes que correspondem ao material pedid
 - Listas de resultados de pesquisa: só servem se o item corresponder claramente ao pedido.
 - Confirma cada característica pedida (corrente, tensão, polos, curva, tipo, cor, medidas, marca). Um diferencial,
   um contacto auxiliar ou um acessório (tampa, suporte, bobine...) não é o aparelho pedido: no máximo alternativa.
+- Se o pedido diz o produto ou modelo para que serve ("caixa para Raspberry Pi 5", "Caixa Raspberry Pi5", "bobina para
+  MN1H"), só serve uma fonte que o diga escrito para este produto. Uma caixa, bobina ou acessório que não o diz não é o
+  material pedido: não o devolvas, nem como alternativa. Outro modelo ("RPI4", "Pi 3") também não.
 - Preferir fontes [LOCAL] quando correspondem ao pedido.
 - Se nenhuma fonte serve: um único resultado com referencia "não encontrado", confianca "não encontrado", fonte 0 e a dúvida.
 - Máximo: 1 resultado exato/provável e até 3 alternativas.

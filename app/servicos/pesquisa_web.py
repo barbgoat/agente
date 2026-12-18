@@ -1,7 +1,8 @@
 """Pesquisa aberta na Web (Exa), depois das lojas: descobre páginas de fabricantes e lê nelas a referência.
 
 - No máximo exa_pesquisas por pedido, contando as em inglês (7.2): a) se o pedido diz a marca e ela tem site na lista,
-  só esse site; b) os sites dos fabricantes; c) por fim, as lojas. Uma pesquisa só poupa a seguinte se tiver dado
+  só esse site; b) os sites dos fabricantes; c) as lojas obrigatórias. Isto é a fase 2; a 3,
+  d) os sites extra, é uma pesquisa a mais, só se a 2 não deu nada que sirva, ou com o botão (6.8). Uma pesquisa só poupa a seguinte se tiver dado
   uma linha comparada: Igual, Falta confirmar com o código ou Muito parecido (7.10).
 - A Exa só dá os links: as páginas lê-as a app, com o leitor de sempre (só os sites da lista, com o robots.txt), no
   máximo exa_paginas por pesquisa e exa_tempo_s por pedido. Pára na primeira página que dê uma referência Igual.
@@ -21,14 +22,15 @@ from typing import Callable
 
 from ..dominio import parametros
 
-from ..dominio.descoberta_web import (CATEGORIA, CODIGO_NO_TITULO, LISTA, PDF, SERIE, SERIE_ESCOLHA,
-                                      VARIANTE_NAO_LIDA, PassoDaExa, chave_da_pesquisa, escolher_variantes,
+from ..dominio.descoberta_web import (CATEGORIA, algo_serve, alternar_sites, CODIGO_NO_TITULO, LISTA, PDF, SERIE, SERIE_ESCOLHA,
+                                      VARIANTE_NAO_LIDA, PassoDaExa, chave_da_pesquisa, nome_da_fase, escolher_variantes,
                                       codigo_no_titulo, contador_texto, em_ingles, linha_comparada,
                                       ordenar_links, passos_da_exa, sem_lingua)
 from ..dominio.caracteristicas import outra_versao
 from ..dominio.dominios_web import host_of, matching_domain, url_allowed
 from ..dominio.modelos import FALTA_CONFIRMAR, IGUAL, LinkWeb, PaginaFabricante, Site
 from ..dominio.portas import Definicoes, ErroDescoberta, Ligacoes
+from ..dominio.caracteristicas import diz_a_versao, forte_primeiro, produto_do_para, serve_para_o_modelo
 from ..dominio.regras import candidate, rank_candidates
 from ..dominio.texto import as_written, norm_ref, relevance
 
@@ -77,7 +79,9 @@ class ResultadoWeb:
     processo: list[str] = field(default_factory=list)   # o que se fez, para "Como se chegou a este resultado"
     pesquisas: int = 0                                   # pesquisas feitas à Exa (que contam para o limite)
     contador: str = ""                                   # "Exa: X de 1000 este mês, neste computador."
-    escondidas: int = 0                                  # páginas de outro modelo pelo título (não se mostram)
+    fase: int = 2                                        # a última fase que se fez (6.8)
+    faltam_extras: bool = False                          # a fase 3 não se fez, porque a 2 chegou: fica o botão
+    escondidas: int = 0                                  # páginas de outro modelo ou tipo (não se mostram)
 
 
 class PesquisaWeb:
@@ -96,7 +100,12 @@ class PesquisaWeb:
 
     @property
     def sites(self) -> list[str]:
-        return list(self.opcoes.sites) if self.opcoes is not None else []
+        """Todos os que se podem ler: os predefinidos (fase 2) e os extra (fase 3)."""
+        return [*self.opcoes.sites, *self.extras] if self.opcoes is not None else []
+
+    @property
+    def extras(self) -> list[str]:
+        return [s for s in getattr(self.opcoes, "extras", None) or [] if s not in self.opcoes.sites]
 
     def contador(self) -> str:
         return contador_texto(self.lig.uso_descoberta.usadas(), self.opcoes.limite_mensal)
@@ -124,43 +133,57 @@ class PesquisaWeb:
 
     # ------------------------------------------------------------------ a pesquisa
     def procurar(self, pedido: str, quantidade: float | None = None, ja: set[str] | frozenset = frozenset(),
-                 rejeitadas: set[str] | frozenset = frozenset(), max_alt: int = 3) -> ResultadoWeb:
-        """ja: referências (normalizadas) que já estão nos resultados das lojas. rejeitadas: as deste projeto."""
+                 rejeitadas: set[str] | frozenset = frozenset(), max_alt: int = 3,
+                 fase: int | None = None) -> ResultadoWeb:
+        """ja: referências (normalizadas) que já estão nos resultados das lojas. rejeitadas: as deste projeto.
+        fase: só essa (os botões "Avançar Fase 2" e "Avançar Fase 3"); sem ela, a 2 e, se não chegar, a 3."""
         out = ResultadoWeb()
         inicio = time.monotonic()
         ex = ThreadPoolExecutor(4)
         try:
             self._procurar(out, pedido, quantidade, set(ja), set(rejeitadas), max_alt,
-                           lambda: parametros.v().exa_tempo_s - (time.monotonic() - inicio), ex)
+                           lambda: parametros.v().exa_tempo_s - (time.monotonic() - inicio), ex, fase)
         finally:
             ex.shutdown(wait=False, cancel_futures=True)
             out.contador = self.contador()
         return out
 
     def _procurar(self, out: ResultadoWeb, pedido: str, quantidade, ja: set[str], rejeitadas: set[str], max_alt: int,
-                  restante: Callable[[], float], ex: ThreadPoolExecutor) -> None:
+                  restante: Callable[[], float], ex: ThreadPoolExecutor, fase: int | None = None) -> None:
         if not self.sites:
             out.avisos.append("Exa: não há sites na lista (config.json, secção \"exa\"). A pesquisa continuou sem a Exa.")
             return
-        en = em_ingles(pedido)
+        forte = forte_primeiro(pedido)  # 2.15: "caixa para Raspberry Pi 5" pesquisa-se "Raspberry Pi 5 caixa"
+        en = em_ingles(forte)
         cands: list[dict] = []
         nao_lidas: list[tuple[str, str]] = []
         vistos: set[str] = set()
         refs: set[str] = set()
         feitas = 0
         anterior: list[dict] = []  # os candidatos da pesquisa anterior
-        for i, passo in enumerate(passos_da_exa(pedido, self.sites, en)):
+        passos = [p for p in passos_da_exa(forte, self.opcoes.sites, en, self.extras) if fase in (None, p.fase)]
+        ha_extras = any(p.fase == 3 for p in passos)
+        for i, passo in enumerate(passos):
             if i:  # 7.10: só se poupa a seguinte se a anterior deu uma linha comparada
                 boa = self._comparada(anterior, pedido, rejeitadas)
                 if boa is not None:
                     out.processo.append(f"Pesquisa {passo.nome}: não feita, porque a anterior já deu uma linha comparada "
                                         f"({boa['referencia']}, {boa['confianca']}).")
+                    out.faltam_extras = ha_extras
+                    break
+                if passo.passo == "d" and (boa := algo_serve(out.opcoes, pedido)):
+                    out.processo.append(f"Pesquisa {passo.nome}: não feita, porque os predefinidos já deram um produto "
+                                        f"que serve pelo título ({boa['referencia']}, {boa['fornecedor']}).")
+                    out.faltam_extras = True
                     break
                 out.processo.append("A pesquisa anterior não deu nenhuma linha comparada (Igual, Falta confirmar com o "
                                     f"código ou Muito parecido): segue-se a pesquisa {passo.nome}.")
             if restante() < 1:
                 out.avisos.append(f"Exa: passaram {parametros.v().exa_tempo_s:g} s; a pesquisa {passo.nome} não se fez.")
                 break
+            if passo.fase != out.fase or not i:
+                out.processo.append(nome_da_fase(passo.fase) + ".")
+            out.fase = passo.fase
             links = self._descobrir(passo, out, ex, restante)
             if links is None:
                 break  # falhou ou chegou ao limite: a seguinte falhava da mesma forma
@@ -171,13 +194,20 @@ class PesquisaWeb:
             if parar:
                 break
         out.linhas = rank_candidates(cands, pedido, max_alt, rejeitadas, PREFIXO) if cands else []
+        if fase == 2 and self.extras and not any(r["confianca"] == IGUAL for r in out.linhas):
+            out.faltam_extras = True
+        # 5.7: primeiro as que dizem a versão pedida ("Pi 5"); depois, uma de cada site à vez
+        out.opcoes = [r for diz in (True, False) for r in alternar_sites(
+            [x for x in out.opcoes if diz_a_versao(pedido, x.get("descricao") or "") is diz])]
+        for r in (*out.linhas, *out.opcoes):  # 6.8: a secção da tabela
+            r["fase"] = 3 if (r.get("fornecedor") or "").removeprefix("Exa · ") in self.extras else 2
         if nao_lidas:
             quais = "; ".join(f"{s}: {m}" for s, m in nao_lidas[:3]) + ("; ..." if len(nao_lidas) > 3 else "")
             out.avisos.append(f"Exa: {len(nao_lidas)} página(s) não se leram. {quais[0].upper() + quais[1:]}. Ficam na "
                               "tabela só com o link.")
         if out.escondidas:
-            out.avisos.append(f"Exa: {out.escondidas} página(s) de outro modelo pelo título (ex.: outra versão) não se "
-                              "mostram; estão no Porquê?.")
+            out.avisos.append(f"Exa: {out.escondidas} página(s) de outro modelo ou de outro tipo de material não "
+                              "se mostram; estão no Porquê?.")
         if feitas and not out.linhas and not out.opcoes:
             out.avisos.append("Exa: não encontrou nos sites da lista páginas que sirvam para este pedido.")
 
@@ -188,13 +218,17 @@ class PesquisaWeb:
         parar): pára na primeira que dê Igual, ou sem tempo."""
         cands: list[dict] = []
         n = 0
-        for link in ordenar_links([x for x in links if url_allowed(x.url, list(passo.sites))]):
+        for link in ordenar_links([x for x in links if url_allowed(x.url, list(passo.sites))], pedido, self.extras):
             if n >= parametros.v().exa_paginas:
                 break
             chave = sem_lingua(link.url)
             if chave in vistos:
                 continue
             vistos.add(chave)
+            if versao := outra_versao(pedido, link.titulo):  # 7.7: nem se abre, e não gasta uma das exa_paginas
+                out.processo.append(f"{link.url}: outro modelo pelo título ({versao}); não se mostra.")
+                out.escondidas += 1
+                continue
             n += 1
             if restante() < 0.5:
                 out.avisos.append(f"Exa: passaram {parametros.v().exa_tempo_s:g} s; as outras páginas ficaram por abrir.")
@@ -244,7 +278,7 @@ class PesquisaWeb:
                               "continuou sem a Exa.")
             out.processo.append(f"Pesquisa {passo.nome}: não feita, limite do mês atingido.")
             return None
-        self.progress(f"Pesquisa na Web (Exa): {texto}")
+        self.progress(f"{nome_da_fase(passo.fase)}: {texto}")
         espera = max(0.1, min(parametros.v().exa_espera_s, restante()))
         futuro = ex.submit(self.lig.descoberta.descobrir, texto, sites, PAIS, parametros.v().exa_espera_s)
         try:
@@ -368,6 +402,13 @@ class PesquisaWeb:
         # o título já diz outro modelo ("RPI4 Case" para "raspberry pi 5"): nem como opção
         if versao := outra_versao(pedido, f"{link.titulo} {pag.nome}"):
             out.processo.append(f"{link.url}: outro modelo pelo título ({versao}); não se mostra.")
+            out.escondidas += 1
+            return None
+        if not serve_para_o_modelo(pedido, f"{link.titulo} {pag.nome or ''}",
+                                    "" if pag.erro else pag.texto):
+            # 2.15: "Raspberry Pi 5 16GB" (a placa) para "Caixa Raspberry Pi5": o título não diz o modelo e o tipo
+            out.processo.append(f"{link.url}: o título não diz {produto_do_para(pedido)} e o tipo de material; não se "
+                                "mostra.")
             out.escondidas += 1
             return None
         if pag.erro:

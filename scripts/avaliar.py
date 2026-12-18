@@ -45,8 +45,8 @@ ULTIMA = RAIZ / "data" / "avaliacao" / "ultima.json"
 
 
 def linhas_do_pedido(searcher, pedido: str, modo: str = avaliacao.AMBAS, itens: list | None = None) -> list[dict]:
-    """As linhas da tabela para este pedido: a pesquisa sem motor e sem a base local e, se ficou o botão "Procurar
-    também na web" (ou "Pesquisar na mesma"), também o que esse botão daria, por baixo. Modo "exa": só o que a
+    """As linhas da tabela para este pedido: a pesquisa sem motor e sem a base local e, se ficou o botão "Avançar
+    Fase 2", também o que esse botão daria, por baixo. Modo "exa": só o que a
     pesquisa na Web dá; "lojas": sem ela (o searcher vem com a Exa desligada). itens: se dado, recebe os resultados
     (ItemResult) de cada pesquisa, com o que se fez (--detalhe)."""
     guardar = itens.append if itens is not None else (lambda r: None)
@@ -59,7 +59,7 @@ def linhas_do_pedido(searcher, pedido: str, modo: str = avaliacao.AMBAS, itens: 
     if modo == avaliacao.LOJAS:
         return list(res.resultados)
     linhas = list(res.resultados)
-    if res.web.get("botao"):
+    if res.web.get("botao") and not res.web.get("so_fase"):  # a fase 3 já se decidiu sozinha
         ja = {avaliacao.norm(r.get("referencia") or "") for r in linhas if r.get("referencia")}
         web = searcher.procurar_na_web(pedido, ja=ja)
         guardar(web)
@@ -81,9 +81,10 @@ def pesquisador(pasta_projetos: Path, atualizar: bool, exa: bool = True, refazer
     from app.servicos.pesquisa import Searcher
     from main import ligacoes
 
-    from app.infra.regras import carregar
-    carregar()
+    from app.infra.regras import carregar, juntar_lojas
+    regras, _ = carregar()
     cfg = Config.load()
+    juntar_lojas(cfg, regras)
     cfg.exa.ativo = exa
     gravado = TransporteGravado(atualizar=atualizar, refazer=refazer,
                                 registo=percurso.http if percurso is not None else None)
@@ -238,6 +239,7 @@ def texto_do_percurso(caso, percurso: Percurso, itens: list, linhas: list[dict],
     from app.dominio.caracteristicas import outra_versao
     from app.dominio.descoberta_web import SERIE, codigo_no_titulo, ordenar_links, sem_lingua
     from app.dominio.dominios_web import url_allowed
+    from app.infra.config import Config
 
     out: list[str] = []
     p = out.append
@@ -274,7 +276,7 @@ def texto_do_percurso(caso, percurso: Percurso, itens: list, linhas: list[dict],
     vistos: set[str] = set()
     for k, (texto, sites, links, erro) in enumerate(percurso.pesquisas, 1):
         p(f"Pesquisa {k}: «{texto}» em {', '.join(sites)}: " + (f"falhou ({erro})" if erro else f"{len(links)} links"))
-        ordem = ordenar_links([x for x in links if url_allowed(x.url, list(sites))])
+        ordem = ordenar_links([x for x in links if url_allowed(x.url, list(sites))], caso.pedido, Config.load().exa.extras)
         destino: dict[int, object] = {}
         n, parou = 0, False
         for link in ordem:  # como em pesquisa_web._paginas
@@ -285,6 +287,9 @@ def texto_do_percurso(caso, percurso: Percurso, itens: list, linhas: list[dict],
                 destino[id(link)] = f"não se abriu: já se abriram {maximo} páginas nesta pesquisa (exa_paginas)"
             elif chave in vistos:
                 destino[id(link)] = "não se abriu: a mesma página já se viu numa pesquisa anterior"
+            elif versao := outra_versao(caso.pedido, link.titulo):
+                vistos.add(chave)
+                destino[id(link)] = f"não se abriu: outro modelo pelo título ({versao})"
             elif not por_ler.get(link.url):
                 parou = True
                 destino[id(link)] = PAROU

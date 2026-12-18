@@ -99,6 +99,9 @@ _MEDIDA = re.compile("|".join((
 
 def _e_medida(palavra: str) -> bool:
     p = sem_acentos(palavra)
+    lados = re.split(r"->|=>|\u2192", p)  # "230VAC->5.1VDC": a entrada e a saída, não um código
+    if len(lados) > 1:
+        return all(_e_medida(x) for x in lados if x)
     partes = re.split(r"[.-]", p)
     if re.fullmatch(r"[\d.-]+", p) and (len(partes) > 2 or len(partes) == 2 and len(partes[0]) + len(partes[1]) > 6):
         return False  # "40.52.9.024.0000", "1-1415898-1": só algarismos, mas são códigos

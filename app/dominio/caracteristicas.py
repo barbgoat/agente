@@ -13,7 +13,7 @@ from collections.abc import Collection, Iterable
 from dataclasses import dataclass
 from functools import lru_cache
 
-from .medidas import _distancia, _NUM as _NUMEROS, _tem, _variantes, chave_marca, marca_reconhecida, MARCAS_COMUNS, simplify_query, tokens
+from .medidas import SINONIMOS, _distancia, _NUM as _NUMEROS, _tem, _variantes, chave_marca, marca_reconhecida, MARCAS_COMUNS, simplify_query, tokens
 from . import parametros
 from .texto import code_norm, gamas_no_pedido, looks_like_code, sem_acentos
 from .tipos import SUBTIPOS, TIPOS
@@ -963,7 +963,7 @@ _SEM_VALOR_TECNICO = frozenset((
     "disponivel", "disponibilidade", "possivel", "rapidamente", "asap", "please", "urgent"))
 # "para" seguido de um lugar ou de um uso ("para o quadro elétrico", "para uso exterior") não conta; seguido de um
 # produto, modelo ou série ("caixa para Raspberry Pi 5", "racor para tubo 8 mm") é "compatível com" (2.5)
-_PARA_FRASE = re.compile(r"\b(?:para|p/)\s*((?:(?:o|a|os|as|um|uma)\s+)?[^,;.()]*)")
+_PARA_FRASE = re.compile(r"\b(?:para\s+|p/\s*)((?:(?:o|a|os|as|um|uma)\s+)?[^,;.()·]*)")
 _ARTIGOS = frozenset(("o", "a", "os", "as", "um", "uma", "de", "do", "da", "dos", "das"))
 
 
@@ -987,8 +987,130 @@ def _frases_para(t: str, marcas: Collection[str]) -> list[tuple[list[str], bool]
 def _compativel_com(pedido: str, marcas: Collection[str] = MARCAS_COMUNS) -> set[str]:
     """As palavras do pedido que dizem com que produto tem de ser compatível ("raspberry" em "caixa para Raspberry Pi
     5")."""
-    t = " ".join(sem_acentos(pedido).lower().split())
-    return {w for palavras, produto in _frases_para(t, marcas) if produto for w in palavras}
+    # as respostas às perguntas vêm depois de " · " (2.14): não fazem parte do produto do "para"
+    t = " ".join(sem_acentos(pedido.replace("·", ",")).lower().split())
+    out = {w for palavras, produto in _frases_para(t, marcas) if produto for w in palavras}
+    # sem "para", o modelo do pedido ("Caixa Raspberry Pi5") vale o mesmo (2.15)
+    return out or set(re.findall(r"[a-z0-9]+", sem_acentos(modelo_do_pedido(pedido, marcas)).lower()))
+
+
+_MEDIDA_ESCRITA = re.compile(r"(?i)(?<![\w-])\d+(?:[.,]\d+)?\s*(?:mm2|mm|cm|m|bar|kw|w|vdc|vac|v|ma|a|hz|kg|nm|pol|\")"
+                             r"(?![a-z0-9])")
+
+
+def produto_do_para(pedido: str, marcas: Collection[str] = MARCAS_COMUNS) -> str:
+    """2.15: o modelo ou a marca que vem depois de "para" no pedido inicial ("Raspberry Pi 5" em "caixa para Raspberry
+    Pi 5"), como está escrito, ou "" (sem "para"; "para" seguido de um lugar, de um uso ou só de um tipo de material)."""
+    for m in re.finditer(r"(?i)\b(?:para\s+|p/\s*)(?:(?:o|a|os|as|um|uma)\s+)?([^,;.()·]*)", pedido_inicial(pedido)):
+        sem_medidas = _MEDIDA_ESCRITA.sub(" ", m[1])  # "tubo 8 mm" é uma medida, não um modelo
+        forte = re.search(r"\d", sem_medidas) or any(marca_reconhecida(w, marcas) for w in re.findall(r"\w+", m[1]))
+        if forte and any(produto for _p, produto in _frases_para(" ".join(sem_acentos(m[0]).lower().split()), marcas)):
+            return " ".join(m[1].split())  # só um modelo ou uma marca: "para cilindro" é só o uso de um sensor
+    return modelo_do_pedido(pedido, marcas)
+
+
+_NOMES_DE_MEDIDAS = frozenset(("diametro", "curso", "comprimento", "largura", "altura", "profundidade", "seccao",
+                               "rosca", "pressao", "potencia", "tensao", "corrente", "tamanho", "medida"))
+
+
+def modelo_do_pedido(pedido: str, marcas: Collection[str] = MARCAS_COMUNS) -> str:
+    """2.15, sem "para": um nome que nenhuma regra conhece seguido de uma versão (2.8), como está escrito no pedido
+    inicial: "Raspberry Pi5" em "Caixa Raspberry Pi5". "" se não houver ("cabo cat 6": "cat 6" é do próprio cabo)."""
+    inicial = pedido_inicial(pedido)
+    # um aparelho da lista do regras.toml ("Raspberry pi", "Arduino"), com a versão a seguir, se houver ("Pi 5", "Pi5")
+    base = sem_acentos(inicial).lower()
+    for ap in sorted(parametros.atual().aparelhos, key=len, reverse=True):
+        m = re.search(rf"(?<![a-z0-9]){re.escape(ap)}(?:\s?-?\d{{1,2}}(?![\d.,]|\s?(?:mm|cm|m|v|a|w|bar)\b))?(?![a-z0-9])", base)
+        if m:
+            return " ".join(inicial[m.start():m.end()].split())
+    desconhecidas = set(_por_reconhecer(inicial, _contexto(inicial), marcas))
+    for nome in versoes(inicial):
+        if nome in _NOMES_DE_MEDIDAS:  # "diâmetro 32" é uma medida, não uma versão
+            continue
+        m = re.search(rf"(?i)((?:[\w-]+\s+){{0,2}})({re.escape(nome)}\s?-?\d{{1,2}})(?![a-z0-9])", sem_acentos(inicial))
+        if not m:
+            continue
+        antes = []  # as palavras desconhecidas encostadas à versão ("Raspberry" em "Raspberry Pi5"; não "pneumático
+        for w in reversed(m[1].split()):  # Festo diâmetro 32", com "Festo" no meio)
+            if w.lower() not in desconhecidas:
+                break
+            antes.insert(0, w)
+        if antes or nome in desconhecidas:
+            ini = sem_acentos(inicial).lower().rfind(antes[0].lower(), 0, m.start(2)) if antes else m.start(2)
+            return " ".join(inicial[ini:m.end(2)].split())
+    return ""
+
+
+def de_aparelho(pedido: str) -> bool:
+    """7.2: o pedido fala de um aparelho da lista do regras.toml (Raspberry Pi, Arduino...)."""
+    base = sem_acentos(pedido or "").lower()
+    return any(re.search(rf"(?<![a-z0-9]){re.escape(ap)}(?![a-z])", base) for ap in parametros.atual().aparelhos)
+
+
+def forte_primeiro(pedido: str) -> str:
+    """2.15: o texto a pesquisar com o produto do "para" à frente: "caixa para Raspberry Pi 5 · Preto" ->
+    "Raspberry Pi 5 caixa · Preto". Sem ele, o pedido como está."""
+    y = produto_do_para(pedido)
+    if not y:
+        return pedido
+    inicial = pedido_inicial(pedido)
+    resto = (pedido or "")[len(inicial):] if (pedido or "").startswith(inicial) else ""
+    x = re.sub(rf"(?i)\s*(?:\b(?:para\s+|p/\s*)(?:(?:o|a|os|as|um|uma)\s+)?)?{re.escape(y)}", " ", inicial, count=1)
+    return " ".join(f"{y} {x}".split()) + resto
+
+
+def tem_o_produto_do_para(pedido: str, nome: str) -> bool:
+    """2.15: o nome diz o produto do "para". Se ele tem um código de modelo ("S7-1200", "LC1D09", "5420"), é o código
+    que tem de lá estar, com ou sem separadores (dizer só "Siemens" não chega); senão, uma palavra dele com 3 ou mais
+    caracteres ("raspberry"). Sem "para" um produto, True."""
+    y = _MEDIDA_ESCRITA.sub(" ", produto_do_para(pedido))
+    codigos = [c for w in y.split() if len(c := code_norm(sem_acentos(w))) >= 4 and re.search(r"\d", c)]
+    if codigos:
+        junto = code_norm(sem_acentos(nome or ""))
+        return any(c in junto for c in codigos)
+    fortes = [w for w in re.findall(r"[a-z0-9]+", sem_acentos(y).lower()) if len(w) >= 3 and re.search(r"[a-z]", w)]
+    if not fortes:
+        return True
+    n = sem_acentos(nome or "").lower()
+    return any(re.search(rf"(?<![a-z0-9]){re.escape(w)}", n) for w in fortes)
+
+
+# 2.15: como se escreve o tipo de material noutras línguas (títulos de páginas em inglês e em espanhol)
+_TIPO_NOUTRAS_LINGUAS = {
+    "caixa": ("case", "enclosure", "housing", "box", "caja", "cx"), "bobina": ("coil", "solenoid"),
+    "suporte": ("bracket", "mount", "holder", "soporte"), "cabo": ("cable", "cord", "lead"),
+    "fonte": ("power supply", "power supplies", "psu", "fuente", "adaptador ac dc", "ac dc adapter"), "tampa": ("cover", "lid", "tapa"), "carregador": ("charger", "cargador"),
+    "dissipador": ("heatsink", "heat sink", "disipador"), "ventoinha": ("fan", "ventilador"),
+    "bateria": ("battery", "batteries", "akku"), "capa": ("case", "cover", "funda"), "filtro": ("filter",),
+    "adaptador": ("adapter", "adaptor"), "ecra": ("display", "screen", "pantalla"), "teclado": ("keyboard",),
+}
+
+
+def tem_o_tipo(pedido: str, texto: str, certeza: bool = False) -> bool:
+    """2.15: o texto diz o tipo de material do pedido ("caixa"), em português (também no plural ou abreviado) ou como
+    se escreve noutras línguas ("case", "caja"). True se não se sabe: sem tipo no pedido, ou um tipo de que a app não
+    conhece a tradução ("tinteiro"); nesse caso a linha fica à vista, por confirmar. certeza: aí, o texto tem mesmo de dizer o tipo."""
+    from .descoberta_web import _PALAVRAS  # aqui: descoberta_web importa regras, que importa este módulo
+    tipo = sem_acentos(o_que_se_pede(pedido_inicial(pedido)) or "").lower()
+    if not tipo:
+        return True
+    t = f" {' '.join(re.findall(r'[a-z0-9]+', sem_acentos(texto or '').lower()))} "
+    raiz = tipo[:max(4, len(tipo) - 2)]
+    traduzido = (*_TIPO_NOUTRAS_LINGUAS.get(tipo, ()), *([_PALAVRAS[tipo]] if _PALAVRAS.get(tipo) else ()))
+    formas = (*traduzido, *SINONIMOS.get(tipo, ()))
+    if not traduzido and not certeza:
+        return True
+    return bool(re.search(rf" {re.escape(raiz)}", t)) or any(
+        re.search(rf" {re.escape(f)}(?:e?s)? ", t) for f in formas)  # também no plural: "fuentes", "boxes"
+
+
+def serve_para_o_modelo(pedido: str, texto: str, pagina: str = "") -> bool:
+    """2.15: num pedido com um produto forte ("Caixa Raspberry Pi5"), o texto diz esse produto e o tipo de material
+    ("Pi 5 Case | Caja para Raspberry Pi"); "Raspberry Pi 5 16GB" (a placa) não serve. pagina: o texto lido da
+    página, onde também se pode dizer o produto, mas não o tipo. Sem produto forte, True."""
+    if not produto_do_para(pedido):
+        return True
+    return tem_o_produto_do_para(pedido, f"{texto} {pagina}") and tem_o_tipo(pedido, texto)
 
 
 _NEGADO_DEPOIS = r"(?:vendid[oa]s?\s+a\s+parte|nao\s+(?:esta\s+|estao\s+)?incluid|not\s+included|sold\s+separately)"
@@ -1165,12 +1287,22 @@ def versoes(texto: str) -> dict[str, set[int]]:
     return out
 
 
+def _numeros_do_nome(nome: str, texto: str) -> set[int]:
+    """Os números que vêm com este nome no texto, também colados: "pi" em "RPI4 Case" -> {4}."""
+    t = " ".join(sem_acentos(texto or "").lower().split())
+    return {int(n) for n in re.findall(rf"(?<![a-z0-9])[a-z]*{re.escape(nome)}\s?-?(\d{{1,2}})(?!\d)", t)}
+
+
+def diz_a_versao(pedido: str, nome: str) -> bool:
+    """O nome do produto diz todas as versões do pedido ("Pi 5"). Sem versões no pedido, True."""
+    return all(_numeros_do_nome(w, nome) & quer for w, quer in versoes(pedido).items())
+
+
 def outra_versao(pedido: str, nome: str) -> str | None:
     """O nome do produto diz o mesmo nome com outro número ("RPI4 Case", "Pi3A+ Case" para "raspberry pi 5"): "Pi 4 em
     vez de Pi 5". Também colado ("rpi4"). None se não diz versão nenhuma, ou se diz a pedida."""
-    t = " ".join(sem_acentos(nome or "").lower().split())
     for w, quer in versoes(pedido).items():
-        tem = {int(n) for n in re.findall(rf"(?<![a-z0-9])[a-z]*{re.escape(w)}\s?-?(\d{{1,2}})(?!\d)", t)}
+        tem = _numeros_do_nome(w, nome)
         if tem and not tem & quer:
             nome_v = w.title() if len(w) > 2 else w.capitalize()
             return (f"{nome_v} {' e '.join(str(n) for n in sorted(tem))} em vez de "
@@ -1476,11 +1608,19 @@ def comparar(pedido: str, produto: str, pagina: str = "", marca: str | None = No
     if palavras:
         no_produto = set(tokens(f"{produto} {pagina}"))
         compativel = _compativel_com(pedido, marcas)
+        do_compativel = [w for w in palavras if w in compativel]
+        # 2.5: a zona do produto leu-se e nem ela nem o nome dizem nenhuma palavra do produto com que tem de ser
+        # compatível ("raspberry"): é outro produto. Só com o nome, fica por confirmar
+        outro_produto = (pagina_do_produto and bool((pagina or "").strip()) and bool(do_compativel)
+                         and not any(_tem_palavra(w, no_produto, f"{produto} {pagina}") for w in do_compativel))
         faltam = []
         for w in palavras:
             escrita = _como_no_pedido(w, pedido)
             rotulo = "compatível com" if w in compativel else "característica"
-            if _tem_palavra(w, no_produto, f"{produto} {pagina}"):
+            if outro_produto and w in compativel:
+                diferentes.append(f"não é para {escrita}")
+                medidas.append((rotulo, escrita, "", NAO_CONFERE))
+            elif _tem_palavra(w, no_produto, f"{produto} {pagina}"):
                 if _negado(w, f"{produto} {pagina}"):
                     diferentes.append(f"sem {escrita}")
                     medidas.append((rotulo, escrita, f"sem {escrita}", NAO_CONFERE))

@@ -121,6 +121,7 @@ from app.fontes.fabricantes import marca_do_site, tipo_de_pagina
 from app.infra import uso_exa, uso_motores
 from app.infra.uso_exa import UsoExa
 from app.infra.uso_motores import UsoMotores
+from app.infra.perguntas_guardadas import GuardaPerguntas
 from app.ui.processo import ProcessoDialog
 from app.dominio import parametros
 from app.infra import regras as regras_mod
@@ -1814,7 +1815,8 @@ def test_arquitetura__raiz_desconhecida_da_erro_em_vez_de_usar_outra_pasta(tmp_p
 @pytest.mark.parametrize("porta, classe", [
     (portas.Catalogo, Catalogo), (portas.RepositorioProjeto, ProjectDB), (portas.Repositorio, ProjectStore),
     (portas.Fonte, Fonte), (portas.Prompts, prompts), (portas.MotorLLM, ClaudeProvider),
-    (portas.PesquisaNoNavegador, Google), *((portas.Fonte, c) for c in MODULOS.values())])
+    (portas.PesquisaNoNavegador, Google), (portas.PerguntasGuardadas, GuardaPerguntas),
+    *((portas.Fonte, c) for c in MODULOS.values())])
 def test_arquitetura__implementacoes_cumprem_as_portas(porta, classe):
     membros = {n for n in vars(porta) if not n.startswith("_")} | set(porta.__annotations__)
     assert membros and not [n for n in membros if not hasattr(classe, n)]
@@ -6209,7 +6211,7 @@ def test_exa__com_resposta_das_lojas_nao_se_gasta_nenhuma(store, project, chave_
     res = ItemResult("racor cotovelo 10mm", None, resultados=[linha("racor cotovelo 10mm", nivel)])
     s._na_web(res)
     assert pedidos == [] and res.web.get("botao") == botao and len(res.resultados) == 1
-    if botao:  # "Procurar também na web": só com o clique, e conta para o limite
+    if botao:  # "Avançar Fase 2": só com o clique, e conta para o limite
         assert res.web["mensagem"] == mensagem_a_confirmar() and "gasta até 3 pesquisas" in res.web["mensagem"]
         r = s.procurar_na_web(res.pedido, None, {norm_ref("PUN-12X2-BL")})
         assert len(pedidos) == 1 and r.resultados[0]["referencia"] == "QSL-10H"
@@ -6234,7 +6236,7 @@ def test_exa__pedido_vago_diz_o_que_falta_e_nao_gasta(store, project, chave_exa)
     assert pedidos == [] and res.resultados[0]["confianca"] == NAO_ENCONTRADO
     assert res.web == {"botao": PESQUISAR_NA_MESMA, "mensagem": "Pesquisa na Web não feita: falta indicar a forma (reto, "
                        "cotovelo, T). Convém indicar a rosca (ex.: G1/4). Não se gastou nenhuma pesquisa."}
-    r = s.procurar_na_web("racor 12mm")  # "Pesquisar na mesma"
+    r = s.procurar_na_web("racor 12mm")  # "Avançar Fase 2"
     assert len(pedidos) == 1 and r.resultados
 
 
@@ -6389,12 +6391,13 @@ def test_exa__codigo_no_titulo_que_nao_esta_no_texto_nao_conta(store, project, c
     assert (r["confianca"], r["referencia"]) == (FALTA_CONFIRMAR, "") and "não mostra uma referência" in r["duvida"]
 
 
-def test_exa__no_maximo_4_paginas_por_pesquisa(store, project, chave_exa):
+def test_exa__no_maximo_5_paginas_por_pesquisa(store, project, chave_exa):
+    """No máximo exa_paginas (5) páginas abertas por pesquisa (regra 7.2)."""
     log = []
     s = com_exa(store, project, [[f"https://fabricante3.com/produto/p{i}" for i in range(1, 8)], []], log=log)
     res = sem_resposta("racor cotovelo 10mm")
     s._na_web(res)
-    assert log == [f"https://fabricante3.com/produto/p{i}" for i in range(1, 5)] and len(res.resultados) == 4
+    assert log == [f"https://fabricante3.com/produto/p{i}" for i in range(1, 6)] and len(res.resultados) == 5
 
 
 def test_exa__referencias_ja_nas_lojas_ou_rejeitadas_nao_se_repetem(store, project, chave_exa):
@@ -6687,8 +6690,8 @@ def test_exa__botoes_na_janela(win, store, chave_exa, tmp_path, monkeypatch):
         res = sem_resposta(pedido)
         res.web = {"botao": PESQUISAR_NA_MESMA, "mensagem": f"{pedido}: falta indicar a forma."}
         v._show_item([res])
-    assert not v.barra_web.isHidden() and v.b_web.text().strip() == "Procurar na web (2)"
-    assert "2 materiais" in v.texto_web.text() and "até 4 pesquisas" in v.texto_web.text()
+    assert not v.barra_web.isHidden() and v.b_web.text().strip() == "Avançar Fase 2 (2)" and v.b_fase3.isHidden()
+    assert "2 materiais" in v.texto_web.text() and "até 6 pesquisas" in v.texto_web.text()
     v.clear_results()
     assert v.barra_web.isHidden()
 
@@ -7769,7 +7772,7 @@ def test_exa__serie_rosca_escrita_no_codigo():
 
 
 def test_exa__serie_abre_a_variante_e_confirma_na_pagina_do_artigo(store, project, chave_exa, tmp_path):
-    """Pesquisar na mesma: a página da série lista as variantes; abre-se só a do código com "3/8" e "MS", e é a página
+    """Avançar Fase 2: a página da série lista as variantes; abre-se só a do código com "3/8" e "MS", e é a página
     do artigo que confirma (Igual, regra 4.4). Não se pede nenhuma pesquisa a mais à Exa."""
     log, pedidos = [], []
     s = com_exa(store, project, [[URL_MN1H]], pedidos, log=log, tmp=tmp_path)
@@ -8085,15 +8088,16 @@ def test_questionario__respostas_vao_depois_do_pedido_inicial():
 
 def test_referencia_certa__respostas_contam_como_o_resto_do_pedido():
     """Falta uma palavra do pedido inicial a um produto e uma das respostas a outro: as duas faltas contam igual
-    (regra 2.14), ficam ambas Falta confirmar e a semelhança desempata."""
-    pedido = "caixa raspberry · dissipadores"
+    (regra 2.14), ficam ambas Falta confirmar e a semelhança desempata.
+    (Com "raspberry", um aparelho da lista, a CX-1 nem aparecia: regra 2.15.)"""
+    pedido = "caixa ventilada · dissipadores"
     def cands():  # rank_candidates tira os campos internos: novos de cada vez
         return [candidate(pedido, None, "CX-1", None, "f", "Caixa com dissipadores", "https://x/1", score=0.95),
-                candidate(pedido, None, "CX-2", None, "f", "Caixa raspberry preta", "https://x/2", score=0.6)]
+                candidate(pedido, None, "CX-2", None, "f", "Caixa ventilada preta", "https://x/2", score=0.6)]
     out = rank_candidates(cands(), pedido)
     assert [(r["referencia"], r["confianca"]) for r in out] == [("CX-1", FALTA_CONFIRMAR), ("CX-2", FALTA_CONFIRMAR)]
-    assert comparar(pedido, "Caixa com dissipadores").em_falta == ("raspberry",)
-    assert comparar(pedido, "Caixa raspberry preta").em_falta == ("dissipadores",)
+    assert comparar(pedido, "Caixa com dissipadores").em_falta == ("ventilada",)
+    assert comparar(pedido, "Caixa ventilada preta").em_falta == ("dissipadores",)
 
 
 def test_avaliacao__rejeitada_com_motivo_entra_como_errada(win, tmp_path):
@@ -9198,6 +9202,490 @@ def test_tabela__links_abrem_com_um_clique(qapp):
     assert "Datasheet: https://loja.pt/d.pdf" in t.table.item(0, C_LINKS).toolTip()
     t.close()
     t.deleteLater()
+
+# ====================================================================================================================
+# Perguntas guardadas (9.7), "compatível com" numa página lida (2.5) e as lojas na Exa (7.1)
+# ====================================================================================================================
+def test_questionario__chave_do_pedido_sem_ligacao_ordem_nem_acentos():
+    """Pedido igual: as mesmas palavras, sem contar maiúsculas, acentos, pontuação, a ordem nem as palavras de ligação
+    (regra 9.7)."""
+    from app.dominio.questionario import chave_do_pedido
+    assert chave_do_pedido("Caixa para Raspberry Pi 5") == chave_do_pedido("caixa raspberry pi 5") \
+        == chave_do_pedido("raspberry pi 5, caixa") == "5 caixa pi raspberry"
+    assert chave_do_pedido("Eletroválvula 2/2 G3/8 latão") == chave_do_pedido("eletrovalvula latao 2/2 g3/8")
+    assert chave_do_pedido("cabo 2,5 mm2") == chave_do_pedido("cabo 2.5 mm2")
+    assert chave_do_pedido("caixa para raspberry pi 4") != chave_do_pedido("caixa para raspberry pi 5")
+    assert chave_do_pedido("para de com") == chave_do_pedido("") == ""
+
+
+def test_questionario__perguntas_do_motor_guardadas_e_lidas_com_o_dia(tmp_path):
+    """A 1.ª ronda de um pedido escrito fica guardada e volta com o dia em que o motor a fez; a 2.ª ronda (depende das
+    respostas) e um pedido sem texto não se guardam; a nova resposta substitui a guardada; um ficheiro estragado não
+    impede nada (regra 9.7)."""
+    from app.servicos.questionario import guardadas_para
+    g = GuardaPerguntas(tmp_path, relogio=lambda: time.mktime((2026, 12, 17, 9, 37, 0, 0, 0, -1)))
+    contexto = GuiaoMotor("Caixa para Raspberry Pi 5").contexto()
+    q = perguntar(Engine(FakeProvider()), prompts, contexto, g)
+    q2, dia = guardadas_para(g, GuiaoMotor("caixa raspberry pi 5").contexto())
+    assert dia == "17/12/2026" and q2.material == q.material and q2.sabido == q.sabido
+    assert [(p.chave, p.texto, p.opcoes, p.prefixo) for p in q2.perguntas] == \
+        [(p.chave, p.texto, p.opcoes, p.prefixo) for p in q.perguntas]
+    assert guardadas_para(g, GuiaoMotor("caixa para raspberry pi 4").contexto()) is None
+    assert guardadas_para(None, contexto) is None
+    perguntar(Engine(FakeProvider()), prompts, {**GuiaoMotor("fonte 24V").contexto(), "ronda": 2}, g)
+    perguntar(Engine(FakeProvider()), prompts, GuiaoMotor("").contexto(), g)
+    assert set(json.loads((tmp_path / "guardadas.json").read_text(encoding="utf-8"))) == {"5 caixa pi raspberry"}
+    assert guardadas_para(g, {**contexto, "ronda": 2}) is None
+    (tmp_path / "guardadas.json").write_text("{estragado", encoding="utf-8")
+    assert guardadas_para(g, contexto) is None
+    perguntar(Engine(FakeProvider()), prompts, contexto, g)
+    assert guardadas_para(g, contexto) is not None
+
+
+def test_conversa__motor_falhou_usa_as_perguntas_guardadas_deste_pedido(qapp):
+    """O que aconteceu: com o motor sobrecarregado, "caixa para raspberry pi 5" só teve "Marca?" e a quantidade, e de
+    manhã o motor já tinha feito as perguntas a esse pedido. Agora usam-se essas, com o dia; sem guardadas para o
+    pedido, seguem as habituais (regra 9.7)."""
+    def avariado(contexto):
+        raise LLMError("Google Gemini: o serviço está sobrecarregado (erro 503)")
+    pedidos = []
+
+    def guardadas(contexto):
+        pedidos.append(contexto["pedido"])
+        return (ler_questionario(PERGUNTAS_DO_MOTOR), "17/12/2026") if "raspberry" in contexto["pedido"] else None
+    c = PainelConversa(motor=lambda: avariado, guardadas=guardadas)
+    c.perguntar_sobre("caixa para raspberry pi 5")
+    esperar_o_motor(c)
+    assert any("Uso as que o motor fez para este pedido a 17/12/2026" in b for b in c.bolhas())
+    assert c.bolhas()[-1] == "Que diâmetro?" and pedidos == ["caixa para raspberry pi 5"]
+    c.deleteLater()
+    c = PainelConversa(motor=lambda: avariado, guardadas=guardadas)
+    c.perguntar_sobre(CILINDRO)
+    esperar_o_motor(c)
+    assert any("Sigo com as perguntas habituais" in b for b in c.bolhas()) and c.bolhas()[-1] == "Quantas unidades?"
+    c.deleteLater()
+
+
+def test_referencia_certa__pagina_lida_que_nao_diz_para_que_produto_nao_serve():
+    """O que aconteceu: "caixa para raspberry pi 5" sem motor deu uma caixa Legrand Mosaic e uma caixa de gavetas em
+    Falta confirmar, e por isso a Exa não correu sozinha. Lida a zona do produto, sem nenhuma palavra do produto que vem
+    depois de "para", é outro produto (Não serve); só com o nome, fica por confirmar (regra 2.5)."""
+    pedido = "caixa para raspberry pi 5"
+    mosaic = "080274 MOSAIC CX.SALIENTE 2 X 4/5 MOD"
+    c = comparar(pedido, mosaic, "Caixa de superfície Mosaic 2x4/5 módulos, Legrand.", pagina_do_produto=True)
+    assert "não é para raspberry" in c.diferentes
+    c = comparar(pedido, mosaic, "", pagina_do_produto=True)
+    assert not c.diferentes and "raspberry" in c.em_falta
+    c = comparar(pedido, "Caixa ABS preta com ventoinha", "Compatível com a placa Raspberry Pi 5; acesso aos GPIO.",
+                 pagina_do_produto=True)  # o nome não diz, a página diz: confere
+    assert not c.diferentes and not c.em_falta
+    linhas = [candidate(pedido, 1, ref, "X", "loja1.pt", nome, f"https://loja1.pt/{ref}", score=0.6, texto=texto)
+              for ref, nome, texto in (("080274", mosaic, "Caixa de superfície Mosaic 2x4/5 módulos, Legrand."),
+                                       ("53869549", "Caixa de gavetas helit 212 x 262 x 330 mm",
+                                        "Caixa de gavetas em plástico, 5 gavetas."))]
+    fora = []
+    rs = rank_candidates(linhas, pedido, fora=fora)
+    assert rs == [] and fora == ["080274", "53869549"]  # nem chegam à tabela (2.15)
+    assert quando_chamar(rs) == CHAMAR  # nada que sirva: a Exa corre sozinha (6.1)
+    # com as respostas às perguntas depois de " · " (2.14): "Plástico Preto" não é o produto do "para". O que aconteceu:
+    # a "caixa ... plástico" da Telemecanique ficou Falta confirmar com código e travou a pesquisa nas lojas (7.10)
+    afinado = "caixa para Raspberry Pi 5 · Plástico Preto"
+    c = comparar(afinado, "XXZBOX01 - Caixa de configuração ultrassônica XX",
+                 "Caixa em plástico laranja, verde. Interface para sensores XX.", pagina_do_produto=True)
+    assert "não é para Raspberry" in c.diferentes
+    c = comparar(afinado, "Pi 5 Case (B/G) | Caja para Raspberry Pi 5",
+                 "Caixa oficial para Raspberry Pi 5, plástico, preto e cinzento.", pagina_do_produto=True)
+    assert not c.diferentes
+
+
+def test_exa__lojas_dos_fornecedores_pesquisam_se_juntas_no_fim():
+    """As lojas online dos fornecedores estão no regras.toml como lojas da Exa e pesquisam-se todas numa só pesquisa,
+    depois dos fabricantes (regras 7.1, 7.2)."""
+    lojas = ["pt.rs-online.com", "manutan.pt", "kaiserkraft.pt", "vwr.com", "avantorsciences.com", "unisgroup.com",
+             "loja.sonepar.pt", "es.rs-online.com"]
+    assert list(parametros.atual().exa_lojas) == lojas
+    passos = passos_da_exa("disjuntor 16A", ["festo.com", *lojas])
+    assert [(p.passo, p.sites) for p in passos] == [("b", ("festo.com",)), ("c", tuple(lojas))]
+
+
+def test_referencia_certa__o_produto_do_para_e_o_mais_forte():
+    """Num "X para Y", Y vem à frente no texto pesquisado e, nos catálogos, só se abrem os produtos com Y no nome; um
+    "para" seguido de um lugar não muda nada (regra 2.15)."""
+    from app.dominio.caracteristicas import forte_primeiro, produto_do_para, tem_o_produto_do_para
+    assert produto_do_para("caixa para Raspberry Pi 5 · Plástico Preto") == "Raspberry Pi 5"
+    assert forte_primeiro("caixa para Raspberry Pi 5 · Plástico Preto") == "Raspberry Pi 5 caixa · Plástico Preto"
+    assert forte_primeiro("bobina para MN1H") == "MN1H bobina"
+    assert forte_primeiro("caixa para o quadro elétrico") == "caixa para o quadro elétrico"
+    assert forte_primeiro("disjuntor 16A") == "disjuntor 16A"
+    assert forte_primeiro("sensor magnético para cilindro") == "sensor magnético para cilindro"
+    assert forte_primeiro("racor para tubo 8 mm") == "racor para tubo 8 mm"  # uma medida não é um modelo
+    pedido = "caixa para raspberry pi 5"
+    assert tem_o_produto_do_para(pedido, "Pi 5 Case | Caja para Raspberry Pi 5")
+    assert not tem_o_produto_do_para(pedido, "gallery Caixa ap. superf. 2x8M, preto")
+    assert tem_o_produto_do_para("disjuntor 16A", "qualquer nome")
+    # sem "para": um nome desconhecido seguido de uma versão (2.8). O que aconteceu: "Caixa Raspberry Pi5" deu quatro
+    # caixas Bticino Sfera em Falta confirmar
+    pedido = "Caixa Raspberry Pi5"
+    assert produto_do_para(pedido) == "Raspberry Pi5" and forte_primeiro(pedido) == "Raspberry Pi5 Caixa"
+    assert forte_primeiro("caixa raspberry pi 5 preta") == "raspberry pi 5 caixa preta"
+    assert produto_do_para("cabo cat 6") == "" and produto_do_para("disjuntor 16A curva C") == ""
+    assert produto_do_para("cilindro pneumático Festo diâmetro 32 curso 100") == ""  # "Festo" no meio: não é um modelo
+    assert not tem_o_produto_do_para(pedido, "350662 SFERA CX.SALIENTE 6MD BRANCO")
+    assert tem_o_produto_do_para(pedido, "Pi 5 Case (B/G) | Caja para Raspberry Pi 5")
+    c = comparar(pedido, "350662 SFERA CX.SALIENTE 6MD BRANCO", "Caixa saliente Sfera 6 módulos, branco. Bticino.",
+                 pagina_do_produto=True)
+    assert "não é para Raspberry" in c.diferentes  # (regra 2.5)
+    assert not comparar(pedido, "Pi 5 Case (B/G)", "Caixa oficial para Raspberry Pi 5, preto e cinzento.",
+                        pagina_do_produto=True).diferentes
+
+
+def test_referencia_certa__o_motor_recebe_a_regra_do_modelo():
+    """Os textos enviados ao motor dizem que o modelo do pedido ("Caixa Raspberry Pi5") é obrigatório: nas perguntas
+    não se pergunta, os termos começam por ele e um produto que não o diz não se devolve (regra 2.15)."""
+    campos = dict(pedido="Caixa Raspberry Pi5", tipo="Não sei", material="", ja_sabido="nada", respostas="nenhuma",
+                  ronda=1, quantidade=1, data="2026-12-18", fontes="")
+    assert '"Compatível com"' in prompts.render("questionario", **campos)
+    assert "TODOS os termos começam por ele" in prompts.render("consultas", **campos)
+    assert "nem como alternativa" in prompts.render("extracao", **campos)
+    assert "a fonte tem de o dizer" in prompts.system()
+
+
+def test_referencia_certa__com_o_modelo_so_aparece_o_modelo_e_o_tipo():
+    """O que aconteceu: "Caixa Raspberry Pi5" deu caixas Sfera, a placa "Raspberry Pi 5 16GB", um artigo da Siemens e
+    só uma caixa certa. Com um produto forte, o resultado tem de dizer o produto e o tipo, também noutra língua; vale
+    para as linhas que não se leram (regra 2.15)."""
+    from app.dominio.caracteristicas import forte_primeiro, serve_para_o_modelo
+    pedido = "Caixa Raspberry Pi5"
+    assert serve_para_o_modelo(pedido, "Pi 5 Case (B/G) | Caja para Raspberry Pi Pi Case Raspberry Pi de ABS")
+    assert serve_para_o_modelo(pedido, "Caixa oficial Raspberry Pi 5 vermelha")
+    for errado in ("350662 SFERA CX.SALIENTE 6MD BRANCO", "Raspberry Pi 5 16GB | RS",
+                   "Connecting a Raspberry Pi to Insights Hub", "Electrical Engineering and Electronics"):
+        assert not serve_para_o_modelo(pedido, errado), errado
+    assert serve_para_o_modelo("disjuntor 16A", "qualquer coisa")  # sem produto forte, não muda nada
+    assert serve_para_o_modelo("bobina para MN1H", "Coil MN1H 24V DC")
+    # um aparelho da lista do regras.toml, sem "para" nem versão. O que aconteceu: "fonte alimentação Raspberry pi" deu
+    # fontes Siemens, Finder e Hager em Falta confirmar
+    assert "raspberry pi" in parametros.atual().aparelhos
+    fonte = "fonte alimentação Raspberry pi"
+    assert forte_primeiro(fonte) == "Raspberry pi fonte alimentação"
+    assert serve_para_o_modelo(fonte, "Raspberry Pi 27W USB-C Power Supply")
+    assert serve_para_o_modelo(fonte, "Fonte de alimentação oficial Raspberry Pi 5,1V 3A")
+    for errado in ("6EP13363BA00 FONTE ALIMENTACAO", "Fonte de alimentação 24V DC - 2,5A", "Raspberry Pi 5 16GB"):
+        assert not serve_para_o_modelo(fonte, errado), errado
+    linhas = [candidate(pedido, 1, "350662", "Bticino", "loja1.pt", "350662 SFERA CX.SALIENTE 6MD BRANCO",
+                        "https://loja1.pt/1", score=0.5, lida=False),
+              candidate(pedido, 1, "SC1159", "Raspberry Pi", "loja1.pt", "Caixa oficial Raspberry Pi 5 preta",
+                        "https://loja1.pt/2", score=0.5, texto="Caixa para Raspberry Pi 5.")]
+    fora = []
+    assert [r["referencia"] for r in rank_candidates(linhas, pedido, fora=fora)] == ["SC1159"] and fora == ["350662"]
+
+
+@pytest.mark.parametrize("pedido, certo, errado", [
+    ("bateria para portátil Dell Latitude 5420", "Dell Latitude 5420 battery 63Wh", "Dell Latitude 7490 battery"),
+    ("capa para iPhone 15", "Funda iPhone 15 silicone", "Funda Samsung"),
+    ("suporte para sensor Sick WL12", "Mounting bracket WL12 Sick", "Sensor Sick WL12"),
+    ("cabo para Siemens S7-1200", "Programming cable S7-1200", "Cabo Siemens S7-300"),
+    ("bobina para contactor LC1D09", "Bobina LX1D6 para LC1D09", "Bobina LC1F"),
+    ("filtro para compressor Atlas Copco GA11", "Air filter Atlas Copco GA11", "Filtro Atlas Copco GA30"),
+    ("tinteiro para Epson 603", "Epson 603 ink", "HP 305 ink"),
+    ("placa Raspberry Pi 5 8GB", "Raspberry Pi 5 8GB", "Arduino Uno")])
+def test_referencia_certa__pedidos_de_areas_diferentes(pedido, certo, errado):
+    """A regra é geral: o código do modelo tem de estar no produto, e um tipo sem tradução conhecida ("tinteiro",
+    "placa") não esconde o certo (regra 2.15)."""
+    from app.dominio.caracteristicas import serve_para_o_modelo
+    assert serve_para_o_modelo(pedido, certo) and not serve_para_o_modelo(pedido, errado)
+
+
+@pytest.mark.parametrize("pedido", ["parafuso M8x40 inox A2", "carregador Makita DC18RC", "racor para tubo 8 mm",
+                                    "cabo para motor 2200W Siemens", "sensor magnético para cilindro"])
+def test_referencia_certa__sem_produto_do_para_o_pedido_fica_igual(pedido):
+    """"parafuso" não é "para fuso", "DC18RC" não se corta em "DC18" e uma potência não é um modelo (regra 2.15)."""
+    from app.dominio.caracteristicas import forte_primeiro
+    assert forte_primeiro(pedido) == pedido
+
+
+def test_exa__palavra_que_nenhuma_regra_conhece_nao_trava_a_exa():
+    """Uma bateria de chumbo para "bateria Makita": falta "Makita", que nenhuma regra conhece. Não trava a Exa (regras
+    6.1, 7.10). Se só falta uma medida, continua a ficar o botão."""
+    pedido = "bateria Makita 18V 5Ah"
+    c = comparar(pedido, "Bateria chumbo 18V 5Ah", "Bateria 18V", pagina_do_produto=True)
+    base = {"referencia": "B-1", "confianca": FALTA_CONFIRMAR}
+    falta = {**base, "medidas": [list(m) for m in c.medidas]}
+    assert quando_chamar([falta]) == CHAMAR and not linha_comparada(falta)
+    so_medida = {**base, "medidas": [["tensão", "18 V", "", POR_CONFIRMAR]]}
+    assert quando_chamar([so_medida]) == BOTAO and linha_comparada(so_medida)
+
+
+def test_exa__aparelho_vai_logo_as_lojas_e_estas_alternam():
+    """Um aparelho da lista salta os fabricantes; as páginas das lojas abrem-se à vez (regra 7.2)."""
+    sites = ["festo.com", "es.rs-online.com", "manutan.pt"]
+    assert [(p.passo, p.sites) for p in passos_da_exa("Raspberry pi fonte alimentação", sites)] == [
+        ("c", tuple(sites[1:]))]
+    assert [p.passo for p in passos_da_exa("disjuntor 16A", sites)] == ["b", "c"]
+    assert [p.passo for p in passos_da_exa("Raspberry pi caixa", ["festo.com"])] == ["b"]  # sem lojas na lista
+    mistura = [LinkWeb(f"https://{h}/p/{i}", "Fonte Raspberry Pi") for h, n in (("manutan.pt", 4), ("es.rs-online.com", 1))
+               for i in range(n)]
+    assert [x.url.split("/")[2] for x in ordenar_links(mistura, "fonte Raspberry pi")][:3] == [
+        "manutan.pt", "es.rs-online.com", "manutan.pt"]
+
+
+@pytest.mark.parametrize("titulos_rs, extra", [
+    (["SC0748 | Fuente de alimentación para Raspberry Pi"], False),  # serve pelo título: não se gasta outra
+    ([], True), (["Fuente de alimentación para Raspberry Pi"], True),  # nada, ou só um link sem código
+    (["SC1148 | Caja para Raspberry Pi"], True)])
+def test_exa__lojas_extra_so_se_as_obrigatorias_nao_dao_nada(store, project, chave_exa, tmp_path, titulos_rs, extra):
+    """A lista obrigatória primeiro; as lojas extra (mauser.pt) só se ela não deu nada que sirva (regras 7.1, 7.2). As
+    linhas alternam entre os sites (regra 5.7)."""
+    pedidos = []
+
+    def responder(request):
+        loja = json.loads(request.content)["includeDomains"]
+        pedidos.append(loja)
+        titulos = ["SC1152 - Fonte de alimentação para Raspberry Pi"] if loja == ["mauser.pt"] else titulos_rs
+        return httpx.Response(200, json={"results": [{"url": f"https://{loja[0]}/p/{i}", "title": x}
+                                                     for i, x in enumerate(titulos)]})
+
+    s = com_exa(store, project, tmp=tmp_path)
+    s.lig = replace(s.lig, descoberta=Exa(httpx.MockTransport(responder)))
+    s.cfg.exa.sites, s.cfg.exa.extras = ["es.rs-online.com"], ["mauser.pt"]
+    res = s.procurar_na_web("fonte alimentação Raspberry pi")
+    assert pedidos == [["es.rs-online.com"]] + [["mauser.pt"]] * extra
+    assert ("SC1152" in [r["referencia"] for r in res.resultados]) is extra
+
+
+def test_exa__lojas_extra_sao_uma_pesquisa_a_mais_e_uma_medida_errada_nao_as_poupa():
+    """Com as 3 pesquisas gastas, as lojas extra são a 4.ª; um título com outra medida, ou sem o tipo, não serve
+    (regra 7.2). As linhas da Web alternam entre os sites (regra 5.7)."""
+    from app.dominio.descoberta_web import algo_serve, alternar_sites
+    passos = passos_da_exa("racor Festo 8mm", ["festo.com", "smc.eu", "manutan.pt"], "fitting festo 8mm", ["mauser.pt"])
+    assert [(p.passo, p.sites[-1]) for p in passos] == [
+        ("a", "festo.com"), ("b", "smc.eu"), ("c", "manutan.pt"), ("d", "mauser.pt")]
+    for nome, serve in (("Disjuntor 16A", True), ("Disjuntor 32A", False), ("Contactor 16A", False)):
+        assert bool(algo_serve([{"referencia": "X-12345", "descricao": nome}], "disjuntor 16A")) is serve, nome
+    linhas = [{"fornecedor": x} for x in ("a", "a", "a", "b")]
+    assert [r["fornecedor"] for r in alternar_sites(linhas)] == ["a", "b", "a", "a"]
+
+
+def test_exa__fase_3_com_o_botao(store, project, chave_exa, tmp_path):
+    """A fase 2 chegou sem dar Igual: fica o botão "Avançar Fase 3", que faz só a fase 3, e o resumo diz a fase
+    (regra 6.8)."""
+    from app.dominio.descoberta_web import PROCURAR_NOS_EXTRA
+    pedidos = []
+
+    def responder(request):
+        loja = json.loads(request.content)["includeDomains"]
+        pedidos.append(loja)
+        ref = "SC1152" if loja == ["mauser.pt"] else "SC0748"
+        return httpx.Response(200, json={"results": [{"url": f"https://{loja[0]}/p/1",
+                                                      "title": f"{ref} | Fonte para Raspberry Pi"}]})
+
+    s = com_exa(store, project, tmp=tmp_path)
+    s.lig = replace(s.lig, descoberta=Exa(httpx.MockTransport(responder)))
+    s.cfg.exa.sites, s.cfg.exa.extras = ["es.rs-online.com"], ["mauser.pt"]
+    pedido = "fonte alimentação Raspberry pi"
+    res = s.procurar_na_web(pedido)
+    assert pedidos == [["es.rs-online.com"]] and res.web["fase"] == 2
+    assert res.web["botao"] == PROCURAR_NOS_EXTRA and "mauser.pt" in res.web["mensagem"] and res.web["so_fase"] == 3
+    assert "Fase 2 de 3: Exa, sites predefinidos" in ProjectView._summary(None, res)
+    res = s.procurar_na_web(pedido, None, {"SC0748"}, res.web["so_fase"])
+    assert pedidos[1:] == [["mauser.pt"]] and [r["referencia"] for r in res.resultados] == ["SC1152"]
+    assert res.web["fase"] == 3 and "botao" not in res.web
+    assert "Fase 3 de 3: fora de MRO's, sites extra." in res.processo["exa"]
+    s.cfg.exa.extras = []  # sem sites extra, não há botão
+    assert "botao" not in s.procurar_na_web(pedido).web
+
+
+def test_tabela__uma_seccao_por_fase(qapp):
+    """Cada linha fica na secção da fase que a encontrou, e a linha i da tabela continua a ser rows[i]; os títulos não
+    se escolhem (regra 6.8)."""
+    t = ResultsTable(fases=True)
+
+    def linha_de(ref, fase):
+        return {**linha("fonte", FALTA_CONFIRMAR, ref), "fase": fase}
+
+    def a_vista():
+        v = t.table.verticalHeader()
+        ordem = [v.logicalIndex(k) for k in range(t.table.rowCount())]
+        return [t.rows[i]["referencia"] if i < len(t.rows) else t.table.item(i, 0).text().split("  ")[-1] for i in ordem]
+    t.add_results([linha_de("M-1", 3), linha_de("R-1", 2)])
+    t.add_results([linha_de("S-1", 1), linha_de("R-2", 2)])
+    titulos = ["Motor de busca", "Exa, sites predefinidos", "Fora de MRO's"]
+    assert a_vista() == [titulos[0], "S-1", titulos[1], "R-1", "R-2", titulos[2], "M-1"]
+    t.table.item(1, 0).setCheckState(Qt.Checked)
+    t.table.selectRow(1)
+    assert [r["referencia"] for r in t.checked()] == ["R-1"] == [r["referencia"] for r in t.selected()]
+    t._open_cell(len(t.rows), 1)  # duplo clique num título: nada
+    t.remover([t.rows[0]])
+    assert a_vista() == [titulos[0], "S-1", titulos[1], "R-1", "R-2", titulos[2]]
+    t.clear()
+    assert t.table.rowCount() == 0
+
+
+def test_tabela__fase_sem_resultados_fica_vazia(qapp):
+    """Um só material sem resultados: as secções ficam vazias, sem a linha "não encontrado", e o "Porquê?" continua a
+    funcionar. Numa lista de materiais a linha fica, para se saber qual faltou (regra 6.8)."""
+    t = ResultsTable(fases=True)
+    t.add_results([not_found("fonte", 1, "nada")])
+    assert t.visible_rows() == [] and t.sem_linhas() is t.rows[0] and t.table.rowCount() == 4
+    t.add_results([linha("tubo", FALTA_CONFIRMAR)])
+    assert len(t.visible_rows()) == 2 and t.sem_linhas() is None
+
+
+def test_resultado__mais_n_conta_por_fase():
+    """As 5 linhas à vista contam-se em cada fase: uma fase cheia não esconde a seguinte (regras 5.6, 6.8)."""
+    linhas = [{**linha("x", FALTA_CONFIRMAR, f"R-{f}{i}"), "fase": f} for f in (2, 3) for i in range(6)]
+    assert [r["referencia"] for r in ordenar(linhas) if r.get("mais")] == ["R-25", "R-35"]
+
+
+def test_exa__o_modelo_a_que_se_destina_nao_e_vago():
+    """"Fonte para Raspberry Pi 5" já diz a tensão: não se pede. Só com a marca, ou sem nada, pede-se (regra 2.12)."""
+    for pedido in ("fonte de alimentação Raspberry Pi 5 · Original 5 A Preto", "fonte para Siemens S7-1200",
+                   "sensor para Arduino"):
+        assert o_que_falta(pedido) is None, pedido
+    for pedido in ("fonte de alimentação", "fonte para Siemens", "racor para tubo 8 mm", "cilindro diâmetro 32"):
+        assert o_que_falta(pedido).falta, pedido
+
+
+def test_exa__botoes_de_avancar_fase_na_janela(win, store, chave_exa, tmp_path, monkeypatch):
+    """Um pedido à espera tem os dois botões, "Avançar Fase 2" e "Avançar Fase 3"; cada um faz só a sua fase, e o que já
+    se fez não se volta a propor (regra 6.8)."""
+    v = win.vista()
+    v.cfg.exa.ativo, v.cfg.exa.sites, v.cfg.exa.extras = True, ["es.rs-online.com"], ["mauser.pt"]
+    pedidos = []
+
+    def responder(request):
+        loja = json.loads(request.content)["includeDomains"]
+        pedidos.append(loja)
+        ref = "SC1152" if loja == ["mauser.pt"] else "SC0748"
+        return httpx.Response(200, json={"results": [{"url": f"https://{loja[0]}/p/1",
+                                                      "title": f"{ref} | Fonte para Raspberry Pi"}]})
+
+    monkeypatch.setattr(ProjectView, "_searcher", lambda self, wk: Searcher(
+        self.cfg, self.store, self.project.id,
+        replace(ligacoes(), descoberta=Exa(httpx.MockTransport(responder)), uso_descoberta=UsoExa(tmp_path / "exa"),
+                novo_leitor=lambda c: WebSearcher(c, transport=fake_fabricantes())),
+        web=WebSearcher(self.cfg, transport=fake_site_transport()), progress=wk.progress.emit))
+
+    def a_espera(pedido):
+        pedidos.clear()
+        v.clear_results()
+        res = sem_resposta(pedido)
+        res.web = {"botao": PESQUISAR_NA_MESMA, "mensagem": "falta"}
+        v._show_item([res])
+
+    def botoes():
+        return [b.text().strip() for b in (v.b_web, v.b_fase3) if not b.isHidden()] if not v.barra_web.isHidden() else []
+
+    a_espera("fonte Raspberry pi")
+    assert botoes() == ["Avançar Fase 2", "Avançar Fase 3"]
+    v.b_web.click()
+    wait(v)
+    assert pedidos == [["es.rs-online.com"]] and botoes() == ["Avançar Fase 3"]
+    v.b_fase3.click()
+    wait(v)
+    assert pedidos[1:] == [["mauser.pt"]] and botoes() == []
+    assert sorted((r["fase"], r["referencia"]) for r in v.t_main.rows) == [(2, "SC0748"), (3, "SC1152")]
+    a_espera("fonte alimentação Raspberry pi")  # saltar logo para a fase 3: a 2 continua disponível
+    v.b_fase3.click()
+    wait(v)
+    assert pedidos == [["mauser.pt"]] and botoes() == ["Avançar Fase 2"]
+    v.b_web.click()
+    wait(v)
+    assert pedidos[1:] == [["es.rs-online.com"]] and botoes() == []
+
+
+def test_exa__config_com_os_sites_extra(tmp_path):
+    """Os sites extra guardam-se no config.json; numa versão antiga, a mauser.pt passa de "sites" para lá (regra 7.1)."""
+    f = tmp_path / "c.json"
+    f.write_text(json.dumps({"exa": {"sites": ["festo.com", "mauser.pt"]}}), encoding="utf-8")
+    c = Config.load(f)
+    assert (c.exa.sites, c.exa.extras) == (["festo.com"], ["mauser.pt"])
+    c.exa.extras = ["www.loja.pt"]
+    c.save(f)
+    assert Config.load(f).exa.extras == ["loja.pt"] and Config().exa.extras == []
+
+
+def test_janela__sites_extra_nas_definicoes(qapp, monkeypatch):
+    """Os sites extra juntam-se e tiram-se um a um nas Definições (regra 7.1): limpam-se, não se repetem, um predefinido
+    não entra, e um texto que não é um domínio não se guarda."""
+    avisos = []
+    monkeypatch.setattr(QMessageBox, "warning", lambda *a: avisos.append(a[-1]))
+    cfg = make_cfg()
+    cfg.exa.sites, cfg.exa.extras = ["festo.com"], ["mauser.pt"]
+    d = SettingsDialog(definicoes(cfg), aba=1)
+    assert [d.extras.item(i, 0).text() for i in range(d.extras.rowCount())] == ["mauser.pt"]
+    for x in ("https://www.loja.pt/pesquisa", "loja.pt", "festo.com", ""):
+        d._add_extra(x)
+    d._collect()
+    assert d.cfg.exa.extras == ["mauser.pt", "loja.pt"] and cfg.exa.extras == ["mauser.pt"]  # só muda ao guardar
+    d._add_extra("mauser")
+    d._accept()
+    assert len(avisos) == 1 and "mauser" in avisos[0] and d.result() == 0
+    d.deleteLater()
+
+
+def test_exa__um_titulo_sem_a_versao_pedida_nao_poupa_as_lojas_extra(store, project, chave_exa, tmp_path):
+    """Para "Raspberry Pi 5", uma fonte que só diz "Raspberry Pi" não resolve: pesquisa-se também nas lojas extra (regra
+    7.2), e as que dizem "Pi 5" ficam primeiro (regra 5.7)."""
+    from app.dominio.caracteristicas import diz_a_versao
+    assert diz_a_versao("caixa Raspberry Pi 5", "RPI5 Case") and not diz_a_versao("caixa Raspberry Pi 5", "Pi 4 Case")
+    assert diz_a_versao("disjuntor 16A", "Disjuntor")
+
+    def responder(request):
+        loja = json.loads(request.content)["includeDomains"][0]
+        titulo = "SC1408 - Fonte para Raspberry Pi 5" if loja == "mauser.pt" else "SC0748 | Fuente para Raspberry Pi"
+        return httpx.Response(200, json={"results": [{"url": f"https://{loja}/p/1", "title": titulo}]})
+
+    s = com_exa(store, project, tmp=tmp_path)
+    s.lig = replace(s.lig, descoberta=Exa(httpx.MockTransport(responder)))
+    s.cfg.exa.sites, s.cfg.exa.extras = ["es.rs-online.com"], ["mauser.pt"]
+    res = s.procurar_na_web("fonte de alimentação para Raspberry Pi 5")
+    assert [r["referencia"] for r in res.resultados] == ["SC1408", "SC0748"]
+
+
+def test_exa__lojas_do_regras_toml_juntam_se_a_lista_de_sites():
+    """As lojas obrigatórias e entram sempre, mesmo que faltem no config.json, e só uma vez (regra 7.1)."""
+    cfg, regras = Config(), parametros.atual()
+    cfg.exa.sites, cfg.exa.extras = ["festo.com", regras.exa_lojas[0]], ["mauser.pt", regras.exa_lojas[1]]
+    for _ in range(2):
+        regras_mod.juntar_lojas(cfg, regras)
+    assert cfg.exa.sites == ["festo.com", *regras.exa_lojas] and cfg.exa.extras == ["mauser.pt"]
+
+
+def test_exa__links_que_servem_abrem_se_primeiro(store, project, chave_exa, tmp_path):
+    """O link certo em último lugar não se perde: os de título certo abrem-se primeiro, e os de outra versão nem se abrem
+    nem gastam uma das exa_paginas (regras 7.2, 7.7)."""
+    base = "https://fabricante3.com/produto/"
+    links = [(f"{base}a{i}", "Raspberry Pi 5 16GB") for i in range(5)] + [
+        (f"{base}v4", "Caixa Raspberry Pi 4"), (f"{base}certa", "Caixa Raspberry Pi 5")]
+    assert ordenar_links([LinkWeb(*x) for x in links], "caixa para raspberry pi 5")[0].url == f"{base}certa"
+    assert ordenar_links([LinkWeb(*x) for x in links], "racor 8 mm")[0].url == f"{base}a0"  # sem produto forte, igual
+    log = []
+    s = com_exa_titulos(store, project, links, log=log, tmp=tmp_path)
+    res = sem_resposta("caixa para raspberry pi 5")
+    s._na_web(res)
+    assert f"{base}certa" in [r["link"] for r in res.resultados] and f"{base}v4" not in log
+
+
+@pytest.mark.parametrize("titulo", ["Fuentes de Alimentación para Raspberry Pi", "Pi 5 PSU EU | Raspberry Pi",
+                                    "Adaptador ac/dc Raspberry Pi 15 W", "Raspberry Pi Power Supplies"])
+def test_referencia_certa__tipo_no_plural_e_com_outro_nome(titulo):
+    """O tipo de material também no plural e com outro nome, noutras línguas (regra 2.15)."""
+    from app.dominio.caracteristicas import serve_para_o_modelo
+    assert serve_para_o_modelo("fonte alimentação Raspberry pi", titulo)
+    assert not serve_para_o_modelo("caixa Raspberry pi", titulo)
+
+
+def test_exa__medida_com_seta_nao_e_um_codigo():
+    """"230VAC->5.1VDC" é a entrada e a saída de uma fonte, não uma referência (regra 7.6)."""
+    from app.dominio.descoberta_web import codigo_no_titulo
+    assert codigo_no_titulo("Raspberry Pi - Fonte de alimentação USB-C (230VAC->5.1VDC) 3.0A 15.3W") is None
+    assert codigo_no_titulo("FJOS2003012 | Okdo Fuente de alimentación") == "FJOS2003012"
+
+
+def test_exa__fonte_alimentacao_em_ingles_sem_o_de():
+    """"fonte alimentação" e "fonte", sem "de", também se traduzem inteiras (regra 7.2)."""
+    assert em_ingles("fonte alimentação 24V") == "power supply 24v" == em_ingles("fonte 24V")
 
 
 if __name__ == "__main__":

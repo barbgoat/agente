@@ -17,6 +17,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QFileDialog, QFrame, QHBoxLayo
 
 from ..servicos import avaliacao, orcamento, pedidos
 from ..servicos.projetos import Projetos
+from ..dominio.descoberta_web import custo_da_web, nome_da_fase, PESQUISAR_NA_MESMA, PROCURAR_NOS_EXTRA
 from ..dominio.modelos import IGUAL, MUITO_PARECIDO, NAO_ENCONTRADO, NAO_SERVE, Projeto
 from ..servicos.exportacao import export
 from ..dominio.portas import DefinicoesPrograma, Image, LeitorWeb
@@ -25,7 +26,7 @@ from ..dominio.caracteristicas import pedido_inicial
 from ..dominio.niveis import NIVEIS
 from ..dominio.regras import codigo_trocado, not_found
 from ..servicos.pesquisa import ItemResult, Searcher
-from ..servicos.questionario import perguntar
+from ..servicos.questionario import guardadas_para, perguntar
 from ..servicos.pausa_motor import AVISO as AVISO_PAUSA, PAUSA
 from ..dominio.questionario import pesquisa_unica
 from ..dominio.texto import codigo_no_pedido, norm_ref
@@ -163,7 +164,8 @@ class ProjectView(QWidget):
 
         # a conversa: o programa pergunta, a pessoa responde com um clique ou a escrever
         navegador = self.main.ligacoes.navegador
-        self.conversa = PainelConversa(motor=self._motor_das_perguntas, na_web=navegador.nome if navegador else "")
+        self.conversa = PainelConversa(motor=self._motor_das_perguntas, na_web=navegador.nome if navegador else "",
+                                       guardadas=self._perguntas_guardadas)
         self.conversa.pesquisar.connect(self._pesquisar_da_conversa)
         self.conversa.pede_texto.connect(self._dica_da_conversa)
         self.conversa.ver_na_web.connect(self._ver_na_web)
@@ -194,9 +196,13 @@ class ProjectView(QWidget):
         self.texto_web.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         self.b_web = QPushButton("")
         self.b_web.setIcon(icon("search"))
-        self.b_web.clicked.connect(self._procurar_na_web)
+        self.b_web.clicked.connect(lambda: self._procurar_na_web(2))
+        self.b_fase3 = QPushButton("")
+        self.b_fase3.setIcon(icon("search"))
+        self.b_fase3.clicked.connect(lambda: self._procurar_na_web(3))
         bw.addWidget(self.texto_web, 1)
         bw.addWidget(self.b_web)
+        bw.addWidget(self.b_fase3)
         self.barra_web.hide()
         self._pendentes_web: list[tuple[str, float | None, dict]] = []  # (pedido, quantidade, ItemResult.web)
         rl.addWidget(self.barra_web)
@@ -215,7 +221,7 @@ class ProjectView(QWidget):
         self.status.hide()
         rl.addWidget(self.status)
         self.res_split = QSplitter(Qt.Horizontal)
-        self.t_main = ResultsTable("Resultados")
+        self.t_main = ResultsTable("Resultados", fases=True)
         self.t_cmp = ResultsTable("")
         for t in (self.t_main, self.t_cmp):
             t.on_validate = lambda rows, t=t: self._validate(t, rows)
@@ -318,7 +324,7 @@ class ProjectView(QWidget):
         self.b_val.setText(f" Guardar marcadas ({n})" if n else " Guardar marcadas")
         self.b_rej.setEnabled(n_rej > 0)
         self.b_rej.setText(f" Rejeitar marcadas ({n_rej})" if n_rej else " Rejeitar marcadas")
-        self.b_porque.setEnabled(sum(len(t.selected()) for t in tabelas) == 1)
+        self.b_porque.setEnabled(sum(len(t.selected()) for t in tabelas) == 1 or bool(self.t_main.sem_linhas()))
         self.barra_acoes.setVisible(any(t.rows for t in tabelas))
 
     # ------------------------------------------------------------------ histórico
@@ -381,6 +387,7 @@ class ProjectView(QWidget):
             b.setEnabled(not on)
         self.btn_photo.setEnabled(not on and self._photo_allowed())
         self.b_web.setEnabled(not on)
+        self.b_fase3.setEnabled(not on)
         if not on:
             self._status("")
         self.main.set_busy(on)
@@ -460,8 +467,12 @@ class ProjectView(QWidget):
         motor = self.main.current_engine()
         if motor is None:
             return None
-        prompts = self.main.ligacoes.prompts
-        return lambda contexto: perguntar(motor, prompts, contexto)
+        prompts, guardadas = self.main.ligacoes.prompts, self.main.ligacoes.perguntas
+        return lambda contexto: perguntar(motor, prompts, contexto, guardadas)
+
+    def _perguntas_guardadas(self, contexto: dict):
+        """9.7: as perguntas que o motor já fez a este pedido (e o dia), para quando ele falha; None se não houver."""
+        return guardadas_para(self.main.ligacoes.perguntas, contexto)
 
     def _ver_na_web(self, pesquisas: list[str]) -> None:
         """"Ver no Google": a mesma pesquisa, normal, no navegador. A pessoa vê os resultados lá; o programa não os lê."""
@@ -619,25 +630,37 @@ class ProjectView(QWidget):
         self._atualizar_barra_escondidas()
 
     # ------------------------------------------------------------------ pesquisa na Web (Exa), a pedido
+    def _pendentes_da_fase(self, fase: int) -> list[tuple[str, float | None, dict]]:
+        """Os materiais à espera que ainda podem avançar para esta fase (a 3 só existe com sites extra)."""
+        if fase == 2:
+            return [x for x in self._pendentes_web if not x[2].get("so_fase")]
+        ha_extras = bool(getattr(self.cfg.exa, "extras", None))
+        return [x for x in self._pendentes_web if ha_extras and not x[2].get("fez_3")]
+
     def _atualizar_barra_web(self) -> None:
-        """Um material à espera: a mensagem dele e o botão ("Procurar também na web" ou "Pesquisar na mesma"). Vários:
-        um botão para todos, com quantas pesquisas podem gastar."""
+        """Os botões "Avançar Fase 2" e "Avançar Fase 3" (6.8), com a mensagem do material à espera ou, se forem vários,
+        com quantas pesquisas cada um pode gastar."""
         n = len(self._pendentes_web)
+        fases = {f: len(self._pendentes_da_fase(f)) for f in (2, 3)}
         if n == 1:
-            web = self._pendentes_web[0][2]
-            self.texto_web.setText(web.get("mensagem") or "")
-            self.b_web.setText(f" {web.get('botao')}")
+            self.texto_web.setText(self._pendentes_web[0][2].get("mensagem") or "")
         elif n:
-            self.texto_web.setText(f"{n} materiais podem ser procurados também na Web (Exa). Gasta até {2 * n} "
-                                   "pesquisas do limite do mês.")
-            self.b_web.setText(f" Procurar na web ({n})")
+            gasta = " e ".join(f"a Fase {f} gasta até {k * custo_da_web(f)} pesquisas" for f, k in fases.items() if k)
+            self.texto_web.setText(f"{n} materiais podem avançar: {gasta} do limite do mês.")
+        for b, f, nome in ((self.b_web, 2, PESQUISAR_NA_MESMA), (self.b_fase3, 3, PROCURAR_NOS_EXTRA)):
+            b.setText(f" {nome}" + (f" ({fases[f]})" if n > 1 else ""))
+            b.setVisible(bool(fases[f]))
         self.barra_web.setVisible(bool(n))
 
-    def _procurar_na_web(self) -> None:
-        pendentes, self._pendentes_web = self._pendentes_web, []
-        self._atualizar_barra_web()
+    def _procurar_na_web(self, fase: int) -> None:
+        pendentes = self._pendentes_da_fase(fase)
         if not pendentes:
             return
+        if fase == 3:  # quem saltou a fase 2 ainda a pode fazer
+            self._pendentes_web = [(p, q, {**w, "fez_3": True}) for p, q, w in self._pendentes_da_fase(2)]
+        else:
+            self._pendentes_web = [x for x in self._pendentes_web if x[2].get("so_fase")]
+        self._atualizar_barra_web()
         ja = {p: {norm_ref(r["referencia"]) for r in self.t_main.rows if r.get("pedido") == p and r.get("referencia")
                   and r["referencia"] != NAO_ENCONTRADO} for p, _q, _w in pendentes}
 
@@ -645,10 +668,12 @@ class ProjectView(QWidget):
             s = self._searcher(wk)
             try:
                 out = []
-                for i, (pedido, qtd, _w) in enumerate(pendentes, 1):
-                    wk.progress.emit(f"[{i}/{len(pendentes)}] Pesquisa na Web: {pedido}")
+                for i, (pedido, qtd, w) in enumerate(pendentes, 1):
+                    wk.progress.emit(f"[{i}/{len(pendentes)}] Fase {fase}: {pedido}")
                     try:
-                        r = s.procurar_na_web(pedido, qtd, ja[pedido])
+                        r = s.procurar_na_web(pedido, qtd, ja[pedido], fase)
+                        if w.get("fez_3"):  # já se fez: não se volta a propor
+                            r.web.pop("botao", None)
                     except Exception as e:  # um material com erro não pára os outros
                         log.error("pesquisa na Web interrompida", exc_info=True)
                         r = ItemResult(pedido=pedido, quantidade=qtd, motor=None, modelo="", web={"na_web": True},
@@ -680,6 +705,8 @@ class ProjectView(QWidget):
             if t.selected():
                 self._ver_processo(t, t.selected()[0])
                 return
+        if r := self.t_main.sem_linhas():  # nada encontrado: não há linha para escolher
+            self._ver_processo(self.t_main, r)
 
     def _show_item(self, results: list[ItemResult]) -> None:
         self._tirar_previa()  # a resposta final substitui os resultados sem motor que estavam à vista
@@ -726,7 +753,10 @@ class ProjectView(QWidget):
     def _summary(self, r: ItemResult) -> str:
         txt = ProjectView._resumo(r)  # também se chama sem janela (self=None)
         contador = r.web.get("contador")
-        return f"{txt.rstrip('.')}. {contador}" if contador and not r.erro else txt
+        if not contador or r.erro:
+            return txt
+        fase = f" {nome_da_fase(r.web['fase'])}." if r.web.get("fase") else ""
+        return f"{txt.rstrip('.')}.{fase} {contador}"
 
     @staticmethod
     def _resumo(r: ItemResult) -> str:

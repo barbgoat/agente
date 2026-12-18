@@ -17,7 +17,7 @@ import re
 from collections.abc import Iterable
 
 from . import parametros
-from .caracteristicas import comparar, Comparacao, estado_lido, MUDA, o_que_distingue, POR_CONFIRMAR
+from .caracteristicas import comparar, Comparacao, estado_lido, MUDA, o_que_distingue, POR_CONFIRMAR, serve_para_o_modelo
 from .confirmacao import confirmar_descricao, confirmar_marca, confirmar_preco, sem_precos
 from .modelos import (FALTA_CONFIRMAR, IGUAL, MUITO_PARECIDO, NAO_ENCONTRADO, NAO_SERVE, nivel, ORDEM_CONFIANCAS,
                       today)
@@ -289,7 +289,7 @@ def ordenar(linhas: list[dict]) -> list[dict]:
     (a tabela mostra "mais N"). Os Não serve ficam no fim, com "excluido": True (não aparecem na tabela)."""
     out = sorted(linhas, key=chave_ordem)
     por_grupo = parametros.v().por_grupo
-    vistos: dict[str, int] = {}
+    vistos: dict[tuple, int] = {}
     for r in out:
         g = nivel(r.get("confianca"))
         r["confianca"] = g
@@ -298,8 +298,9 @@ def ordenar(linhas: list[dict]) -> list[dict]:
             continue
         if r.get("este") or g == NAO_ENCONTRADO:
             continue
-        vistos[g] = vistos.get(g, 0) + 1
-        if vistos[g] > por_grupo:
+        chave = (r.get("fase"), g)  # cada fase tem a sua secção na tabela (6.8)
+        vistos[chave] = vistos.get(chave, 0) + 1
+        if vistos[chave] > por_grupo:
             r["mais"] = True
         else:
             r.pop("mais", None)
@@ -512,6 +513,10 @@ def rank_candidates(found: list[dict], pedido: str, max_alt: int = 3, rejected: 
         if n in rejected or codigo_modelo(r["referencia"]) and not r["_este"]:  # um modelo nunca é uma referência
             continue
         completa = bool(ncod) and n != ncod and n.startswith(ncod)
+        if not r["_este"] and not completa and not serve_para_o_modelo(pedido, f"{r['descricao'] or ''} {pagina}"):
+            if fora is not None:  # 2.15: "Caixa Raspberry Pi5" e o produto não diz o Raspberry e o tipo (caixa, case)
+                fora.append(r["referencia"])
+            continue
         if not r["_este"] and not completa and not mesmo_material(pedido, r["descricao"] or "", pagina, r["marca"],
                                                                   so_tipo=bool(codigo)):
             if fora is not None:

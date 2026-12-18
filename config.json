@@ -25,7 +25,9 @@
     "modelo_reserva": "gemini-3.5-flash-lite",
     "json_schema": true,
     "preco_input_mtok": 0.0,
-    "preco_output_mtok": 0.0
+    "preco_output_mtok": 0.0,
+    "limite_dia": 0,
+    "limite_dia_reserva": 0
   },
   "claude": {
     "modelo": "claude-opus-5-5",
@@ -53,8 +55,18 @@
       "smc.eu",
       "siemens.com",
       "telemecaniquesensors.com",
-      "pt.rs-online.com"
+      "pt.rs-online.com",
+      "manutan.pt",
+      "kaiserkraft.pt",
+      "vwr.com",
+      "avantorsciences.com",
+      "unisgroup.com",
+      "loja.sonepar.pt",
+      "es.rs-online.com"
     ],
-    "limite_mensal": 1000
+    "limite_mensal": 1000,
+    "extras": [
+      "mauser.pt"
+    ]
   }
 }

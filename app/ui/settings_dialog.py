@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import copy
 import logging
+import re
 import threading
 import time
 from typing import Callable
@@ -15,7 +16,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDialog,
                                QTableWidgetItem, QTabWidget, QVBoxLayout, QWidget)
 
 from ..dominio import parametros
-from ..dominio.descoberta_web import contador_texto
+from ..dominio.descoberta_web import contador_texto, PROCURAR_NOS_EXTRA
 from ..dominio.modelos import MOTORES, Site
 from ..dominio.dominios_web import normalize_domain
 from ..dominio.portas import LLMError, LLMResult
@@ -24,6 +25,7 @@ from ..servicos.uso import DIAS_SOBRECARGA, MIN_PEDIDOS_FAIXA
 from .theme import DANGER, OK, TEXT, WARN
 
 log = logging.getLogger("articlab.ui")
+DOMINIO = re.compile(r"(?:[a-z0-9-]+\.)+[a-z]{2,}")
 
 CLAUDE_MODELS = ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5", "claude-fable-5-2"]
 OPENAI_PRESETS = {
@@ -311,6 +313,7 @@ class SettingsDialog(QDialog):
             if dom and dom not in [s.domain for s in sites]:
                 sites.append(Site(dom, url))
         c.sites = sites
+        c.exa.extras = [d for d in self._extras_escritos() if d not in c.exa.sites]  # um predefinido já se pesquisa
         c.sync.enabled = self.s_on.isChecked()
         c.sync.port = self.s_port.value()
         c.sync.token = self.s_token.text().strip()
@@ -388,7 +391,41 @@ class SettingsDialog(QDialog):
         lay.addLayout(row)
         lay.addWidget(QLabel("Nota: sites com proteção anti-robô (ex: Cloudflare) ou que só mostram produtos com "
                              "JavaScript não podem ser pesquisados. Use \"Testar\" para confirmar."))
+        # a fase 3 da pesquisa (6.8): os sites extra da Exa, um por linha
+        titulo = QLabel("Sites extra (fase 3 da pesquisa)")
+        lay.addWidget(titulo)
+        lay.addWidget(_nota("Só se pesquisam com a Exa se os sites predefinidos não derem nada que sirva, ou com o botão "
+                            f"\"{PROCURAR_NOS_EXTRA}\". Escreva só o domínio, ex: mauser.pt. Predefinidos: "
+                            + ", ".join(self.cfg.exa.sites) + "."))
+        self.extras = QTableWidget(0, 1)
+        self.extras.setHorizontalHeaderLabels(["Domínio"])
+        self.extras.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
+        self.extras.setMinimumHeight(140)
+        for s in self.cfg.exa.extras:
+            self._add_extra(s)
+        lay.addWidget(self.extras)
+        row = QHBoxLayout()
+        b_add = QPushButton("Adicionar site extra")
+        b_add.clicked.connect(lambda: self._add_extra(""))
+        b_del = QPushButton("Remover site extra")
+        b_del.clicked.connect(lambda: self.extras.removeRow(self.extras.currentRow()))
+        for b in (b_add, b_del):
+            row.addWidget(b)
+        row.addStretch()
+        lay.addLayout(row)
         return w
+
+    def _add_extra(self, dom: str) -> None:
+        i = self.extras.rowCount()
+        self.extras.insertRow(i)
+        self.extras.setItem(i, 0, QTableWidgetItem(dom))
+        if not dom:  # linha nova: escreve-se logo nela
+            self.extras.setCurrentCell(i, 0)
+            self.extras.editItem(self.extras.item(i, 0))
+
+    def _extras_escritos(self) -> list[str]:
+        textos = [(self.extras.item(i, 0) or QTableWidgetItem("")).text() for i in range(self.extras.rowCount())]
+        return list(dict.fromkeys(d for x in textos if (d := normalize_domain(x))))
 
     def _add_site(self, dom: str, url: str) -> None:
         i = self.sites.rowCount()
@@ -546,6 +583,10 @@ class SettingsDialog(QDialog):
         self._collect()
         if not self.cfg.sites:
             QMessageBox.warning(self, "Definições", "Indique pelo menos um site permitido.")
+            return
+        if maus := [d for d in self.cfg.exa.extras if not DOMINIO.fullmatch(d)]:
+            QMessageBox.warning(self, "Definições", f"Nos sites extra, \"{maus[0]}\" não é um domínio. Escreva, por "
+                                                    "exemplo, mauser.pt.")
             return
         if self.cfg.sync.enabled and len(self.cfg.sync.token) < 8:
             QMessageBox.warning(self, "Definições", "O token de sincronização deve ter pelo menos 8 caracteres.")

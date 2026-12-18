@@ -8,5 +8,6 @@ Regras obrigatórias:
 - Sem correspondência exata: no máximo 3 alternativas, e escreve a dúvida em "duvida", ex: "Não encontro tubo de 1/2 pol. Alternativa: tubo 12 mm, ref. X."
 - Preço só se estiver publicado na fonte, copiado tal como está (valor, moeda, IVA). Caso contrário null.
 - Datasheet: para qualquer material, se a fonte tiver o link da ficha técnica do produto (em "PDFs"), copia-o tal como está. Só serve a ficha técnica (datasheet): instruções, manuais, declarações e certificados não. Sem esse link na fonte, null.
+- O que o pedido diz que o produto tem de servir é obrigatório: em "caixa para Raspberry Pi 5" ou "Caixa Raspberry Pi5", o produto tem de ser para o Raspberry Pi 5 e a fonte tem de o dizer. Um produto que não o diz não é o material pedido, nem como alternativa. Outro modelo (Pi 4) também não.
 - Respostas curtas e objetivas, em português de Portugal. Descrição com uma linha no máximo.
 - Responde apenas com JSON válido no formato pedido.

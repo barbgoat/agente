@@ -34,13 +34,14 @@ def ligacoes():
     from app.fontes.navegador import Google
     from app.fontes.registo import fonte_para, Leitor
     from app.infra.logs import RegistoMetricas
+    from app.infra.perguntas_guardadas import GuardaPerguntas
     from app.infra.uso_exa import UsoExa
     from app.infra.uso_motores import UsoMotores
     from app.llm import prompts
     from app.sync.catalogo import AtualizadorCatalogos
     return Ligacoes(novo_leitor=Leitor, fonte_para=fonte_para, catalogos=AtualizadorCatalogos(Catalogo),
                     candidatos_das_paginas=page_candidates, prompts=prompts, metricas=RegistoMetricas(UsoMotores()),
-                    navegador=Google(), descoberta=Exa(), uso_descoberta=UsoExa())
+                    navegador=Google(), descoberta=Exa(), uso_descoberta=UsoExa(), perguntas=GuardaPerguntas())
 
 
 def definicoes(cfg):
@@ -90,13 +91,14 @@ def main() -> int:
     if ICON.exists():
         app.setWindowIcon(QIcon(str(ICON)))
     cfg, aviso = abrir()
-    from app.infra.regras import carregar, RegrasInvalidas
+    from app.infra.regras import carregar, juntar_lojas, RegrasInvalidas
     try:
-        _, aviso_regras = carregar()  # os números e as listas das regras de pesquisa (regras.toml)
+        regras, aviso_regras = carregar()  # os números e as listas das regras de pesquisa (regras.toml)
     except RegrasInvalidas as e:
         QMessageBox.critical(None, "ArticLab", str(e))
         instancia.libertar()
         return 1
+    juntar_lojas(cfg, regras)  # 7.1: a lista obrigatória está no regras.toml
     segredos.abrir_token(cfg)
     store = ProjectStore(pasta_projetos=pasta_dos_projetos())
     store.pasta_dos_projetos()  # cria-a logo, para estar à vista em Documentos

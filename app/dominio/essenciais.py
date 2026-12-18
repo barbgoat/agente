@@ -1,5 +1,5 @@
 """O mínimo que um pedido tem de dizer para valer a pena uma pesquisa na Web (que se paga), por material: o que falta
-(sem isso não se pesquisa sozinho; fica o botão "Pesquisar na mesma") e o que convém indicar.
+(sem isso não se pesquisa sozinho; fica o botão "Avançar Fase 2") e o que convém indicar.
 
 Um pedido com um código ou com o nome de uma série nunca fica bloqueado, e os materiais que não estão aqui também não.
 """
@@ -8,7 +8,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
-from .caracteristicas import marcas_em
+from .caracteristicas import de_aparelho, marcas_em, produto_do_para
 from .descoberta_web import NAO_SERIE
 from .texto import codigo_no_pedido, sem_acentos
 
@@ -137,8 +137,12 @@ def serie_no_pedido(pedido: str) -> str | None:
 
 def o_que_falta(pedido: str) -> Falta | None:
     """O que falta e o que convém indicar, ou None se o material não está na lista, ou se o pedido tem um código ou
-    uma série (nunca bloqueia)."""
+    uma série, ou diz o modelo a que se destina ("fonte para Raspberry Pi 5": é ele que diz a tensão, 2.15). Nesses
+    casos nunca bloqueia."""
     if codigo_no_pedido(pedido or "") or serie_no_pedido(pedido):
+        return None
+    y = produto_do_para(pedido or "")
+    if y and (re.search(r"\d", y) or de_aparelho(y)):  # só uma marca ("para Siemens") não chega
         return None
     t = " ".join(sem_acentos((pedido or "").replace("ø", " diametro ").replace("Ø", " diametro ")).split())
     for padrao, regra in _MATERIAIS:

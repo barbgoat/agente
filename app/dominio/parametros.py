@@ -37,6 +37,7 @@ class Valores:
     motor_termos: int
     toda_a_web_pesquisas: int
     exa_pesquisas: int
+    exa_pesquisas_extra: int
     exa_paginas: int
     exa_variantes: int
     exa_tempo_s: float
@@ -85,6 +86,7 @@ class Regras:
     fornecedores_habituais: tuple[str, ...]
     exa_lojas: tuple[str, ...]                # 7.1: os sites da lista da Exa que são lojas (os outros: fabricantes)
     exa_marcas: dict[str, str]                # 7.2 a): marca (a primeira palavra, minúsculas, sem acentos) -> site
+    aparelhos: tuple[str, ...] = ()           # 2.15: aparelhos para que se compram acessórios ("raspberry pi")
 
     def valor(self, nome: str) -> float:
         return getattr(self.valores, nome)

@@ -13,7 +13,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QComboBox, QHBox
 
 from ..dominio.modelos import FALTA_CONFIRMAR, IGUAL, MUITO_PARECIDO, NAO_ENCONTRADO, NAO_SERVE, nivel
 from ..servicos.validacao import MOTIVOS, OUTRO_MOTIVO, can_reject, can_validate, escrever_referencia, pode_escrever_referencia
-from .theme import ACCENT_HOVER, DANGER, MUTED, OK, VIOLET, WARN, icon
+from .theme import ACCENT_HOVER, DANGER, MUTED, OK, SURFACE_2, TEXT, VIOLET, WARN, icon
 
 # a ordem das colunas. Material pedido e Qtd. só aparecem numa lista de materiais; Dúvida e Motor, a pedido (menu
 # Colunas) ou ao comparar os motores. A dúvida vê-se também na dica do resultado e no "Porquê?".
@@ -33,6 +33,8 @@ LARANJA = "#f0883e"
 CONF_COLORS = {IGUAL: OK, FALTA_CONFIRMAR: LARANJA, MUITO_PARECIDO: VIOLET, NAO_ENCONTRADO: DANGER}
 # os resultados que a tabela mostra e filtra (os Não serve não aparecem: ficam para "N excluídos")
 RESULTADOS = (IGUAL, FALTA_CONFIRMAR, MUITO_PARECIDO, NAO_ENCONTRADO)
+# 6.8: as secções da tabela, uma por fase da pesquisa
+SECCOES = {1: "Fase 1  ·  Motor de busca", 2: "Fase 2  ·  Exa, sites predefinidos", 3: "Fase 3  ·  Fora de MRO's"}
 POR_LER = "A loja ainda não mostrou a referência deste produto: clique duas vezes na linha para a ler na página."
 SO_REJEITAR = "Sem referência: marcada, conta só para Rejeitar"
 SEM_MOTIVO = "Sem motivo"
@@ -46,6 +48,11 @@ def encher_motivos(m: QMenu, escolher) -> None:
         a = QAction(motivo, m)
         a.triggered.connect(lambda _=False, mo=motivo: escolher(mo))
         m.addAction(a)
+
+
+def fase_da_linha(r: dict) -> int:
+    """A fase que encontrou a linha (6.8). As guardadas antes de haver fases: 2 se vieram da Exa, senão 1."""
+    return r.get("fase") or (2 if r.get("origem") == "exa" else 1)
 
 
 def _cor(idx) -> QColor:
@@ -123,11 +130,15 @@ class Links(_Celula):
 
     def paint(self, p, opt, idx) -> None:
         self._fundo(p, opt, idx)
+        if idx.row() >= len(self.tabela.rows):
+            return  # o título de uma secção
         for caixa, k in self.alvos(opt.rect, self.tabela.rows[idx.row()]):
             self._icones[k].paint(p, caixa)
 
     def editorEvent(self, ev, model, opt, idx) -> bool:
         if ev.type() not in (QEvent.MouseButtonRelease, QEvent.MouseButtonDblClick) or ev.button() != Qt.LeftButton:
+            return False
+        if idx.row() >= len(self.tabela.rows):
             return False
         r = self.tabela.rows[idx.row()]
         pos = ev.position().toPoint()
@@ -146,8 +157,11 @@ class ResultsTable(QWidget):
     selection_changed = Signal()
     mudou = Signal()  # linhas, caixas marcadas ou seleção: para os botões por baixo da tabela
 
-    def __init__(self, titulo: str = "", parent=None):
+    def __init__(self, titulo: str = "", parent=None, fases: bool = False):
+        """fases: divide a tabela numa secção por fase da pesquisa (6.8). Os títulos das secções são as últimas linhas da
+        tabela do Qt, postas no sítio só à vista: a linha i da tabela é sempre self.rows[i]."""
         super().__init__(parent)
+        self.fases = fases
         self.rows: list[dict] = []
         self._escolha: dict[str, bool] = {}  # colunas mostradas ou escondidas à mão (menu Colunas)
         self._comparar = False
@@ -286,6 +300,7 @@ class ResultsTable(QWidget):
     # ------------------------------------------------------------------ dados
     def clear(self) -> None:
         self.rows = []
+        self.table.clearSpans()
         self.table.setRowCount(0)
         self._aplicar_colunas()
         self._atualizar_vazio()
@@ -319,11 +334,48 @@ class ResultsTable(QWidget):
         reserva = self.table.verticalScrollBar().sizeHint().width() + 2 * self.table.frameWidth()
         self.table.setColumnWidth(C_DESCRICAO, max(L_DESCRICAO, self.pilha.width() - outras - reserva))
 
+    def _tirar_seccoes(self) -> None:
+        """Só as linhas dos resultados, pela ordem de self.rows."""
+        if self.fases:
+            self.table.clearSpans()
+            self.table.setRowCount(len(self.rows))
+
+    def _por_seccoes(self) -> None:
+        """Os títulos das fases e, à vista, as linhas de cada uma a seguir ao seu título."""
+        if not self.fases or not self.rows:
+            return
+        n = len(self.rows)
+        self.table.setRowCount(n + len(SECCOES))
+        ordem = []
+        for i, (fase, titulo) in enumerate(SECCOES.items(), n):
+            it = QTableWidgetItem(titulo)
+            it.setFlags(Qt.ItemIsEnabled)  # não se escolhe nem se marca
+            it.setForeground(QColor(TEXT))
+            it.setBackground(QColor(SURFACE_2))
+            f = it.font()
+            f.setBold(True)
+            it.setFont(f)
+            self.table.setItem(i, 0, it)
+            self.table.setSpan(i, 0, 1, len(COLS))
+            ordem += [i, *(k for k, r in enumerate(self.rows) if fase_da_linha(r) == fase)]
+        cab = self.table.verticalHeader()
+        for visual, logica in enumerate(ordem):
+            if cab.visualIndex(logica) != visual:
+                cab.moveSection(cab.visualIndex(logica), visual)
+
+    def sem_linhas(self) -> dict | None:
+        """Pesquisou-se e não há nenhuma linha à vista: a do "não encontrado", para o "Porquê?"."""
+        if not self.fases or any(r.get("referencia") != NAO_ENCONTRADO for r in self.rows):
+            return None
+        return self.rows[-1] if self.rows else None
+
     def add_results(self, results: list[dict]) -> None:
+        self._tirar_seccoes()
         for r in results:
             r.setdefault("_estado", None)
             self.rows.append(r)
             self._add_row(r)
+        self._por_seccoes()
         self.apply_filter()
         self._aplicar_colunas()
         self._atualizar_vazio()
@@ -457,11 +509,14 @@ class ResultsTable(QWidget):
 
     def remover(self, linhas: list[dict]) -> None:
         """Tira estas linhas da tabela (ex: o "não encontrado" de um material que a pesquisa na Web encontrou)."""
+        self._tirar_seccoes()
         for r in linhas:
             i = next((k for k, x in enumerate(self.rows) if x is r), None)
             if i is not None:
                 self.rows.pop(i)
                 self.table.removeRow(i)
+        self._por_seccoes()
+        self.apply_filter()
         self._aplicar_colunas()
         self._atualizar_vazio()
 
@@ -472,7 +527,7 @@ class ResultsTable(QWidget):
 
     def selected(self) -> list[dict]:
         idx = sorted({i.row() for i in self.table.selectedIndexes()})
-        return [self.rows[i] for i in idx]
+        return [self.rows[i] for i in idx if i < len(self.rows)]
 
     def visible_rows(self) -> list[dict]:
         return [r for i, r in enumerate(self.rows) if not self.table.isRowHidden(i)]
@@ -482,12 +537,15 @@ class ResultsTable(QWidget):
         text = self.f_text.text().strip().lower()
         conf = self.f_conf.currentText() if self.f_conf.currentIndex() > 0 else None
         state = self.f_state.currentIndex()
+        # com secções, um "não encontrado" é a secção vazia; numa lista de materiais fica, para se saber qual faltou
+        so_um = self.fases and not conf and len({r.get("pedido") for r in self.rows}) <= 1
         for i, r in enumerate(self.rows):
             hay = " ".join(str(r.get(k) or "") for k in ("referencia", "marca", "fornecedor", "descricao",
                                                           "pedido", "duvida")).lower()
             ok = (not text or text in hay) and (not conf or nivel(r.get("confianca")) == conf)
             ok = ok and nivel(r.get("confianca")) != NAO_SERVE and not r.get("excluido")
             ok = ok and (self.ver_mais or not r.get("mais"))
+            ok = ok and not (so_um and r.get("referencia") == NAO_ENCONTRADO)
             if state == 1:
                 ok = ok and not r.get("_estado")
             elif state == 2:
@@ -505,7 +563,7 @@ class ResultsTable(QWidget):
 
     # ------------------------------------------------------------------ interação
     def _open_cell(self, row: int, col: int) -> None:
-        if col == C_LINKS:
+        if col == C_LINKS or row >= len(self.rows):
             return  # os ícones abrem com um clique (delegado Links)
         r = self.rows[row]
         if self._por_ler([r]) and self.on_ler:
@@ -519,7 +577,7 @@ class ResultsTable(QWidget):
 
     def _menu(self, pos) -> None:
         row = self.table.rowAt(pos.y())
-        if row < 0:
+        if not 0 <= row < len(self.rows):
             return
         m = QMenu(self)
         self._preencher_menu(m, self.rows[row])

@@ -93,7 +93,9 @@ def interpretar(texto: str) -> Regras:
         fornecedores_habituais=_tuplo((d.get("ordem") or {}).get("fornecedores_habituais", []),
                                       "ordem.fornecedores_habituais"),
         exa_lojas=tuple(normalize_domain(s) for s in _tuplo(exa.get("lojas", []), "exa.lojas")),
-        exa_marcas={sem_acentos(k).strip().lower(): normalize_domain(s) for k, s in exa_marcas.items()})
+        exa_marcas={sem_acentos(k).strip().lower(): normalize_domain(s) for k, s in exa_marcas.items()},
+        aparelhos=tuple(" ".join(sem_acentos(a).lower().split())
+                        for a in _tuplo(pedido.get("aparelhos", []), "pedido.aparelhos")))
 
 
 def carregar(caminho: Path = REGRAS_PATH, copia: Path = COPIA_BOA) -> tuple[Regras, str | None]:
@@ -121,3 +123,10 @@ def carregar(caminho: Path = REGRAS_PATH, copia: Path = COPIA_BOA) -> tuple[Regr
     except OSError as e:  # sem a cópia, a app funciona na mesma
         log.warning("não consegui guardar a cópia boa do regras.toml: %s", type(e).__name__)
     return regras, None
+
+
+def juntar_lojas(cfg, regras: Regras) -> None:
+    """7.1: as lojas obrigatórias do regras.toml pesquisam-se sempre, mesmo que faltem em config.json > exa > sites (que a
+    app regrava com a lista que tinha ao abrir). Um site obrigatório não é também extra."""
+    cfg.exa.sites += [s for s in regras.exa_lojas if s not in cfg.exa.sites]
+    cfg.exa.extras = [s for s in cfg.exa.extras if s not in regras.exa_lojas]

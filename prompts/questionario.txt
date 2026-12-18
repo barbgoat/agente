@@ -20,6 +20,11 @@ Decide o que falta saber para encontrar a referência certa nas lojas e devolve 
   "prefixo": a palavra que identifica o número no texto pesquisado quando o valor sozinho não chega (ex: "diâmetro",
   "curso", "comprimento", "pressão"); vazio quando o valor já diz o que é (ex: "16A", "curva C", "IP65").
   "decisiva": true só se, sem esta resposta, as outras perguntas não servirem.
+- Se o pedido diz o produto ou modelo para que serve ("caixa para Raspberry Pi 5", "Caixa Raspberry Pi5", "bobina
+  para MN1H"), esse modelo é a condição principal: escreve "material" com ele ("caixa para Raspberry Pi 5"), põe-no em
+  "sabido" ({{"nome": "Compatível com", "prefixo": "para", "valor": "Raspberry Pi 5"}}) e nunca perguntes por ele. A
+  primeira pergunta é a que mais muda a referência para esse modelo (ex: "Original do fabricante ou de outra marca?",
+  "Com ventoinha?"); o material e a cor ficam para o fim.
 - Não ponhas "Não sei", "Outro" nem "Qualquer" nas opções: o programa junta-os sempre.
 - Escreve sempre com os acentos do português de Portugal, também nas opções (ex: "Relé", "Interruptor horário",
   "Cabo elétrico", "Diâmetro").

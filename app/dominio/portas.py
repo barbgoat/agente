@@ -271,6 +271,7 @@ class OpcoesExa(Protocol):
     ativo: bool
     sites: list[str]
     limite_mensal: int
+    extras: list[str]
 
 
 class Definicoes(Protocol):
@@ -409,6 +410,15 @@ class UsoDescoberta(Protocol):
         """Pesquisas feitas por dia ("2026-12-17": 3), para a página Uso das Definições."""
 
 
+class PerguntasGuardadas(Protocol):
+    """9.7: as perguntas que o motor fez a cada pedido escrito, neste computador. Nunca lança exceções."""
+
+    def ler(self, chave: str) -> tuple[dict, str] | None:
+        """(o questionário como o motor o devolveu, o dia "2026-12-17" em que o fez), ou None."""
+
+    def guardar(self, chave: str, dados: dict) -> None: ...
+
+
 class UsoMotores(Protocol):
     """Os pedidos aos motores (com os tokens) e as pesquisas feitas na aplicação, contados por dia neste computador:
     a referência da página Uso das Definições. Nunca lança exceções."""
@@ -441,6 +451,7 @@ class Ligacoes:
     navegador: PesquisaNoNavegador | None = None  # "Ver no Google" (sem ele, o botão não aparece)
     descoberta: DescobertaWeb | None = None       # pesquisa aberta na Web (Exa); sem ela, não se procura na Web
     uso_descoberta: UsoDescoberta | None = None   # cache e contador do mês dessa pesquisa
+    perguntas: PerguntasGuardadas | None = None   # as perguntas do motor, para quando ele falha (9.7)
 
 
 class Chaves(Protocol):

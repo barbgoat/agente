@@ -153,6 +153,25 @@ def ler_questionario(data: dict) -> Questionario:
     return Questionario(material, sabido, perguntas)
 
 
+def dados_do_questionario(q: Questionario) -> dict:
+    """O questionário no formato em que o motor o devolve (para o guardar e o voltar a ler com ler_questionario)."""
+    return {"material": q.material,
+            "sabido": [{"nome": n, "prefixo": pre, "valor": v} for n, pre, v in q.sabido],
+            "perguntas": [{"nome": p.chave, "pergunta": p.texto, "prefixo": p.prefixo, "opcoes": list(p.opcoes),
+                           "varias": p.varias, "decisiva": p.decisiva} for p in q.perguntas]}
+
+
+_LIGACAO = frozenset(("para", "p", "de", "do", "da", "dos", "das", "com", "o", "a", "os", "as", "um", "uma", "e", "em",
+                      "no", "na", "nos", "nas"))
+
+
+def chave_do_pedido(texto: str) -> str:
+    """9.7: o mesmo pedido dá a mesma chave, sem contar maiúsculas, acentos, pontuação, a ordem nem as palavras de
+    ligação ("Caixa para Raspberry Pi 5" = "caixa raspberry pi 5"). "" se não houver palavras."""
+    palavras = re.findall(r"[a-z0-9]+(?:[./][a-z0-9]+)*", _sem(texto))
+    return " ".join(sorted({w for w in palavras if w not in _LIGACAO}))
+
+
 def _sem(s: str) -> str:
     """Para comparar: minúsculas, sem acentos nem pontuação ("Festo," -> "festo"; "2,5 mm2" -> "2.5 mm2")."""
     s = re.sub(r"(?<=\d),(?=\d)", ".", sem_acentos(s or ""))

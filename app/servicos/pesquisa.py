@@ -25,12 +25,14 @@ from typing import Callable
 
 from ..dominio.confirmacao import comparar_preco
 from ..dominio import parametros
-from ..dominio.descoberta_web import (BOTAO, DESLIGADA, mensagem_a_confirmar, mensagem_do_vago, NAO, PESQUISAR_NA_MESMA,
+from ..dominio.descoberta_web import (BOTAO, DESLIGADA, mensagem_a_confirmar, mensagem_do_vago, mensagem_dos_extras, NAO,
+                                      nome_da_fase, PESQUISAR_NA_MESMA, PROCURAR_NOS_EXTRA,
                                       PROCURAR_TAMBEM, quando_chamar, sem_resultado_bom)
 from ..dominio.essenciais import o_que_falta
 from ..dominio.dominios_web import matching_domain
 from ..dominio.modelos import FALTA_CONFIRMAR, NAO_ENCONTRADO, NAO_SERVE, Site, today
-from ..dominio.caracteristicas import comparar, CONFERE, entender, palavras_em_falta, POR_CONFIRMAR
+from ..dominio.caracteristicas import (comparar, CONFERE, entender, forte_primeiro, palavras_em_falta, POR_CONFIRMAR,
+                                       tem_o_produto_do_para)
 from ..dominio.fichas import aplicar_ficha, confirmar_na_ficha
 from ..dominio.tipos import do_mesmo_tipo, e_do_tipo, tipo_do_pedido, tipo_do_produto, um
 from .pausa_motor import mensagem_da_pausa, PAUSA
@@ -353,6 +355,7 @@ class Searcher:
                 hits = self._por_codigos(cat, pedido)
             else:
                 hits = self._catalog_hits(fonte, cat, termos, limite or self.paginas)
+                hits = [h for h in hits if tem_o_produto_do_para(pedido, h.get("nome") or "")] or hits  # 2.15
             self._anotar(res, site.domain, f"Catálogo guardado ({codigo or termos}): "
                          + (f"{len(hits)} produto(s) parecido(s)" if hits else "nada parecido"))
             if servidos is not None and (not codigo and hits or any(
@@ -376,6 +379,7 @@ class Searcher:
         with self.lig.catalogos.em_pesquisa(), metricas.em_pesquisa() as pid:  # o varrimento de fundo espera
             m = MetricaPesquisa(id=pid, nivel=self.nivel.id, material=pedido, resultado="erro")
             t0 = time.perf_counter()
+            self.progress(f"{nome_da_fase(1)}: {pedido}")
             try:
                 res = fazer(m)
                 self._rejeitadas_noutros(res)
@@ -566,7 +570,7 @@ class Searcher:
     def _na_web(self, res: ItemResult) -> None:
         """Depois das lojas: a pesquisa na Web, se a base local, os catálogos e as lojas não deram exato, provável nem a
         confirmar. Só "a confirmar": não se gasta sozinha, fica o botão. Pedido vago: não se gasta, diz-se o que falta e
-        fica o botão "Pesquisar na mesma"."""
+        fica o botão "Avançar Fase 2"."""
         web = self.pesquisa_web()
         decisao = quando_chamar(res.resultados)
         if not web.ligada():  # o motor ter falhado não impede: a Web não depende dele
@@ -586,6 +590,7 @@ class Searcher:
         w = web.procurar(res.pedido, res.quantidade, self._ja(res.resultados), self.db.rejected_set(),
                          self.cfg.max_alternativas)
         self._juntar_da_web(res, w)
+        self._botao_dos_extras(res, w)
         if res.erro and (w.linhas or w.opcoes):
             res.avisos.append(f"O motor falhou: {res.erro.rstrip('. ')}. Os resultados de \"{res.pedido}\" vieram da "
                               "pesquisa na Web, sem motor: confirme-os no link.")
@@ -602,28 +607,37 @@ class Searcher:
         Um "não encontrado" deixa de o ser."""
         res.avisos += [a for a in w.avisos if a not in res.avisos]
         res.processo["exa"] = w.processo + [w.contador]
-        res.web = {"contador": w.contador}
+        res.web = {"contador": w.contador, "fase": w.fase}
         if not (w.linhas or w.opcoes):
             return
         antes = [r for r in res.resultados if r["referencia"] != NAO_ENCONTRADO]
         res.resultados = ordenar(antes + w.linhas + w.opcoes)  # a ordem da secção 5
         res.n_opcoes += len(w.opcoes)
 
-    def procurar_na_web(self, pedido: str, quantidade: float | None = None, ja: set[str] | None = None) -> ItemResult:
-        """Os botões "Procurar também na web" e "Pesquisar na mesma": a pesquisa na Web deste pedido, já. ja: as
+    def _botao_dos_extras(self, res: ItemResult, w: ResultadoWeb) -> None:
+        """6.8: a fase 2 fez-se sem dar um Igual, a 3 não se fez e há sites extra: fica o botão para a fase 3."""
+        if w.faltam_extras:
+            res.web.update(botao=PROCURAR_NOS_EXTRA, so_fase=3,
+                           mensagem=mensagem_dos_extras(self.pesquisa_web().extras, bool(w.linhas or w.opcoes)))
+
+    def procurar_na_web(self, pedido: str, quantidade: float | None = None, ja: set[str] | None = None,
+                        fase: int | None = None) -> ItemResult:
+        """Os botões "Avançar Fase 2" e "Avançar Fase 3": a pesquisa na Web deste pedido, já. ja: as
         referências (normalizadas) que já estão na tabela para este pedido, para não se repetirem. Sem nada encontrado,
-        não há linhas (o "não encontrado" das lojas já está na tabela)."""
+        não há linhas (o "não encontrado" das lojas já está na tabela). fase: só essa."""
         t0 = time.perf_counter()
         res = ItemResult(pedido=pedido, quantidade=quantidade, motor=None, modelo="", web={"na_web": True})
         web = self.pesquisa_web()
         if not web.ligada():
             res.avisos.append(DESLIGADA)
             return res
-        w = web.procurar(pedido, quantidade, ja or set(), self.db.rejected_set(), self.cfg.max_alternativas)
+        w = web.procurar(pedido, quantidade, ja or set(), self.db.rejected_set(), self.cfg.max_alternativas,
+                         fase)
         res.resultados = ordenar(w.linhas + w.opcoes)
         res.n_opcoes = len(w.opcoes)
         res.avisos = list(w.avisos)
-        res.web = {"na_web": True, "contador": w.contador}
+        res.web = {"na_web": True, "contador": w.contador, "fase": w.fase}
+        self._botao_dos_extras(res, w)
         res.processo = {"pedido": pedido, "entendido": {**entender(pedido), "codigo": codigo_no_pedido(pedido)},
                         "termos": [pedido], "motor": "sem motor", "exa": w.processo + [w.contador]}
         self._confirmar_nas_fichas(res, so_da_web=True)
@@ -737,6 +751,8 @@ class Searcher:
                 continue
             else:
                 hits = self._catalog_hits(fonte, cat, termos, self.paginas + 2, completar)
+                # 2.15: os que dizem o produto do "para" no nome; se nenhum diz, a página é que o pode dizer
+                hits = [h for h in hits if tem_o_produto_do_para(pedido, h.get("nome") or "")] or hits
                 if not hits and fonte.tem_pesquisa:  # a pesquisa da loja é fraca com palavras, mas é o que resta
                     sites_web.append(site)
             marcas_pedidas = cat.marcas_em(termos) if cat is not None else []
@@ -790,10 +806,12 @@ class Searcher:
                 adiantar: list[Site] | None = None) -> list[str]:
         """Termos a pesquisar nos sites: primeira (por omissão o pedido) e, conforme o nível, os que o motor propõe.
         adiantar: sites onde a primeira já se pesquisa enquanto o motor pensa."""
-        consultas = [primeira or pedido]
+        consultas = [primeira or forte_primeiro(pedido)]  # 2.15: o modelo do pedido à frente
 
         def juntar(q) -> None:
             q = " ".join(str(q).split())[:80]
+            if q and not looks_like_code(q) and not tem_o_produto_do_para(pedido, q):
+                return  # 2.15: um termo do motor sem o modelo do pedido ("caixa preta") traz outros produtos
             if q and q.lower() not in [c.lower() for c in consultas]:
                 consultas.append(q)
 

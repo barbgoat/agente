@@ -85,6 +85,13 @@ class SyncConfig:
 
 
 SITES_EXA = ["festo.com", "smc.eu", "siemens.com", "telemecaniquesensors.com"]
+# antes de haver a lista "extras", estes estavam misturados em "sites": ao abrir, passam para ela
+_ERAM_EXTRA = ("mauser.pt",)
+
+
+def _dominios(lista) -> list[str]:
+    """Os domínios de uma lista, limpos e sem repetidos."""
+    return list(dict.fromkeys(d for x in lista or [] if (d := normalize_domain(str(x)))))
 
 
 @dataclass
@@ -94,20 +101,20 @@ class ExaConfig:
     ativo: bool = False
     sites: list[str] = field(default_factory=lambda: list(SITES_EXA))
     limite_mensal: int = 1000
+    extras: list[str] = field(default_factory=list)  # fase 3: só se a fase 2 (sites) não der nada que sirva
 
     @staticmethod
     def ler(d) -> "ExaConfig":
         d = d if isinstance(d, dict) else {}
-        sites = []
-        for x in d.get("sites", SITES_EXA) or []:
-            dom = normalize_domain(str(x))
-            if dom and dom not in sites:
-                sites.append(dom)
+        sites = _dominios(d.get("sites", SITES_EXA))
+        extras = _dominios(d["extras"]) if "extras" in d else [s for s in sites if s in _ERAM_EXTRA]
+        sites = [s for s in sites if s not in extras]
         try:
             limite = max(0, int(d.get("limite_mensal", 1000)))
         except (TypeError, ValueError):
             limite = 1000
-        return ExaConfig(ativo=d.get("ativo") is True, sites=sites, limite_mensal=limite)
+        return ExaConfig(ativo=d.get("ativo") is True, sites=sites, limite_mensal=limite,
+                         extras=extras)
 
 
 @dataclass

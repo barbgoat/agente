@@ -29,6 +29,7 @@ from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QLayout, QPushButton,
 from ..dominio.questionario import (AEspera, Corrigido, GuiaoCorrecao, GuiaoMotor, NAO_SEI, numero,
                                     OUTRO, Pergunta, pergunta_da_quantidade, pergunta_do_tipo, Questionario, Resumo)
 from ..dominio.caracteristicas import marcas_em
+from ..dominio import parametros
 from ..dominio.portas import MotorSobrecarregado
 from ..servicos.pausa_motor import PAUSA
 from ..dominio.texto import sem_acentos
@@ -301,12 +302,14 @@ class PainelConversa(QWidget):
     ver_na_web = Signal(list)  # os textos do resumo, para uma pesquisa normal no navegador
 
     def __init__(self, motor: Callable[[], Callable[[dict], Questionario] | None] | None = None, na_web: str = "",
-                 parent=None):
+                 parent=None, guardadas: Callable[[dict], tuple[Questionario, str] | None] | None = None):
         """motor: dá (na interface) a função que pede as perguntas ao motor, ou None se não houver motor pronto; essa
         função corre fora da interface e lança uma exceção se falhar. Sem motor, as perguntas são as fixas.
-        na_web: o nome do motor de pesquisa do botão "Ver no ..." do resumo ("" sem botão)."""
+        na_web: o nome do motor de pesquisa do botão "Ver no ..." do resumo ("" sem botão).
+        guardadas: as perguntas que o motor já fez a um pedido igual e o dia, para quando ele falha (9.7)."""
         super().__init__(parent)
         self.motor = motor
+        self.guardadas = guardadas
         self.na_web = na_web
         self._geracao = 0          # uma resposta do motor que chega depois de recomeçar ou voltar é ignorada
         self._mensageiro = _Mensageiro(self)  # traz a resposta do motor da thread dele para a interface
@@ -474,8 +477,21 @@ class PainelConversa(QWidget):
             return
         self._nova_geracao()
         self._congelar(tirar=True)
-        self.nota(f"Não consegui preparar as perguntas ({erro.strip().rstrip('.')[:140]}). Sigo com as perguntas "
-                  "habituais.", "aviso")
+        porque = erro.strip().rstrip('.')[:140]
+        guardada = None
+        if self.guardadas is not None and guiao.rondas == 0:
+            try:
+                guardada = self.guardadas(guiao.contexto())
+            except Exception:  # noqa: BLE001 - sem as guardadas, seguem as habituais
+                guardada = None
+        if guardada:  # 9.7: o motor já fez as perguntas a este pedido
+            q, dia = guardada
+            self.nota(f"Não consegui preparar as perguntas ({porque}). Uso as que o motor fez para este pedido a {dia}.",
+                      "aviso")
+            guiao.receber(q)
+            self._mostrar_atual()
+            return
+        self.nota(f"Não consegui preparar as perguntas ({porque}). Sigo com as perguntas habituais.", "aviso")
         fixo = Guiao()
         if guiao.texto:
             fixo.responder([], guiao.texto)   # o que escreveu é o que procura

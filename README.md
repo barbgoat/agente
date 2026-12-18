@@ -276,23 +276,27 @@ Quando a base local, os catálogos e as lojas não chegam, o programa pode procu
 
 Quando se procura:
 - sozinha, só quando as lojas não deram exato, provável nem a confirmar. Se só deram "a confirmar", aparece o botão
-  **Procurar também na web**, que conta para o limite;
-- num pedido vago, não se gasta nenhuma pesquisa: o programa diz o que falta indicar e mostra **Pesquisar na mesma**.
+  **Avançar Fase 2**, que conta para o limite;
+- num pedido vago, não se gasta nenhuma pesquisa: o programa diz o que falta indicar e mostra **Avançar Fase 2**.
   Mínimos: racor (forma e medida do tubo ou rosca), tubo (diâmetro exterior), sensor (tipo), fonte (tensão de saída e
   corrente ou potência), eletroválvula (tensão da bobina e rosca ou vias), cilindro (diâmetro e curso) e interruptor
-  inversor (aparelhagem de parede ou comutador de fontes). Um pedido com código ou com o nome de uma série nunca fica
-  bloqueado (`app/dominio/essenciais.py`).
+  inversor (aparelhagem de parede ou comutador de fontes). Um pedido com código, com o nome de uma série ou
+  com o modelo a que se destina ("fonte para Raspberry Pi 5") nunca fica bloqueado (`app/dominio/essenciais.py`);
+- com sites extra, há também **Avançar Fase 3**, que procura só neles. Cada botão faz só a sua fase.
 
 Como se procura (REGRAS.md 7.2 e 7.10):
 - no máximo 3 pesquisas por pedido, contando as em inglês, por esta ordem: a) se o pedido diz a marca e ela tem site
-  na lista, só esse site; b) os sites dos fabricantes; c) por fim, as lojas (RS). As lojas da lista e o site de cada
+  na lista, só esse site; b) os sites dos fabricantes; c) por fim, as lojas obrigatórias; d) os sites extra, com uma
+  pesquisa a mais, só se os outros não derem nada que sirva, ou com o botão **Avançar Fase 3**. As lojas da lista e o site de cada
   marca estão no `regras.toml`, na secção `[exa]`. Todas em português; uma em inglês só se sobrar uma pesquisa, a
   seguir à última dos fabricantes;
+- a tabela tem uma secção por fase: **Motor de busca**, **Exa, sites predefinidos** e **Fora de MRO's** (os sites
+  extra); uma fase sem resultados fica vazia;
 - uma pesquisa só poupa a seguinte se tiver dado uma linha comparada (Igual, Falta confirmar com o código ou Muito
   parecido). Uma página de série, um PDF ou uma página que não se leu não contam;
 - para a Exa vai só o texto do material, os sites e o país (nunca o projeto nem o cliente). A Exa só dá os links;
 - as páginas lê-as o programa, com o leitor de sempre (só os sites da lista, com o robots.txt): primeiro as páginas em
-  português, depois em inglês, as outras línguas no fim, e o mesmo artigo noutro país só uma vez. Até 4 páginas por
+  português, depois em inglês, as outras línguas no fim, e o mesmo artigo noutro país só uma vez. Até 5 páginas por
   pesquisa e 20 s por pedido; pára na primeira que dê uma referência exata ou provável;
 - a referência tem de estar escrita na página (no nome ou no endereço, e sempre também no texto). Os dados escondidos
   da página (JSON-LD) não contam: nos fabricantes falam às vezes de outro produto. Medidas e fichas técnicas
@@ -539,7 +543,17 @@ uma ligação nova (cerca de 0,35 s), o que às vezes passa o limite do teste.
 | efapel.pt, legrand.pt | ✔ Sites de fabricante |
 | mauser.pt, leroymerlin.pt | ✖ Recusam pedidos automáticos (HTTP 403) |
 | es.rubix.com | ✖ Recusa pedidos automáticos (HTTP 403), até na página inicial e no mapa do site, e o `robots.txt` pede que não se use a pesquisa |
-| pt.rs-online.com | ✖ O `robots.txt` pede que não se use a pesquisa, e as páginas de produto recusam pedidos automáticos (HTTP 403) |
+| pt.rs-online.com, es.rs-online.com | ✖ O `robots.txt` pede que não se use a pesquisa, e as páginas de produto recusam pedidos automáticos (HTTP 403) |
+| manutan.pt | ✖ O `robots.txt` pede que não se use a pesquisa, e as páginas de produto respondem com um captcha anti-robô (noutro domínio, que o leitor recusa). Entra só na Exa: os links ficam Falta confirmar |
+| vwr.com (avantorsciences.com) | ✖ O `robots.txt` pede que não se use a pesquisa, as páginas só mostram o conteúdo com JavaScript e o mapa do site não lista produtos. Entra só na Exa: os links ficam Falta confirmar |
+| dexis-iberica.com, satherm.com, one-mrosupply.com, Rubix | ✖ Sem loja online (compra por contacto ou cotação): não se pesquisam |
+
+Na Exa (7.1), as lojas são pt.rs-online.com, es.rs-online.com, manutan.pt, kaiserkraft.pt, vwr.com, avantorsciences.com, unisgroup.com e
+loja.sonepar.pt (regras.toml, [exa] lojas); pesquisam-se todas juntas, numa só pesquisa, depois dos fabricantes.
+São a lista obrigatória. Os sites extra (hoje mauser.pt) juntam-se e tiram-se em **Definições > Sites permitidos** e
+são a fase 3 da pesquisa (REGRAS.md 6.8). Para juntar uma loja obrigatória, escreva o domínio no `regras.toml`, em
+"lojas", e volte a abrir a app. Para a tirar, apague-a também em `config.json` (exa > sites): um site que só lá esteja
+conta como fabricante.
 
 ## Limitações conhecidas
 
